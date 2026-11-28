@@ -129,6 +129,12 @@ _workflow(
     lambda: (advisories.scan,),
     "Daily scan of main: cargo-deny advisories, one issue per failing advisory.",
 )
+_workflow(
+    "unmaintained-scan",
+    lambda: (advisories.unmaintained_scan,),
+    "Weekly scan of main: every unmaintained advisory either workspace reaches, "
+    "commented on the standing issue when the set changes.",
+)
 _workflow("coverage", gates.coverage, "Clean tree, then Rust coverage and CRAP policy.")
 _workflow(
     "doctests", gates.doctests, "Clean tree, then the doctests producer and gate."

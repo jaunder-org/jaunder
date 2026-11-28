@@ -1227,7 +1227,9 @@ selected consumers, inputs and populations in detail:
   `Cargo.toml` or `Cargo.lock`, or `deny.toml`
   (`dev ci-validate-host --advisories`). The daily `advisories.yml` scan
   (`dev advisory-scan`) checks both workspaces of `main` and files one issue per
-  failing advisory
+  failing advisory. Its weekly step (`dev unmaintained-scan`) widens only the
+  unmaintained scope to every crate reached and comments on a standing issue
+  when that set changes
   ([CI checks advisories only on a dependency change](docs/adr/0276-ci-checks-advisories-on-dependency-change.md),
   [cargo-deny checks every Cargo workspace](docs/adr/0275-cargo-deny-checks-every-workspace.md)).
 - **Doctests:** execute the root fence population only in the hermetic producer,
@@ -2272,6 +2274,17 @@ avoids the issue entirely by discarding the whole cluster.
   as one of the static checks). CI checks advisories only when the dependencies
   change, and a daily scan reports new advisories against `main` as issues (see
   the cargo-deny note in the verification families above).
+- The gate fails on an unmaintained crate only when a workspace crate depends on
+  it directly (`unmaintained = "workspace"`). A weekly scan
+  (`dev unmaintained-scan`, in `advisories.yml`) reruns the advisory check with
+  that one setting widened to `"all"` and compares the unmaintained advisories
+  both workspaces reach with the set last recorded on the standing issue
+  "chore(deps): transitive unmaintained advisories". When the set changes it
+  comments there: each advisory added, with the direct dependencies that pull
+  its crate in, and each one gone. Answer each added one on that issue:
+  **accept** it with a reason, or **replace** the direct dependency by filing an
+  issue to move off it and linking it. A week with no change posts nothing, and
+  a failed check posts nothing and fails the run.
 
 The gate is **stateless**: its verdict is a pure function of
 `(coverage report, source tree)` — there is no committed baseline, anchor, or
