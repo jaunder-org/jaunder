@@ -11,9 +11,9 @@ use thiserror::Error;
 /// be rendered, serialised, logged, or value-compared (ADR-0011). The `macros` crate is
 /// the authoritative list of what `secret` emits.
 ///
-/// Unlike the host-only `SmtpPassword`, this is **not** a stored
-/// secret: it arrives as a clap argument and is consumed once during bootstrap, never
-/// written to or decoded from a column, so it takes no `sqlx` bridge.
+/// Unlike the host-only `SmtpPassword`, this is **not** a stored secret: it is read
+/// from a file and consumed once during bootstrap, never written to or decoded from a
+/// column, so it takes no `sqlx` bridge.
 ///
 /// It exists so `create_postgres_database_and_role` cannot take three adjacent `&str`
 /// with this credential in the middle (#693) — bare, every permutation compiles, and

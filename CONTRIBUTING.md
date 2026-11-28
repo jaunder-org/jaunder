@@ -175,8 +175,9 @@ for one-time administrative bootstrap before `jaunder init` runs migrations.
 Because `create-pg-db` is meant to be run manually by an experienced
 administrator, it takes its inputs explicitly via command-line flags rather than
 via `JAUNDER_*` environment variables. The command is intentionally simple:
-bootstrap URL, application database URL, and a separate application-role
-password. It fails if the requested role or database already exists. Use
+bootstrap URL, application database URL, and a file for each password
+(`--app-role-password-file`, and `--bootstrap-password-file` when the bootstrap
+role needs one). It fails if the requested role or database already exists. Use
 `--bootstrap-db` for the elevated connection and `--app-db` for the long-term
 application connection details.
 

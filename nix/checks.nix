@@ -940,13 +940,14 @@ mkE2eCheck =
           };
           setupBeforeJaunder = ''
             machine.wait_for_unit("postgresql.service", timeout=60)
+            machine.succeed("echo testpassword > /run/jaunder-app-role-password")
           '' + pkgs.lib.concatMapStringsSep "" (index: ''
 
             machine.succeed(
               "${jaunderBin}/bin/jaunder create-pg-db"
               + " --bootstrap-db postgres://postgres@127.0.0.1/postgres"
               + " --app-db postgres://${postgresName index}@127.0.0.1/${postgresName index}"
-              + " --app-role-password testpassword"
+              + " --app-role-password-file /run/jaunder-app-role-password"
             )
           '') (pkgs.lib.genList (index: index) (builtins.length instances));
           seedBeforeStart = false;
