@@ -66,11 +66,31 @@ impl ManagePageState {
         if claim.0 != self.list_generation.get_untracked() {
             return;
         }
+        // A failure clears the page too: the rendered page may belong to
+        // filters the User has since changed, and its cursor must not outlive
+        // the load that replaced them (#2093).
         match outcome {
             Ok(page) => self.page.set(Some(page)),
-            Err(error) => self.error.set(Some(error)),
+            Err(error) => {
+                self.page.set(None);
+                self.error.set(Some(error));
+            }
         }
         self.loading.set(false);
+    }
+
+    /// Page forward from the rendered page.
+    ///
+    /// Only the latest load's settled page carries a cursor for the current
+    /// filters; while a load is in flight the rendered page may belong to
+    /// superseded filters, so advancing is refused (#2093).
+    pub fn advance_page(self) {
+        if self.loading.get_untracked() {
+            return;
+        }
+        if let Some(cursor) = self.page.get_untracked().and_then(|page| page.next_cursor) {
+            self.cursor.set(Some(cursor));
+        }
     }
 }
 
@@ -247,7 +267,52 @@ mod tests {
                 state.error.get().as_deref(),
                 Some("Sign in to manage Posts.")
             );
+            assert!(state.page.get().is_none());
             assert!(!state.loading.get());
+        });
+    }
+
+    fn page_with_more(id: i64) -> ManagePostsPage {
+        ManagePostsPage {
+            posts: vec![post(id, 1)],
+            next_cursor: Some(ManagePostsCursor {
+                updated_at: parse_utc_instant("2026-09-23T12:00:00Z"),
+                post_id: PostId::from(id),
+            }),
+            has_more: true,
+        }
+    }
+
+    #[test]
+    fn next_page_advances_only_from_the_latest_settled_page() {
+        Owner::new().with(|| {
+            let state = ManagePageState::default();
+            let first = state.begin_list_load();
+            state.finish_list_load(first, Ok(page_with_more(1)));
+
+            let refiltered = state.begin_list_load();
+            state.advance_page();
+            assert!(state.cursor.get().is_none());
+
+            state.finish_list_load(refiltered, Ok(page_with_more(2)));
+            state.advance_page();
+            assert_eq!(state.cursor.get(), page_with_more(2).next_cursor);
+        });
+    }
+
+    #[test]
+    fn a_failed_load_leaves_no_stale_page_to_advance_from() {
+        Owner::new().with(|| {
+            let state = ManagePageState::default();
+            let first = state.begin_list_load();
+            state.finish_list_load(first, Ok(page_with_more(1)));
+
+            let refiltered = state.begin_list_load();
+            state.finish_list_load(refiltered, Err("list failed".to_owned()));
+            assert!(state.page.get().is_none());
+            assert_eq!(state.error.get().as_deref(), Some("list failed"));
+            state.advance_page();
+            assert!(state.cursor.get().is_none());
         });
     }
 

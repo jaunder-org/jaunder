@@ -339,10 +339,8 @@ fn ManagePostList(signals: ManagePageState) -> impl IntoView {
             <button
                 class="j-btn"
                 type="button"
-                disabled=move || disabled.get()
-                on:click=move |_| {
-                    signals.cursor.set(signals.page.get().and_then(|page| page.next_cursor));
-                }
+                disabled=move || disabled.get() || signals.loading.get()
+                on:click=move |_| signals.advance_page()
             >
                 "Next page"
             </button>

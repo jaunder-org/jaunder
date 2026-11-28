@@ -8,6 +8,13 @@ import { seedPostsViaTool } from "./seed";
 const PAGE = '[data-test="manage-posts-page"]';
 const ROW = '[data-test="managed-post"]';
 
+/** Matches the Manage Posts list load requested for one search term. */
+function isListLoadFor(search: string) {
+  return (request: import("@playwright/test").Request) =>
+    request.url().endsWith("/api/posts/list_managed_posts") &&
+    request.postDataJSON()?.search === search;
+}
+
 async function expectNoHorizontalOverflow(
   page: import("@playwright/test").Page,
 ) {
@@ -128,9 +135,7 @@ test("Manage Posts discards a superseded filter's late list results", async ({
   await goto(page, "/posts/manage");
   await expect(page.locator(ROW)).toHaveCount(3);
 
-  const isSupersededSearch = (request: import("@playwright/test").Request) =>
-    request.url().endsWith("/api/posts/list_managed_posts") &&
-    request.postDataJSON()?.search === "Managed";
+  const isSupersededSearch = isListLoadFor("Managed");
   const releaseHeld = await stallServerFn(
     page,
     "posts/list_managed_posts",
@@ -170,6 +175,41 @@ test("Manage Posts discards a superseded filter's late list results", async ({
   await expect(page.getByText("No Posts match these filters.")).toBeVisible();
   await expect(page.getByText("Loading…")).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("Manage Posts cannot page forward while a new filter's list loads", async ({
+  page,
+}) => {
+  const username = await signInAsNewUser(page);
+  await seedPostsViaTool(username, 52, "Managed Post", { published: false });
+
+  await goto(page, "/posts/manage");
+  await expect(page.locator(ROW)).toHaveCount(50);
+  const nextPage = page.getByRole("button", { name: "Next page" });
+  await expect(nextPage).toBeEnabled();
+
+  // "Managed" matches all 52 Posts, so the new filter's first page also has
+  // more and "Next page" stays visible throughout.
+  const isNewFilter = isListLoadFor("Managed");
+  const releaseHeld = await stallServerFn(
+    page,
+    "posts/list_managed_posts",
+    isNewFilter,
+  );
+  const heldRequestSent = page.waitForRequest(isNewFilter);
+  await page.getByLabel("Search title or slug").fill("Managed");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await heldRequestSent;
+
+  // The previous filter's page is still rendered; its cursor must not be
+  // paired with the new filter.
+  await expect(page.locator(ROW)).toHaveCount(50);
+  await expect(nextPage).toBeDisabled();
+
+  releaseHeld();
+  await expect(page.getByText("Loading…")).toHaveCount(0);
+  await expect(page.locator(ROW)).toHaveCount(50);
+  await expect(nextPage).toBeEnabled();
 });
 
 test("Manage Posts keeps a stale conflict actionable and reports no success", async ({
