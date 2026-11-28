@@ -4845,7 +4845,7 @@ The explicit local workflows are:
   `coverage-sandbox validate-status`, then `coverage-check policy`. So a
   coverage gap fails the push, while CI's hermetic `coverage` check stays the
   authority and never reuses the host result
-  ([pre-push runs CI's coverage policy](adr/drafts/prepush-runs-ci-coverage-policy.md),
+  ([pre-push runs CI's coverage policy](adr/0279-prepush-runs-ci-coverage-policy.md),
   [ADR-0192](adr/0192-split-ci-non-e2e-validation-lanes.md)). On `x86_64-linux`
   it takes five Nix checks in place of the host leaves they cover, each at the
   slot of its first leaf: `rust-format` (`fmt`, `leptosfmt`, `tools-fmt`),
