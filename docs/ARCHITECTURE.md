@@ -409,13 +409,13 @@ client-validation mapping
   statement partitions bind inputs into fixed-size batches
   ([uncapped exact Post management mutations](adr/0213-uncapped-exact-post-management-mutations.md)).
   ADR-0022's Argon2-inside-the-claim-window remains another documented
-  exception. The bounded, one-time Post projection refresh is a **startup-only**
-  exception: after old-version writers are drained and before traffic or Feed
-  workers, SQLite holds `BEGIN IMMEDIATE` while rendering and CAS-updating at
-  most 100 Posts with their Media references, affected Feed events, and
-  checkpoint in one transaction. Per-Post parse limits and commits between
-  batches bound its lock hold; no request path or recurring worker inherits this
-  exception
+  exception. The bounded Post projection refresh, run once and again after a
+  restore, is a **startup-only** exception: after old-version writers are
+  drained and before traffic or Feed workers, SQLite holds `BEGIN IMMEDIATE`
+  while rendering and CAS-updating at most 100 Posts with their Media
+  references, affected Feed events, and checkpoint in one transaction. Per-Post
+  parse limits and commits between batches bound its lock hold; no request path
+  or recurring worker inherits this exception
   ([host code-block highlighting and projection refresh](adr/0221-host-code-block-highlighting-and-projection-refresh.md)).
 - **Slug-ordered tag locks.** A transaction that will touch several `tags` rows
   sorts them by slug before acquiring any lock, so every transaction takes the
@@ -446,7 +446,8 @@ client-validation mapping
 media tree, written either as a directory or as a gzipped tar archive built
 in-process with the `tar` and `flate2` crates. The backed-up table set is
 auto-derived from the live schema — every table minus the explicit
-`TABLES_EXCLUDED_FROM_BACKUP` denylist (`_sqlx_migrations`, `feed_cache`;
+`TABLES_EXCLUDED_FROM_BACKUP` denylist (schema bookkeeping, regenerable caches,
+the Post refresh checkpoint and ID allocator, and live passkey ceremonies;
 `storage/src/backup/format.rs`) and SQLite-internal tables, sorted for a
 reproducible manifest — so a migration that adds a table needs no backup code
 change; server contract tests pin the exact set. The filesystem payload excludes
@@ -508,14 +509,14 @@ could cascade away rows already loaded for an earlier table. SQLite cannot
 cascade with FKs off, but keeps the split anyway so the two restore shapes stay
 identical ([ADR-0115](adr/0115-clear-then-load-restore.md)). Restore refuses any
 target that is not empty (every table except those Jaunder fills for itself
-through migrations, identity bootstrap or built-in theme installation;
+through migrations, identity bootstrap or system styling installation;
 `storage::database_is_empty`, enforced by `ensure_restore_target_empty` in
 `server/src/commands/backup.rs`) — there is no force-overwrite mode. Restore
 also resets the target's Post projection refresh checkpoint, which backups omit,
-so the next `serve` start refreshes the restored Posts. The server's backup
-command holds `database.lock` through its snapshot. Restore refuses a live
-same-directory server and holds that lock continuously from the emptiness check
-through database, Theme, and Media placement and validation
+so the next `serve` start refreshes restored Org and Markdown Posts. The
+server's backup command holds `database.lock` through its snapshot. Restore
+refuses a live same-directory server and holds that lock continuously from the
+emptiness check through database, Theme, and Media placement and validation
 ([Offline code migrations](adr/0226-offline-code-migration-queue.md))
 ([ADR-0064](adr/0064-backup-target-auto-derivation.md)). Failure is
 backend-uniform: a constraint-violating restore returns

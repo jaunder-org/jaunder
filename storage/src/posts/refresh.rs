@@ -34,8 +34,8 @@ pub(crate) struct RefreshBatchLimit(i64);
 const VERSION: RefreshVersion = RefreshVersion(1);
 const BATCH_SIZE: u8 = 100;
 
-/// Makes the next `serve` start refresh every current Post again. Both backends
-/// accept this spelling. Restore runs it because the checkpoint is not portable:
+/// Makes the next `serve` start refresh current Org and Markdown Posts again.
+/// Both backends accept this spelling. Restore runs it because the checkpoint is not portable:
 /// the target's own progress says nothing about the Posts being imported.
 pub(crate) const RESET_CHECKPOINT_SQL: &str =
     "UPDATE post_projection_refresh_progress SET cursor_post_id = 0, completed = FALSE";

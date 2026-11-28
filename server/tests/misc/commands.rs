@@ -1890,28 +1890,6 @@ async fn cmd_restore_refuses_missing_backup_path(#[case] backend: Backend) {
     assert!(err.to_string().contains("backup path does not exist"));
 }
 
-// M6.3.3: restore refuses to run if the target database is populated.
-#[apply(backends)]
-#[tokio::test]
-async fn cmd_restore_refuses_populated_database(#[case] backend: Backend) {
-    let env = InitializedCommandEnv::new(backend).await;
-    let args = env.args;
-    let base = &env.base;
-    let username: Username = "restoreuser".parse().expect("valid username");
-    let password: Password = "password123".parse().expect("valid password");
-    execute_user_create(&args, &username, Some(password), None, false)
-        .await
-        .expect("user create");
-
-    let backup_path = base.path().join("backup");
-    std::fs::create_dir(&backup_path).expect("backup dir");
-    let err = cmd_restore(&args, &backup_path)
-        .await
-        .expect_err("restore fails");
-
-    assert!(err.to_string().contains("non-empty database"));
-}
-
 // M6.3.3: restore refuses to run if the media directory contains files.
 #[apply(backends)]
 #[tokio::test]
@@ -2122,6 +2100,12 @@ async fn cmd_restore_refreshes_stale_posts_on_served_target(#[case] backend: Bac
     .expect("backup");
 
     let target = served_target(backend).await;
+    // A target that once held Posts has also moved its cursor past these IDs.
+    execute_statements(
+        &target.args.db,
+        &["UPDATE post_projection_refresh_progress SET cursor_post_id = 1000"],
+    )
+    .await;
     cmd_restore(&target.args, &backup_path)
         .await
         .expect("restore onto a served target");
@@ -2151,6 +2135,7 @@ async fn assert_restore_refuses_database(target: &InitializedCommandEnv) {
     );
 }
 
+// M6.3.3: restore refuses to run if the target database is populated.
 #[apply(backends)]
 #[tokio::test]
 async fn cmd_restore_refuses_served_target_with_user(#[case] backend: Backend) {
@@ -2231,6 +2216,8 @@ async fn cmd_restore_refuses_served_target_with_retained_custom_theme(#[case] ba
         .await
         .expect("remove custom theme");
     confirmed(removed);
+    // The owner's quota row also blocks restore; leave only the content charges.
+    execute_statements(&target.args.db, &["DELETE FROM theme_owner_quotas"]).await;
 
     assert_restore_refuses_database(&target).await;
 }

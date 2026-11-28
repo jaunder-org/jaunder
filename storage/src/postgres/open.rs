@@ -86,7 +86,7 @@ pub(crate) async fn database_is_empty(
     .fetch_all(&pool)
     .await?;
     for table in tables {
-        if crate::db::TABLES_WITHOUT_USER_DATA.contains(&table.as_str()) {
+        if crate::db::EMPTINESS_EXEMPT_TABLES.contains(&table.as_str()) {
             continue;
         }
         // Catalog table names are backend-quoted before entering this structural query.
