@@ -1083,8 +1083,9 @@ would otherwise build over the plain build in `target/`. `show-env` also
 replaces `RUSTC_WRAPPER`, so the instrumented build does not use kache, and the
 first push from a new worktree compiles the workspace instrumented from scratch.
 That directory sits inside the worktree's `target/`, beside the plain build's,
-and `wt remove` deletes it with the worktree. Focused and bare `dev test-local`
-stay plain and kache-backed.
+and `wt remove` deletes it with the worktree. It holds about 24 GB after a
+prepush, against about 19 GB for `target/debug` (measured 2026-11-27). Focused
+and bare `dev test-local` stay plain and kache-backed.
 
 The host verdict blocks the push but is not an authority: CI still executes the
 hermetic `coverage` check for every tested commit and never reuses a local
