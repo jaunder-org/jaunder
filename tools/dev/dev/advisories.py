@@ -366,7 +366,7 @@ def _change(
             body += f"- {advisory.link} `{advisory.crate}`: {advisory.summary}\n"
             body += "".join(f"  - {place.described()}\n" for place in advisory.found)
     if gone:
-        body += "\nGone:\n\n" + "".join(f"- {id}\n" for id in gone)
+        body += "\nGone:\n\n" + "".join(f"- {advisory}\n" for advisory in gone)
     if added:
         body += (
             "\nReply for each added advisory: **accept** it with a reason (for "
@@ -392,12 +392,12 @@ def unmaintained_scan() -> None:
     found = merged(
         [
             finding
-            for check in checked
+            for check, args in zip(checked, WORKSPACES.values(), strict=True)
             for finding in findings(
                 check.report,
                 check.workspace,
                 unmaintained,
-                _members(check.workspace, WORKSPACES[check.workspace]),
+                _members(check.workspace, args),
             )
         ]
     )

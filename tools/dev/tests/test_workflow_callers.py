@@ -201,3 +201,18 @@ def test_the_advisory_scans_cannot_overlap_or_hide_their_failure(command: str) -
         if f"dev {command}" in step.get("run", "")
     ]
     assert "continue-on-error" not in scan, scan
+
+
+def test_each_advisory_scan_skips_only_the_other_scans_schedule() -> None:
+    """Each step's `if` names the other's cron; editing a `cron` alone would
+    make both run on it."""
+    workflow = load_workflow("advisories.yml")
+    daily, weekly = [entry["cron"] for entry in workflow[True]["schedule"]]
+    steps = {
+        command: step
+        for step in workflow["jobs"]["scan"]["steps"]
+        for command in ["advisory-scan", "unmaintained-scan"]
+        if f"dev {command}" in step.get("run", "")
+    }
+    assert f"github.event.schedule != '{weekly}'" in steps["advisory-scan"]["if"]
+    assert f"github.event.schedule != '{daily}'" in steps["unmaintained-scan"]["if"]

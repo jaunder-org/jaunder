@@ -475,6 +475,17 @@ def test_a_changed_set_reports_each_added_and_gone_advisory(
     assert body.endswith(recorded(CURRENT).split("\n\n")[1])
 
 
+def test_a_standing_issue_with_no_record_reports_all_added(
+    checkout: Checkout,
+) -> None:
+    standing = [{"number": 5, "title": STANDING}]
+    body = weekly(checkout, standing=standing, comments=["opened"])[2][-1][6]
+    added = body.split("Added:")[1]
+    for advisory in CURRENT:
+        assert advisory in added
+    assert "Gone:" not in body
+
+
 def test_a_removal_alone_reports_it_gone(checkout: Checkout) -> None:
     previous = ["RUSTSEC-2020-0001", *CURRENT]
     standing = [{"number": 5, "title": STANDING}]
