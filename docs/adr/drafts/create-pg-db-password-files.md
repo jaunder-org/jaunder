@@ -28,9 +28,9 @@ the instance. A file that cannot be read as UTF-8 or is empty after trimming
 fails the command before it connects. The error names the flag and path, never
 the contents.
 
-This extends ADR-0144's secret channels to `create-pg-db`, as the compatibility
-review that ADR requires for a flag change. Removing `--app-role-password`
-breaks scripts that pass it.
+This amends ADR-0144 (which stays `accepted`) by extending its secret channels
+to `create-pg-db`, as the compatibility review it requires for a flag change.
+Removing `--app-role-password` breaks scripts that pass it.
 
 ## Consequences
 

@@ -2,7 +2,7 @@ use host::telemetry::{TelemetryConfig, TelemetryRawConfig};
 
 use std::path::Path;
 
-use jaunder::cli::{PgBootstrapArgs, StorageArgs};
+use jaunder::cli::{AppTarget, BootstrapDb, PgBootstrapArgs, StorageArgs};
 use jaunder::commands::{ServeCapturePaths, cmd_create_pg_db, cmd_init, prepare_server};
 use sqlx::{AssertSqlSafe, Connection};
 use tempfile::TempDir;
@@ -27,17 +27,17 @@ fn quote_postgres_identifier_doubles_delimiters() {
 /// `create-pg-db` arguments whose application role password file, written into
 /// `dir`, holds `file_contents`.
 fn pg_bootstrap_args(
-    bootstrap: &str,
-    app: &str,
+    bootstrap_db: BootstrapDb,
+    app_db: AppTarget,
     dir: &Path,
     file_contents: &str,
 ) -> PgBootstrapArgs {
     let app_role_password_file = dir.join("app-role-password");
     std::fs::write(&app_role_password_file, file_contents).unwrap();
     PgBootstrapArgs {
-        bootstrap_db: bootstrap.parse().unwrap(),
+        bootstrap_db,
         bootstrap_password_file: None,
-        app_db: app.parse().unwrap(),
+        app_db,
         app_role_password_file,
     }
 }
@@ -94,8 +94,8 @@ async fn cmd_create_pg_db_provisions_role_and_database() {
     let md5_bootstrap = format!("{bootstrap}{separator}options[password_encryption]=md5");
     let secrets = TempDir::new().unwrap();
     cmd_create_pg_db(&pg_bootstrap_args(
-        &md5_bootstrap,
-        &app,
+        md5_bootstrap.parse().unwrap(),
+        app.parse().unwrap(),
         secrets.path(),
         "app-role-secret \n",
     ))
@@ -195,8 +195,8 @@ async fn cmd_create_pg_db_fails_if_role_already_exists() {
 
     let secrets = TempDir::new().unwrap();
     let err = cmd_create_pg_db(&pg_bootstrap_args(
-        bootstrap,
-        &app,
+        bootstrap.parse().unwrap(),
+        app.parse().unwrap(),
         secrets.path(),
         "app-role-secret",
     ))
