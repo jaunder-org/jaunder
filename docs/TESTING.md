@@ -7,14 +7,14 @@ shows how they fit together. The detailed sections of
 how each check works; [Local checks: `dev`](../CONTRIBUTING.md#local-checks-dev)
 lists what each `dev` command runs.
 
-| Layer               | Runs                                                                                                        | Typical cost¹                                    | Leaves to a later layer                                                                            |
-| ------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| 1. Focused tests    | `dev test-local <nextest args>`, `dev e2e-local <spec>`                                                     | Depends on the selection                         | Everything outside the selection                                                                   |
-| 2. Pre-commit       | `dev precommit`: Markdown checks for a Markdown-only change, else `dev check-no-test`                       | Markdown only: 15–60 s. Broad: 6–15 min          | Product Rust tests, doctests, and every Nix check except a Markdown-only commit's `static-docs`    |
-| 3. Pre-push         | `dev prepush`: host checks in Verify mode, some taken from Nix; `tools` tests; product Rust tests; doctests | 10–15 min; up to 38 min when Nix outputs rebuild | Coverage/CRAP, wasm tests and budget, Elisp coverage, the platform contract, other Nix checks, E2E |
-| 4. Pull-request CI  | [`ci.yml`](../.github/workflows/ci.yml): four validation lanes and the E2E matrix, or the docs lane alone   | 17 min (10–53). Markdown only: 2.5 min           | The branch combined with the current `main`                                                        |
-| 5. Merge queue      | The same `ci.yml` jobs on `main` plus the entry                                                             | 14 min (11–28). Markdown only: 2.5 min           | Nothing, for the commit that lands                                                                 |
-| 6. Landed and timed | `Validation host` on the push to `main`, and the scheduled workflows below                                  | Push: 5 min (5–6)                                | —                                                                                                  |
+| Layer               | Runs                                                                                                                                                      | Typical cost¹                                    | Leaves to a later layer                                                                                              |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| 1. Focused tests    | `dev test-local <nextest args>`, `dev e2e-local <spec>`                                                                                                   | Depends on the selection                         | Everything outside the selection                                                                                     |
+| 2. Pre-commit       | `dev precommit`: Markdown checks for a Markdown-only change, else `dev check-no-test`                                                                     | Markdown only: 15–60 s. Broad: 6–15 min          | Product Rust tests, doctests, and every Nix check except a Markdown-only commit's `static-docs`                      |
+| 3. Pre-push         | `dev prepush`: host checks in Verify mode, some taken from Nix; `tools` tests; product Rust tests, instrumented under CI's coverage/CRAP policy; doctests | 10–15 min; up to 38 min when Nix outputs rebuild | CI's authoritative coverage run, wasm tests and budget, Elisp coverage, the platform contract, other Nix checks, E2E |
+| 4. Pull-request CI  | [`ci.yml`](../.github/workflows/ci.yml): four validation lanes and the E2E matrix, or the docs lane alone                                                 | 17 min (10–53). Markdown only: 2.5 min           | The branch combined with the current `main`                                                                          |
+| 5. Merge queue      | The same `ci.yml` jobs on `main` plus the entry                                                                                                           | 14 min (11–28). Markdown only: 2.5 min           | Nothing, for the commit that lands                                                                                   |
+| 6. Landed and timed | `Validation host` on the push to `main`, and the scheduled workflows below                                                                                | Push: 5 min (5–6)                                | —                                                                                                                    |
 
 ¹ Measured between 2026-11-24 and 2026-11-27 on a 16-core workstation with a
 shared kache store (local) and on GitHub's `ubuntu-24.04` runners (CI). CI
@@ -28,13 +28,13 @@ timeout and fail a local run. Re-measure rather than trust old numbers.
 **What each layer is for.** Pre-commit catches formatting and static mistakes on
 every commit; on `x86_64-linux` a Markdown-only commit is also verified by the
 Nix `static-docs` check, which pre-push shares. Pre-push makes sure a branch
-builds and passes its host tests before it leaves the machine. Pull-request CI
-is the authoritative hermetic verdict, and decides each check in one lane: the
-hermetic lanes own every verdict a Nix check can decide, and the host lane runs
-only what Nix does not check. `Validate (no e2e)` joins the host, hermetic,
-test-checks and coverage lanes, and `e2e gate` joins sixteen E2E producers and
-their four reconciliations. A Markdown-only change runs only the
-`Validation docs` lane, which `Validate (no e2e)` then requires instead, and
+builds, passes its host tests and meets the coverage policy before it leaves the
+machine. Pull-request CI is the authoritative hermetic verdict, and decides each
+check in one lane: the hermetic lanes own every verdict a Nix check can decide,
+and the host lane runs only what Nix does not check. `Validate (no e2e)` joins
+the host, hermetic, test-checks and coverage lanes, and `e2e gate` joins sixteen
+E2E producers and their four reconciliations. A Markdown-only change runs only
+the `Validation docs` lane, which `Validate (no e2e)` then requires instead, and
 `e2e gate` passes with the E2E jobs skipped. The merge queue reruns the same
 jobs on the commit that will land, so that commit's later push run skips
 everything except `Validation host`, which saves the kache store; any other push
@@ -55,17 +55,21 @@ runs on PRs that touch its paths and on its fixture tags. All five can also be
 started by hand.
 
 The local broad gates sit beside the layers rather than in them. `dev check` is
-pre-commit's broad surface plus `test-local`, the wasm tests and doctests.
-`dev validate-no-e2e` runs every non-E2E verdict CI runs, serially, on a clean
-tree; `dev validate` adds the full E2E matrix. Run them only for a named broad
-question; CI remains the authoritative integration proof.
+pre-commit's broad surface plus pre-push's instrumented product tests and
+coverage verdict, the wasm tests and doctests. `dev validate-no-e2e` runs every
+non-E2E verdict CI runs, serially, on a clean tree; `dev validate` adds the full
+E2E matrix. Run them only for a named broad question; CI remains the
+authoritative integration proof.
 
 ## Which layer owns each verdict
 
-- **Coverage and CRAP** run only in CI, `dev coverage`, `dev validate-no-e2e`
-  and `dev validate`. Instrumentation and SQLite/PostgreSQL parity are part of
-  the verdict
-  ([Coverage and dependency policy](../CONTRIBUTING.md#coverage-and-dependency-policy)).
+- **Coverage and CRAP:** the authoritative verdict is the hermetic `coverage`
+  check, which CI executes for every tested commit and never reuses from a local
+  run; `dev coverage`, `dev validate-no-e2e` and `dev validate` request it too.
+  Pre-push and `dev check` run the same producer, status gate and policy on the
+  host as early feedback, so a coverage gap fails the push
+  ([Host coverage verdict](../CONTRIBUTING.md#host-coverage-verdict),
+  [pre-push runs CI's coverage policy](adr/drafts/prepush-runs-ci-coverage-policy.md)).
 - **The full, reconciled E2E matrix** runs only in CI and `dev validate`
   ([ADR-0034](adr/0034-ci-e2e-matrix-distribution.md),
   [ADR-0203](adr/0203-distribute-ci-validation-and-firefox-e2e-lanes.md)). A
@@ -81,7 +85,7 @@ question; CI remains the authoritative integration proof.
 - **CI's static verdicts** each come from one lane. A check a hermetic Nix
   derivation decides, such as formatting, `tsc`, Elisp, or `dev`'s lints and its
   tests that need no repository, is not repeated in the host lane
-  ([CI does not repeat hermetic verdicts in the host lane](adr/drafts/ci-hermetic-verdicts-not-repeated-on-host.md)).
+  ([CI does not repeat hermetic verdicts in the host lane](adr/0277-ci-hermetic-verdicts-not-repeated-on-host.md)).
   The local gates still run every host check.
 - **Clippy:** hooks and local gates run host Clippy; CI takes its verdict only
   from the Nix `static-code` check
@@ -92,8 +96,8 @@ question; CI remains the authoritative integration proof.
   always check them. CI checks them only for a change to a `Cargo.toml`, a
   `Cargo.lock` or `deny.toml`, so a new advisory fails no unrelated work; the
   daily advisories scan covers `main`
-  ([CI checks advisories only on a dependency change](adr/drafts/ci-checks-advisories-on-dependency-change.md),
-  [cargo-deny checks every Cargo workspace](adr/drafts/cargo-deny-checks-every-workspace.md)).
+  ([CI checks advisories only on a dependency change](adr/0276-ci-checks-advisories-on-dependency-change.md),
+  [cargo-deny checks every Cargo workspace](adr/0275-cargo-deny-checks-every-workspace.md)).
 - **A Markdown-only change** gets only the documentation checks, by the same
   rule in pre-commit and in pull-request and merge-queue CI; a push to `main`
   has no base, so it is never Markdown-only
@@ -121,9 +125,12 @@ gives the full split between pre-push and validation.
   outputs, so they are built once per input change
   ([ADR-0225](adr/0225-nix-cached-host-tooling.md),
   [ADR-0258](adr/0258-dev-runs-nix-built-host-tools.md)).
-- **kache.** Host Cargo builds share one compile cache across worktrees. In CI,
-  only `Validation host` on `main` saves it; pull requests and the queue restore
-  it ([ADR-0256](adr/0256-kache-compile-cache.md),
+- **kache.** Host Cargo builds share one compile cache across worktrees, except
+  the instrumented build of pre-push and `dev check`, which `cargo llvm-cov`
+  keeps out of kache in its own `target/llvm-cov-target`; the first push from a
+  new worktree compiles it from scratch. In CI, only `Validation host` on `main`
+  saves it; pull requests and the queue restore it
+  ([ADR-0256](adr/0256-kache-compile-cache.md),
   [Git hooks](../CONTRIBUTING.md#git-hooks)).
 
 ## Choosing what to run locally
