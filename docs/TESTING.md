@@ -70,7 +70,7 @@ authoritative integration proof.
   Pre-push and `dev check` run the same producer, status gate and policy on the
   host as early feedback, so a coverage gap fails the push
   ([Host coverage verdict](../CONTRIBUTING.md#host-coverage-verdict),
-  [pre-push runs CI's coverage policy](adr/drafts/prepush-runs-ci-coverage-policy.md)).
+  [pre-push runs CI's coverage policy](adr/0279-prepush-runs-ci-coverage-policy.md)).
 - **The full, reconciled E2E matrix** runs only in CI and `dev validate`
   ([ADR-0034](adr/0034-ci-e2e-matrix-distribution.md),
   [ADR-0203](adr/0203-distribute-ci-validation-and-firefox-e2e-lanes.md)). A
