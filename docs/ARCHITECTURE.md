@@ -58,6 +58,7 @@ from all three, in `macros`
 | `client`       | host + wasm | Browser infrastructure: `localStorage`, dialogs, DOM/file-upload glue, reactive revalidation, CSR performance marks, and bounded client telemetry ([ADR-0069](adr/0069-client-crate-wasm-only-home.md)).                                                                                                                                                                                                                                                                 |
 | `macros`       | build-time  | The workspace's proc-macro home: newtype, `text_enum`, sqlx-bridge and server-fn derives ([ADR-0062](adr/0062-macros-crate-proc-macro-home.md)).                                                                                                                                                                                                                                                                                                                         |
 | `test-support` | host        | A seed binary linking `storage` for out-of-process e2e seeding ([ADR-0046](adr/0046-test-support-seed-binary.md)).                                                                                                                                                                                                                                                                                                                                                       |
+| `ux-sandbox`   | host        | The foreground owner of disposable and named UX sandboxes ([ADR-0244](adr/0244-standalone-ux-sandbox-lifecycle.md)).                                                                                                                                                                                                                                                                                                                                                     |
 
 Every `client` module that touches the browser carries
 `#[cfg(target_arch = "wasm32")]`, so a host build of the crate is an
@@ -168,16 +169,20 @@ producer sequence is unchanged. The host Rust performance command is retired:
 **Package-metadata ownership is deliberately partial.** The root
 `[workspace.package]` owns the version, edition, and license inherited by its
 ten members (`client`, `common`, `csr`, `host`, `macros`, `server`, `storage`,
-`test-support`, `ux-sandbox`, and `web`). The Nix `jaunder` and `ux-sandbox`
-packages read that version from the root `Cargo.toml`, and the Nix Emacs package
-reads its version from `elisp/jaunder.el`'s `Version:` header, so neither
-repeats a literal. The independent `tools/` workspace owns the version, edition,
-and non-publish setting of its members; `diagnostic-coverage-runtime` repeats
-those values directly for the copied-crate constraint above. The tools workspace
-also owns the license its members inherit; `diagnostic-coverage-runtime` and
-`performance` declare it directly. Likewise, `test-support` keeps its release
-exception — direct `publish = false` — rather than inheriting the root's publish
-policy. These ownership points follow the two workspace roots; they are not one
+`test-support`, `ux-sandbox`, and `web`). The product workspace's Nix packages
+read that version from the root `Cargo.toml`, and the Nix Emacs package reads
+its version from `elisp/jaunder.el`'s `Version:` header
+([Emacs package output](adr/0191-emacs-protocol-client-flake-package-output.md)),
+so none repeats a literal. `tools/performance` is also an implicit root member,
+because `test-support` depends on it by path: it takes the root version in the
+root lockfile and the tools version in the tools lockfile. The independent
+`tools/` workspace owns the version, edition, and non-publish setting of its
+members; `diagnostic-coverage-runtime` repeats those values directly for the
+copied-crate constraint above. The tools workspace also owns the license its
+members inherit; `diagnostic-coverage-runtime` and `performance` declare it
+directly. Likewise, `test-support` keeps its release exception — direct
+`publish = false` — rather than inheriting the root's publish policy. These
+ownership points follow the two workspace roots; they are not one
 repository-wide metadata workspace.
 
 Jaunder-owned code is GNU GPL version 3 or (at the recipient's option) any later

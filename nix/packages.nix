@@ -545,7 +545,7 @@ let
     overrideVendorGitCheckout = vendorPinnedFork "product";
   };
 
-  # The root `[workspace.package]` is the one source of the server's version.
+  # The root `[workspace.package]` is the one source of the product version.
   productVersion = (builtins.fromTOML (builtins.readFile ../Cargo.toml)).workspace.package.version;
   commonArgs = {
     inherit src cargoVendorDir;
