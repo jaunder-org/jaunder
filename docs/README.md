@@ -12,6 +12,7 @@ definitive working hub for humans and agents.
 | [CONTEXT](../CONTEXT.md)                                      | Domain glossary / ubiquitous language for Jaunder.                                    |
 | [ARCHITECTURE](ARCHITECTURE.md)                               | System architecture (Leptos, single-binary, storage); links the ADRs.                 |
 | [DESIGN](DESIGN.md)                                           | High-level design / how an instance runs.                                             |
+| [deployment](deployment.md)                                   | Operator guide: deploy, secrets, upgrade, backup, recovery, and limits.               |
 | [TESTING](TESTING.md)                                         | How the testing layers fit together: what each runs and costs, who owns each verdict. |
 | [codebase-audits](codebase-audits.md)                         | Method for finding and remediating accumulated design and maintenance cruft.          |
 | [ROADMAP](ROADMAP.md)                                         | Completed-milestone ledger and direction.                                             |

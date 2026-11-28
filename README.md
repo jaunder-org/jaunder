@@ -62,22 +62,22 @@ By default, `Jaunder` will listen on http://localhost:3000/. To make this
 publically accessible, you need to have a reverse proxy (`Caddy` is recommended)
 that will listen on a publically accessible IP address and handle HTTPS.
 
-If you are deploying with NixOS, import the shared module, select the deployable
-`packages.jaunder` only when overriding the default, and enable the service:
+On NixOS, the single-host stack deploys Jaunder behind Caddy with automatic
+HTTPS:
 
 ```nix
 {
-  imports = [ inputs.jaunder.nixosModules.jaunder ];
+  imports = [ inputs.jaunder.nixosModules.jaunder-stack ];
 
-  services.jaunder = {
+  services.jaunder.stack = {
     enable = true;
-    bind = "0.0.0.0:3000";
-    prod = true;
+    hostName = "jaunder.example.com";
   };
 }
 ```
 
-TLS remains the external reverse-proxy boundary.
+The [deployment guide](docs/deployment.md) covers this and the other supported
+deployments, secrets, upgrades, backups and recovery.
 
 For information on the design of `Jaunder`, see
 [the Design document](./docs/DESIGN.md).
