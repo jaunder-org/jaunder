@@ -309,6 +309,7 @@ convention). See the Status column below for each ADR's current status.
 | [0277](adr/0277-ci-hermetic-verdicts-not-repeated-on-host.md)            | CI does not repeat hermetic verdicts in the host lane                                                        | accepted   |
 | [0278](adr/0278-dev-steps-label-their-kache-events.md)                   | Compiling dev steps label their kache events and record its counts                                           | accepted   |
 | [0279](adr/0279-prepush-runs-ci-coverage-policy.md)                      | Pre-push runs the workspace tests instrumented under CI's coverage policy                                    | accepted   |
+| [0280](adr/0280-create-pg-db-password-files.md)                          | `create-pg-db` takes passwords from named files                                                              | accepted   |
 
 <!-- adr-table:end -->
 
