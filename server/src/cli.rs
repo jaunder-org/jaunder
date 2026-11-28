@@ -1117,9 +1117,9 @@ mod tests {
 
     #[test]
     fn version_flag_reports_the_package_version() {
-        let Err(error) = Cli::try_parse_inherited_from(["jaunder", "--version"]) else {
-            panic!("--version must stop parsing");
-        };
+        let error = Cli::try_parse_inherited_from(["jaunder", "--version"])
+            .err()
+            .expect("--version must stop parsing");
         assert_eq!(error.kind(), ErrorKind::DisplayVersion);
         assert_eq!(
             error.to_string(),
