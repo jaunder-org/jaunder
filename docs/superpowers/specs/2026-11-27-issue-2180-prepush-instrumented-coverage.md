@@ -48,8 +48,8 @@ run, reports) from `status.json`, as CI's step does.
 currently writes JUnit to the fixed `/tmp/jaunder-coverage-junit.xml`, which is
 the only fixed path two worktrees would share. The profile will use a relative
 path instead. nextest resolves it under its store, which stays at the
-workspace's `target/nextest/` even when `llvm-cov show-env` redirects the target
-directory (probed 2026-11-27). So `emit` reads
+workspace's `target/nextest/` even when `CARGO_TARGET_DIR` moves the build
+(probed 2026-11-27 with `CARGO_TARGET_DIR` set). So `emit` reads
 `target/nextest/coverage/junit.xml` relative to the workspace root it runs in,
 and its stale-file removal and diagnostics copy are otherwise unchanged. If the
 file is not where `emit` expects it, the run already fails red ("invalid JUnit

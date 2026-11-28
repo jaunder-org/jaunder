@@ -32,6 +32,10 @@ tests still run once. The build uses CI's lean debuginfo profile and its own
 target directory (`target/llvm-cov-target`). Focused and bare `dev test-local`
 stay plain and kache-backed.
 
+This revises ADR-0029's #1117 supplement for Rust coverage/CRAP. The backend
+parity it cited is kept, because the host producer runs both backends under
+`pg-run` exactly as the hermetic one does.
+
 The host verdict blocks the push, but it is early feedback, not an authority: CI
 still executes coverage for every tested commit and never reuses a local result
 ([ADR-0192](../0192-split-ci-non-e2e-validation-lanes.md)). A disagreement

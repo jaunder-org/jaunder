@@ -631,18 +631,11 @@ def test_the_wasm_budget_never_runs_without_its_bundle(workflow: Workflow) -> No
     assert "wasm-budget" not in workflow.checkout.merged()
 
 
-def raw(workflow: Workflow, line: str) -> str:
-    """`line` as the fake sees it: a tool binary passed as an argument is the
-    package output's path."""
-    out = f"{workflow.checkout.tool_out}/bin"
-    return line.replace(" coverage-sandbox ", f" {out}/coverage-sandbox ", 1)
-
-
 @pytest.mark.parametrize("fails", [False, True])
 def test_producer_cleanup_finishes_before_dev_returns(
     workflow: Workflow, fails: bool
 ) -> None:
-    failure = raw(workflow, COVERAGE_EMIT) if fails else ""
+    failure = workflow.raw(COVERAGE_EMIT) if fails else ""
     result = workflow.dev("check", failure=failure)
     assert result.returncode == (17 if failure else 0)
     assert not (workflow.root / "producer-resource").exists()
@@ -783,7 +776,7 @@ def test_prepush_fails_at_a_failed_coverage_step_and_runs_nothing_after(
 ) -> None:
     """A coverage gap is the policy's failure; a red producer status is the
     gate's, and stops prepush before the policy reads its reports."""
-    result = workflow.dev("prepush", failure=raw(workflow, line))
+    result = workflow.dev("prepush", failure=workflow.raw(line))
     assert result.returncode == 17, result
     assert workflow.commands() == PREPUSH_TO[line]
 
@@ -795,6 +788,8 @@ printf '%s\\n' "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_PROFILE_TEST_DEBUG" \
     "${JAUNDER_TEST_EXECUTABLE-unset}" "$JAUNDER_CSR_BUNDLE_DIR" \
     "$CARGO_TARGET_DIR" > producer-env
 ls -A .xtask/coverage-local 2>/dev/null > producer-saw || true
+python3 -c 'import fcntl; fcntl.flock(open(".xtask/host-artifacts.lock"), fcntl.LOCK_EX | fcntl.LOCK_NB)' \
+    2>/dev/null && echo free > lock-state || echo held > lock-state
 mkdir -p .xtask/coverage-local
 now=$(($(date +%s%3N) + 1))
 printf '{"stages":[{"stage":"test-census","outcome":"success","started_unix_ms":%s,"duration_ms":7},{"stage":"text-report","outcome":"not-run"}]}' \
@@ -814,6 +809,8 @@ def test_the_host_producer_starts_empty_with_ci_s_profile_and_traces_its_stages(
     result = workflow.dev("check")
     assert result.returncode == 0, result
     assert (workflow.root / "producer-saw").read_text() == ""
+    # It runs under test-local's host-artifacts lock.
+    assert (workflow.root / "lock-state").read_text() == "held\n"
     debug_dev, debug_test, executable, bundle, target = (
         (workflow.root / "producer-env").read_text().splitlines()
     )

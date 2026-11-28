@@ -305,6 +305,7 @@ TOOL_PACKAGES = {
     "coverage-sandbox": ("coverage-sandbox",),
     "system-artifacts": ("system-artifacts",),
 }
+TOOL_BINARIES = {binary for binaries in TOOL_PACKAGES.values() for binary in binaries}
 
 
 # A fake for every tool a workflow runs. Each appends its argv to $FAKE_LOG
@@ -649,13 +650,23 @@ class Workflow:
 
     def commands(self) -> list[list[str]]:
         """Each recorded argv, a tool package's binary passed as an argument
-        (`pg-run <out>/bin/coverage-sandbox …`) shown by its name."""
+        (`pg-run <out>/bin/coverage-sandbox …`) shown by its name; `raw` is
+        the inverse."""
         binaries = f"{self.checkout.tool_out}/bin/"
         records = (self.root / "commands").read_text(encoding="utf-8").split("\x1e")
         return [
             [argument.removeprefix(binaries) for argument in record.split("\x1f")[:-1]]
             for record in records[:-1]
         ]
+
+    def raw(self, line: str) -> str:
+        """A `commands` line as the fake sees it, for FAIL_COMMAND: each tool
+        package binary passed as an argument is its package output path."""
+        name, *arguments = line.split(" ")
+        out = f"{self.checkout.tool_out}/bin"
+        return " ".join(
+            [name, *(f"{out}/{a}" if a in TOOL_BINARIES else a for a in arguments)]
+        )
 
 
 REAL_GIT = shutil.which("git") or "git"

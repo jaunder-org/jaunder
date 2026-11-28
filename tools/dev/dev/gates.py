@@ -7,6 +7,7 @@ print one JSON report are shown through `report.render`; their exit status
 stays the verdict.
 """
 
+import contextlib
 import fcntl
 import json
 import os
@@ -373,7 +374,7 @@ def _local_coverage_producer(bundle: str) -> Step:
     def step() -> None:
         # The producer expects an empty output, as Nix gives it: a run that
         # dies early must not leave an earlier run's status and reports.
-        if os.path.lexists(LOCAL_COVERAGE):
+        with contextlib.suppress(FileNotFoundError):
             shutil.rmtree(LOCAL_COVERAGE)
         environment = {
             **_bundle_environment(bundle),
@@ -381,7 +382,6 @@ def _local_coverage_producer(bundle: str) -> Step:
             # map, not DWARF, and debuginfo makes the instrumented build huge.
             "CARGO_PROFILE_DEV_DEBUG": "0",
             "CARGO_PROFILE_TEST_DEBUG": "0",
-            # Absolute: Cargo resolves a relative one against each package.
             "CARGO_TARGET_DIR": str(Path.cwd() / LOCAL_COVERAGE_TARGET),
         }
         steps.run(

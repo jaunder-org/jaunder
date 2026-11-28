@@ -5,6 +5,6 @@ slow-timeout = { period = "5s", terminate-after = 6 }
 
 [profile.coverage]
 # Relative to nextest's store, `target/nextest/coverage/` in the workspace even
-# when `cargo llvm-cov show-env` redirects the target directory, so concurrent
-# runs in different checkouts never share the file.
+# when CARGO_TARGET_DIR moves the build, as `dev`'s host coverage run does, so
+# concurrent runs in different checkouts never share the file.
 junit = { path = "junit.xml", report-skipped = "ignored" }
