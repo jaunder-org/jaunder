@@ -1,7 +1,9 @@
-//! Coverage producers and evidence gates that run inside Nix derivations,
+//! Coverage producers and evidence gates built to run inside Nix derivations,
 //! where host-only tooling is unavailable: the instrumented suite's emit and
 //! status validation, the browser WebAssembly coverage lifecycle and the
-//! diagnostic CSR build's artifact operations.
+//! diagnostic CSR build's artifact operations. `dev prepush` and `dev check`
+//! also run `emit` and `validate-status` on the host, so the local coverage
+//! verdict comes from the same producer as CI's.
 
 use std::path::PathBuf;
 

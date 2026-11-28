@@ -7,9 +7,11 @@ print one JSON report are shown through `report.render`; their exit status
 stays the verdict.
 """
 
+import contextlib
 import fcntl
 import json
 import os
+import shutil
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -21,6 +23,7 @@ from dev.checkout import clean_tree
 from dev.commands import (
     ADMIT_INPUTS,
     COVERAGE_CHECK,
+    COVERAGE_SANDBOX,
     SOURCE_CONTRACT,
     Tool,
     repository_policy,
@@ -271,22 +274,30 @@ def _holding_host_artifacts_lock(inner: Declaration) -> None:
         steps.execute(inner)
 
 
+def _bundle_environment(bundle: str) -> dict[str, str]:
+    """What every Cargo build of the root workspace here sees of its inputs.
+
+    server's build script validates the bundle and fails closed. It runs in
+    server/ and tracks the variable's value, so the root is absolute and
+    resolved past the GC-root symlink: a new bundle is a new value. The lock
+    keeps that root fixed, so every Cargo step resolves the same one: build
+    scripts track these (server's JAUNDER_CSR_BUNDLE_DIR, aws-lc-sys's
+    CFLAGS), so any difference would rebuild between steps. aws-lc-sys keys
+    its FORTIFY_SOURCE handling on CFLAGS being present: set it empty when
+    absent and keep an inherited value unchanged.
+    """
+    return {
+        "CFLAGS": os.environ.get("CFLAGS", ""),
+        "JAUNDER_CSR_BUNDLE_DIR": os.path.realpath(bundle),
+    }
+
+
 def _cargo_step(name: str, argv: list[str], bundle: str) -> Step:
     """A Cargo step of test-local, against the CSR bundle at `bundle`."""
 
     def step() -> None:
-        # server's build script validates the bundle and fails closed. It runs
-        # in server/ and tracks the variable's value, so the root is absolute
-        # and resolved past the GC-root symlink: a new bundle is a new value.
-        # The lock keeps that root fixed, so every Cargo step resolves the
-        # same one: build scripts track these (server's
-        # JAUNDER_CSR_BUNDLE_DIR, aws-lc-sys's CFLAGS), so any difference
-        # would rebuild between steps. aws-lc-sys keys its FORTIFY_SOURCE
-        # handling on CFLAGS being present: set it empty when absent and keep
-        # an inherited value unchanged.
         environment = {
-            "CFLAGS": os.environ.get("CFLAGS", ""),
-            "JAUNDER_CSR_BUNDLE_DIR": os.path.realpath(bundle),
+            **_bundle_environment(bundle),
             "JAUNDER_TEST_EXECUTABLE": str(Path.cwd() / "target/debug/jaunder"),
         }
         steps.run(name, argv, environment=environment, compiles=True)
@@ -294,11 +305,11 @@ def _cargo_step(name: str, argv: list[str], bundle: str) -> Step:
     return step
 
 
-def test_local(nextest_args: tuple[str, ...] = ()) -> Declaration:
-    """Focused host-native tests against a verified CSR bundle and image worker.
+def _against_csr_bundle(body: Callable[[str], Declaration]) -> Declaration:
+    """`body`'s steps against a verified CSR bundle, under the host-artifacts lock.
 
-    JAUNDER_CSR_BUNDLE_DIR names a bundle to use instead of building one.
-    `nextest_args` select tests; none run the whole workspace.
+    JAUNDER_CSR_BUNDLE_DIR names a bundle to use instead of building one;
+    `body` receives the root that holds it.
     """
     root = os.environ.get("JAUNDER_CSR_BUNDLE_DIR")
     bundle: Declaration = ()
@@ -308,34 +319,110 @@ def test_local(nextest_args: tuple[str, ...] = ()) -> Declaration:
             _tool_step("csr-admission", ADMIT_INPUTS, ".#csrBundle.sourceAdmits"),
             _build_csr_bundle,
         )
-    # The tests compile apart from their run when `dev` chooses the selection.
-    # Hand-typed arguments may include run options nextest refuses with
-    # --no-run (--no-fail-fast), so they compile in the run.
-    nextest_build: Declaration = (
-        ()
-        if nextest_args
-        else (
+    return (partial(_holding_host_artifacts_lock, (*bundle, *body(root))),)
+
+
+def test_local(nextest_args: tuple[str, ...] = ()) -> Declaration:
+    """Plain host-native tests against a verified CSR bundle and image worker.
+
+    `nextest_args` select tests; none run the whole workspace.
+    """
+
+    def body(root: str) -> Declaration:
+        # The tests compile apart from their run when `dev` chooses the
+        # selection. Hand-typed arguments may include run options nextest
+        # refuses with --no-run (--no-fail-fast), so they compile in the run.
+        nextest_build: Declaration = (
+            ()
+            if nextest_args
+            else (
+                _cargo_step(
+                    "nextest-build",
+                    ["cargo", "nextest", "run", "--no-run", "--workspace"],
+                    root,
+                ),
+            )
+        )
+        selection = nextest_args or ("--workspace",)
+        return (
+            # Storage and seeding tests start the application worker, so it
+            # is built even when nextest selects only storage.
             _cargo_step(
-                "nextest-build",
-                ["cargo", "nextest", "run", "--no-run", "--workspace"],
+                "image-worker",
+                ["cargo", "build", "--locked", "-p", "jaunder", "--bin", "jaunder"],
                 root,
             ),
+            *nextest_build,
+            _cargo_step(
+                "nextest", ["pg-run", "cargo", "nextest", "run", *selection], root
+            ),
         )
-    )
-    nextest = ["pg-run", "cargo", "nextest", "run", *(nextest_args or ("--workspace",))]
-    inner = (
-        *bundle,
-        # Storage and seeding tests start the application worker, so it is
-        # built even when nextest selects only storage.
-        _cargo_step(
-            "image-worker",
-            ["cargo", "build", "--locked", "-p", "jaunder", "--bin", "jaunder"],
-            root,
-        ),
-        *nextest_build,
-        _cargo_step("nextest", nextest, root),
-    )
-    return (partial(_holding_host_artifacts_lock, inner),)
+
+    return _against_csr_bundle(body)
+
+
+# Where the host coverage producer writes, as Nix's producer writes `$out`.
+LOCAL_COVERAGE = ".xtask/coverage-local"
+# The instrumented build's own target directory. `cargo llvm-cov show-env`
+# otherwise builds in `target/`, over the plain build focused test-local uses.
+LOCAL_COVERAGE_TARGET = "target/llvm-cov-target"
+
+
+def _local_coverage_producer(bundle: str) -> Step:
+    """CI's coverage producer, run on the host into LOCAL_COVERAGE."""
+
+    def step() -> None:
+        # The producer expects an empty output, as Nix gives it: a run that
+        # dies early must not leave an earlier run's status and reports.
+        with contextlib.suppress(FileNotFoundError):
+            shutil.rmtree(LOCAL_COVERAGE)
+        environment = {
+            **_bundle_environment(bundle),
+            # CI's lean profile: source-based coverage reads LLVM's embedded
+            # map, not DWARF, and debuginfo makes the instrumented build huge.
+            "CARGO_PROFILE_DEV_DEBUG": "0",
+            "CARGO_PROFILE_TEST_DEBUG": "0",
+            "CARGO_TARGET_DIR": str(Path.cwd() / LOCAL_COVERAGE_TARGET),
+        }
+        steps.run(
+            "coverage-emit",
+            ["pg-run", *steps.tool(COVERAGE_SANDBOX), "emit", "--out", LOCAL_COVERAGE],
+            environment=environment,
+            finished=partial(_coverage_stage_spans, LOCAL_COVERAGE),
+        )
+
+    return step
+
+
+def coverage_local() -> Declaration:
+    """The workspace's tests, instrumented, with CI's coverage verdict chain.
+
+    The same producer, hard status gate and source policy as `dev coverage`
+    (ADR-0192 keeps CI's execution the authority), so a coverage gap fails
+    here before it fails a PR.
+    """
+
+    def body(root: str) -> Declaration:
+        return (
+            _local_coverage_producer(root),
+            _tool_step(
+                "coverage-status",
+                COVERAGE_SANDBOX,
+                "validate-status",
+                "--status",
+                f"{LOCAL_COVERAGE}/status.json",
+            ),
+            _tool_step(
+                "coverage-policy",
+                COVERAGE_CHECK,
+                "policy",
+                "--out",
+                LOCAL_COVERAGE,
+                render=report.render,
+            ),
+        )
+
+    return _against_csr_bundle(body)
 
 
 def platform_contract() -> Declaration:
@@ -431,20 +518,22 @@ def _coverage_stages(output: str) -> list[trace.Phase]:
 COVERAGE_ROOT = f"{steps.GCROOTS}/coverage"
 
 
-def _coverage_stage_spans(build: Span, started_ns: int) -> None:
+def _coverage_stage_spans(output: str, build: Span, started_ns: int) -> None:
     """Traces the stages the producer's run timed under its `build` step.
 
-    They are read from the GC root, which a failed build leaves on an earlier
-    output whose stages fall outside the step, as a reused output's do.
+    They are read from `output`. A failed Nix build leaves its GC root on an
+    earlier output whose stages fall outside the step, as a reused output's do.
     """
-    trace.record_phases(build, started_ns, _coverage_stages(COVERAGE_ROOT))
+    trace.record_phases(build, started_ns, _coverage_stages(output))
 
 
 def coverage_workflow() -> Declaration:
     # Rust coverage must execute for every tested commit (ADR-0192); static
     # doctests may be substituted.
     return (
-        *_producer_and_gate("coverage", _coverage_stage_spans, verdict=True),
+        *_producer_and_gate(
+            "coverage", partial(_coverage_stage_spans, COVERAGE_ROOT), verdict=True
+        ),
         _tool_step(
             "coverage-policy",
             COVERAGE_CHECK,
@@ -479,7 +568,7 @@ def check_no_test() -> Declaration:
 def check() -> Declaration:
     # Fix-mode check keeps a dirty tree: it runs the doctest producer without
     # the public `doctests` admission.
-    return (*check_no_test(), *test_local(), *wasm_tests(), *doctests_workflow())
+    return (*check_no_test(), *coverage_local(), *wasm_tests(), *doctests_workflow())
 
 
 def prepush() -> Declaration:
@@ -489,7 +578,7 @@ def prepush() -> Declaration:
     checks = (
         *host(Mode.VERIFY, shared),
         *host_tests(),
-        *test_local(),
+        *coverage_local(),
         *doctests_workflow(),
     )
     if shared:

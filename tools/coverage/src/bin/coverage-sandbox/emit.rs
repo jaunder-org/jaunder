@@ -11,7 +11,9 @@ use coverage::status::{
 };
 use serde_json::Value;
 
-const JUNIT_PATH: &str = "/tmp/jaunder-coverage-junit.xml";
+/// Where the `coverage` nextest profile writes JUnit, relative to the workspace
+/// root `emit` runs in (`.config/nextest.toml`).
+const JUNIT_PATH: &str = "target/nextest/coverage/junit.xml";
 const LLVM_COV_ENVIRONMENT_SCRIPT: &str = r#"environment="$(cargo llvm-cov show-env --export-prefix)" || exit; eval "$environment" || exit; exec "$@""#;
 
 #[derive(Debug)]

@@ -4778,7 +4778,7 @@ The explicit local workflows are:
 
 - **`dev check-no-test`** runs host/static checks in **Fix** mode,
   repository-shape and type-safety checks, then auxiliary host tests.
-  **`dev check`** adds host-native `test-local`, Nix `wasm-tests`, and
+  **`dev check`** adds the host coverage verdict (below), Nix `wasm-tests`, and
   `doctests`/`doctests-gate`.
 - **`dev precommit`** is the hook entrypoint. It keeps single-process custody of
   the Git index itself, on the `git` CLI
@@ -4837,25 +4837,32 @@ The explicit local workflows are:
 
 - **`dev prepush`** is the fast local push-hook entrypoint. It opens with the
   same clean-tree precheck as `validate`, then runs the verify-only host/static
-  surface, the auxiliary `tools` non-doc tests, the host-native `test-local`
-  product Rust suite, and then the Nix `doctests` producer and `doctests-gate`
-  as `dev` Nix-check steps; no host doctest run remains. On `x86_64-linux` it
-  takes five Nix checks in place of the host leaves they cover, each at the slot
-  of its first leaf: `rust-format` (`fmt`, `leptosfmt`, `tools-fmt`),
+  surface, the auxiliary `tools` non-doc tests, the host coverage verdict, and
+  then the Nix `doctests` producer and `doctests-gate` as `dev` Nix-check steps;
+  no host doctest run remains. The host coverage verdict, which `check` shares,
+  runs the product Rust suite once, instrumented, through CI's own chain on the
+  host: `pg-run coverage-sandbox emit` into `.xtask/coverage-local`,
+  `coverage-sandbox validate-status`, then `coverage-check policy`. So a
+  coverage gap fails the push, while CI's hermetic `coverage` check stays the
+  authority and never reuses the host result
+  ([pre-push runs CI's coverage policy](adr/drafts/prepush-runs-ci-coverage-policy.md),
+  [ADR-0192](adr/0192-split-ci-non-e2e-validation-lanes.md)). On `x86_64-linux`
+  it takes five Nix checks in place of the host leaves they cover, each at the
+  slot of its first leaf: `rust-format` (`fmt`, `leptosfmt`, `tools-fmt`),
   `static-docs` (`prettier-markdown`), `static-elisp` (`elisp-fmt`,
   `byte-compile`), `static-typescript` (`tsc`) and `static-ert` (`ert`). Their
   filtered sources let a verdict built for another tree, locally or by CI
   through Cachix, be reused
   ([shared static verdicts](adr/0273-prepush-takes-shared-static-verdicts.md)).
-  Clippy, `test-local` and the auxiliary host tests stay on the host by measured
-  decision: their Nix forms rebuild from cold on most changes, and `dev-python`
-  skips the tests that check `dev` against the rest of the repository. Index
-  custody spans every check: after the clean-tree precheck, the
-  `prepush-admission` phase requires raw/index identity for every tracked
-  regular file, and the `prepush-post-check` phase at the end requires Git state
-  unchanged, also after a failed step, whose status stays the gate's when the
-  post-check passes. An edit made while the push runs therefore fails it. Other
-  platforms run the host leaves.
+  Clippy, the instrumented product tests and the auxiliary host tests stay on
+  the host by measured decision: their Nix forms rebuild from cold on most
+  changes, and `dev-python` skips the tests that check `dev` against the rest of
+  the repository. Index custody spans every check: after the clean-tree
+  precheck, the `prepush-admission` phase requires raw/index identity for every
+  tracked regular file, and the `prepush-post-check` phase at the end requires
+  Git state unchanged, also after a failed step, whose status stays the gate's
+  when the post-check passes. An edit made while the push runs therefore fails
+  it. Other platforms run the host leaves.
 - **`dev validate-no-e2e`** requires a clean tree, then runs Verify host/static
   checks, the platform contract, all nine Nix static checks (including
   `dev-python` and `tools-doctests`), the `csrBundle` build and `wasm-budget`,
@@ -4959,10 +4966,10 @@ different environments. They have the following explicit authority split
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | Verify-only host/static surface                          | Runs the same host surface, except that `x86_64-linux` takes `rust-format`, `static-docs`, `static-elisp`, `static-typescript` and `static-ert` in place of the leaves they cover. | The shared verdicts check the same leaves in the sandbox and are reused across trees; the other host leaves have no cheaper Nix form.  |
 | Auxiliary `tools` non-doc tests                          | Runs once.                                                                                                                                                                         | The host tests are the applicable verdict; they are outside the application coverage/Nix test gates.                                   |
-| Host-native product Rust tests                           | Runs `test-local`.                                                                                                                                                                 | The host-native product verdict is cheap and cache-friendly.                                                                           |
+| Product Rust tests                                       | Runs them once, instrumented, as the host coverage verdict's producer.                                                                                                             | Instrumentation costs about the same test run; the plain run would only repeat it.                                                     |
 | Root-workspace doctests and fence reconciliation         | Runs the Nix `doctests` producer and `doctests-gate`.                                                                                                                              | The same sandboxed verdict validation requests; there is no host doctest run.                                                          |
 | Nix static proof, including `tools-doctests`             | Only the five shared verdicts run, on `x86_64-linux`; `static-code`, `static-e2e-census`, `dev-python` and `tools-doctests` do not.                                                | `static-code`'s Clippy rebuilds from cold on any Rust change, and `dev-python` skips the repository-contract tests host `pytest` runs. |
-| Rust coverage/CRAP                                       | Does not run.                                                                                                                                                                      | Instrumentation and SQLite/PostgreSQL backend parity are part of the verdict.                                                          |
+| Rust coverage/CRAP                                       | Runs CI's producer, status gate and policy on the host.                                                                                                                            | An early verdict that blocks the push; the hermetic producer stays the authority and CI never reuses the host result.                  |
 | Wasm browser tests                                       | Does not run.                                                                                                                                                                      | The verdict exercises wasm browser primitives unavailable to a cheap host lane.                                                        |
 | Elisp coverage                                           | Does not run.                                                                                                                                                                      | The coverage VM is the authoritative execution environment.                                                                            |
 | Wasm budget                                              | Does not run.                                                                                                                                                                      | The verdict is defined by the Nix-built artifact's size semantics.                                                                     |
@@ -5541,7 +5548,8 @@ The placements below describe the current tree:
   validates the bundle) and `pg-run cargo nextest` itself, holding the
   checkout-local `flock` on `.xtask/host-artifacts.lock` for the whole run so a
   concurrent `test-local` in the same checkout cannot repoint the bundle's GC
-  root or rebuild the image worker under running tests.
+  root or rebuild the image worker under running tests. The host coverage
+  verdict holds the same lock and CSR bundle around its instrumented producer.
 - **In-derivation executables** — the tools that must run inside Nix build
   sandboxes or VM guests, where `nix` and the host tools are unavailable. Each
   is its own Nix package, and each derivation takes only the executable it runs.
@@ -5553,14 +5561,15 @@ The placements below describe the current tree:
   ([Python `dev` runner](adr/0251-dev-runner-replaces-just.md);
   [devtool retirement owners](adr/0259-devtool-retirement-owners.md)). The
   executables: `coverage-sandbox` (`tools/coverage`: `emit` produces coverage
-  artifacts into `$out` for exfiltration, `validate-status` gates them, `wasm`
-  drives the browser WebAssembly coverage lifecycle, and `diagnostic-build`
-  records the diagnostic CSR build's artifacts, reading wasm with `wasmparser`);
-  `doctests` (`tools/doctests`: `emit` runs and reconciles the root workspace's
-  doctests); `perf-producer` (`tools/perf-producer`: storage measurement and
-  browser fragment validation in the performance producer VMs); and
-  `system-artifacts` (`tools/system-artifacts`: stages the closed system styling
-  inventory for every CSR bundle).
+  artifacts into `$out` for exfiltration, `validate-status` gates them, and
+  `dev check`/`dev prepush` also run both on the host for the host coverage
+  verdict; `wasm` drives the browser WebAssembly coverage lifecycle, and
+  `diagnostic-build` records the diagnostic CSR build's artifacts, reading wasm
+  with `wasmparser`); `doctests` (`tools/doctests`: `emit` runs and reconciles
+  the root workspace's doctests); `perf-producer` (`tools/perf-producer`:
+  storage measurement and browser fragment validation in the performance
+  producer VMs); and `system-artifacts` (`tools/system-artifacts`: stages the
+  closed system styling inventory for every CSR bundle).
 - **`tools/coverage`** — by default a pure-logic library shared by both sides,
   with no I/O policy of its own
   ([ADR-0028](adr/0028-devtool-vs-xtask-boundary.md)), plus the

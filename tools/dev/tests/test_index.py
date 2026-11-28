@@ -533,7 +533,7 @@ def test_prepush_requests_every_shared_verdict_inside_custody(repo: Repo) -> Non
         "static-typescript",
         "static-ert",
     ]
-    for name in ["clean-tree", *custody, *shared, "nextest"]:
+    for name in ["clean-tree", *custody, *shared, "coverage-policy"]:
         assert slices[name]["args"]["parent_id"] == gate, name
     # Each request falls between the admission and the post-check.
     starts = {name: slices[name]["ts"] for name in [*custody, *shared]}
@@ -622,7 +622,7 @@ def test_a_mutating_request_that_succeeds_still_fails(repo: Repo) -> None:
         "nonignored untracked Git state changed during prepush\n"
     )
     # The checks after the request still ran before the post-check refused.
-    assert "nextest" in repo.workflow.checkout.merged()
+    assert "coverage-policy" in repo.workflow.checkout.merged()
 
 
 @shared_docs
