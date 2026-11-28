@@ -167,15 +167,18 @@ producer sequence is unchanged. The host Rust performance command is retired:
 
 **Package-metadata ownership is deliberately partial.** The root
 `[workspace.package]` owns the version, edition, and license inherited by its
-nine members (`client`, `common`, `csr`, `host`, `macros`, `server`, `storage`,
-`test-support`, and `web`). The independent `tools/` workspace owns the version,
-edition, and non-publish setting of its members; `diagnostic-coverage-runtime`
-repeats those values directly for the copied-crate constraint above. The tools
-workspace also owns the license its members inherit;
-`diagnostic-coverage-runtime` and `performance` declare it directly. Likewise,
-`test-support` keeps its release exception — direct `publish = false` — rather
-than inheriting the root's publish policy. These ownership points follow the two
-workspace roots; they are not one repository-wide metadata workspace.
+ten members (`client`, `common`, `csr`, `host`, `macros`, `server`, `storage`,
+`test-support`, `ux-sandbox`, and `web`). The Nix `jaunder` and `ux-sandbox`
+packages read that version from the root `Cargo.toml`, and the Nix Emacs package
+reads its version from `elisp/jaunder.el`'s `Version:` header, so neither
+repeats a literal. The independent `tools/` workspace owns the version, edition,
+and non-publish setting of its members; `diagnostic-coverage-runtime` repeats
+those values directly for the copied-crate constraint above. The tools workspace
+also owns the license its members inherit; `diagnostic-coverage-runtime` and
+`performance` declare it directly. Likewise, `test-support` keeps its release
+exception — direct `publish = false` — rather than inheriting the root's publish
+policy. These ownership points follow the two workspace roots; they are not one
+repository-wide metadata workspace.
 
 Jaunder-owned code is GNU GPL version 3 or (at the recipient's option) any later
 version (`GPL-3.0-or-later`). The root README grants these terms; Cargo and

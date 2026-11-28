@@ -545,12 +545,14 @@ let
     overrideVendorGitCheckout = vendorPinnedFork "product";
   };
 
+  # The root `[workspace.package]` is the one source of the server's version.
+  productVersion = (builtins.fromTOML (builtins.readFile ../Cargo.toml)).workspace.package.version;
   commonArgs = {
     inherit src cargoVendorDir;
     extraDummyScript = sqlxSqliteExtraDummyScript;
     meta.license = pkgs.lib.licenses.gpl3Plus;
     pname = "jaunder";
-    version = "0.1.0";
+    version = productVersion;
     strictDeps = true;
     RUST_MIN_STACK = "16777216";
     SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
@@ -1530,9 +1532,15 @@ let
       cp "$src/LICENSE" "$out/share/emacs/site-lisp/"
     '';
   };
+  # The `;; Version:` header is the one source of the Emacs client's version.
+  jaunderEmacsVersion =
+    let
+      header = builtins.match ".*\n;; Version: ([^\n]+)\n.*" (builtins.readFile ../elisp/jaunder.el);
+    in
+    if header == null then throw "elisp/jaunder.el has no ';; Version:' header" else builtins.head header;
   jaunderEmacsPackage = emacsPackages.trivialBuild {
     pname = "jaunder";
-    version = "0.1.0";
+    version = jaunderEmacsVersion;
     src = jaunderEmacsSrc;
     packageRequires = [
       emacsPackages.plz
@@ -1577,6 +1585,7 @@ in
         vendorPinnedFork
         sqlxSqlitePatchRoot
         sqlxSqlitePatchSource
+        productVersion
         ;
     };
     repository-policy = repositoryPolicyBin;

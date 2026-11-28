@@ -9,6 +9,7 @@
   vendorPinnedFork,
   sqlxSqlitePatchRoot,
   sqlxSqlitePatchSource,
+  productVersion,
 }:
 let
   root = toString ../.;
@@ -52,7 +53,7 @@ let
 in
 craneLib.buildPackage {
   pname = "ux-sandbox";
-  version = (builtins.fromTOML (builtins.readFile ../Cargo.toml)).workspace.package.version;
+  version = productVersion;
   src = source;
   cargoVendorDir = vendor;
   cargoExtraArgs = "--locked -p ux-sandbox --bin ux-sandbox";
