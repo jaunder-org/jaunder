@@ -7,23 +7,24 @@ shows how they fit together. The detailed sections of
 how each check works; [Local checks: `dev`](../CONTRIBUTING.md#local-checks-dev)
 lists what each `dev` command runs.
 
-| Layer               | Runs                                                                                                                                                      | Typical cost¹                                    | Leaves to a later layer                                                                                              |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| 1. Focused tests    | `dev test-local <nextest args>`, `dev e2e-local <spec>`                                                                                                   | Depends on the selection                         | Everything outside the selection                                                                                     |
-| 2. Pre-commit       | `dev precommit`: Markdown checks for a Markdown-only change, else `dev check-no-test`                                                                     | Markdown only: 15–60 s. Broad: 6–15 min          | Product Rust tests, doctests, and every Nix check except a Markdown-only commit's `static-docs`                      |
-| 3. Pre-push         | `dev prepush`: host checks in Verify mode, some taken from Nix; `tools` tests; product Rust tests, instrumented under CI's coverage/CRAP policy; doctests | 10–15 min; up to 38 min when Nix outputs rebuild | CI's authoritative coverage run, wasm tests and budget, Elisp coverage, the platform contract, other Nix checks, E2E |
-| 4. Pull-request CI  | [`ci.yml`](../.github/workflows/ci.yml): four validation lanes and the E2E matrix, or the docs lane alone                                                 | 17 min (10–53). Markdown only: 2.5 min           | The branch combined with the current `main`                                                                          |
-| 5. Merge queue      | The same `ci.yml` jobs on `main` plus the entry                                                                                                           | 14 min (11–28). Markdown only: 2.5 min           | Nothing, for the commit that lands                                                                                   |
-| 6. Landed and timed | `Validation host` on the push to `main`, and the scheduled workflows below                                                                                | Push: 5 min (5–6)                                | —                                                                                                                    |
+| Layer               | Runs                                                                                                                                                      | Typical cost¹                             | Leaves to a later layer                                                                                              |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| 1. Focused tests    | `dev test-local <nextest args>`, `dev e2e-local <spec>`                                                                                                   | Depends on the selection                  | Everything outside the selection                                                                                     |
+| 2. Pre-commit       | `dev precommit`: Markdown checks for a Markdown-only change, else `dev check-no-test`                                                                     | Markdown only: 15–60 s. Broad: 6–15 min   | Product Rust tests, doctests, and every Nix check except a Markdown-only commit's `static-docs`                      |
+| 3. Pre-push         | `dev prepush`: host checks in Verify mode, some taken from Nix; `tools` tests; product Rust tests, instrumented under CI's coverage/CRAP policy; doctests | 8–20 min; longer when Nix outputs rebuild | CI's authoritative coverage run, wasm tests and budget, Elisp coverage, the platform contract, other Nix checks, E2E |
+| 4. Pull-request CI  | [`ci.yml`](../.github/workflows/ci.yml): four validation lanes and the E2E matrix, or the docs lane alone                                                 | 17 min (10–53). Markdown only: 2.5 min    | The branch combined with the current `main`                                                                          |
+| 5. Merge queue      | The same `ci.yml` jobs on `main` plus the entry                                                                                                           | 14 min (11–28). Markdown only: 2.5 min    | Nothing, for the commit that lands                                                                                   |
+| 6. Landed and timed | `Validation host` on the push to `main`, and the scheduled workflows below                                                                                | Push: 5 min (5–6)                         | —                                                                                                                    |
 
-¹ Measured between 2026-11-24 and 2026-11-27 on a 16-core workstation with a
+¹ Measured between 2026-11-24 and 2026-11-28 on a 16-core workstation with a
 shared kache store (local) and on GitHub's `ubuntu-24.04` runners (CI). CI
 figures are medians and ranges of wall-clock time over about 25 successful runs
 per event, with Markdown-only runs counted separately; the push figure counts
 only runs after the host lane shrank (#2144). Local pre-commit figures span
 recent traced runs, the slowest being the first in a new worktree. Pre-push is
-traced runs. A heavily loaded machine can push a test past nextest's 30 s
-timeout and fail a local run. Re-measure rather than trust old numbers.
+three traced runs after pre-push began running the tests instrumented (#2180). A
+heavily loaded machine can push a test past nextest's 30 s timeout and fail a
+local run. Re-measure rather than trust old numbers.
 
 **What each layer is for.** Pre-commit catches formatting and static mistakes on
 every commit; on `x86_64-linux` a Markdown-only commit is also verified by the
