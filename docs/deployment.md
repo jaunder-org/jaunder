@@ -84,8 +84,7 @@ host and clear the history afterwards.
 
 Give the PostgreSQL password to Jaunder in a file named by
 `JAUNDER_DB_PASSWORD_FILE`. Never put it in the database URL, on a command line
-or in the Nix store. `JAUNDER_DB_PASSWORD` also works but is visible in the
-service environment. With the minimal module, point the variable at a runtime
+or in the Nix store. With the minimal module, point the variable at a runtime
 file that your secret manager writes and that the `jaunder` user can read:
 
 ```nix
@@ -110,13 +109,10 @@ rebuild. The service stops gracefully and the new build migrates the database as
 it starts. A manual deployment replaces the binary and restarts it through its
 service manager. Neither path has a separate migration step.
 
-On the stack, VictoriaTraces is upstream work in progress. Its data is kept
-across same-version restarts, but it has no on-disk upgrade promise.
-
 ## Backup
 
-A backup holds the database and Media. It does not hold the Victoria telemetry
-stores; back those up separately if you need them.
+A backup holds the database and Media, not the stack's telemetry stores
+([stack persistence](DESIGN.md#database-retention-persistence-and-maturity)).
 
 - **Scheduled backups** are off until a destination is saved. Configure the
   destination, a six-field cron schedule (default daily at midnight), the number
@@ -132,27 +128,33 @@ stores; back those up separately if you need them.
 - **A final backup on stop.** Once a destination is saved, every graceful stop
   (including the restart a rebuild does) takes one more backup
   ([ADR-0250](adr/0250-graceful-shutdown-takes-a-final-backup.md)). The NixOS
-  unit allows 15 minutes (`TimeoutStopSec`). A larger instance needs a bigger
-  value, or systemd kills the backup midway.
+  unit allows 15 minutes for it; raise `TimeoutStopSec` for a larger instance.
 
 You own the destination's permissions and free space, copying backups off the
 host, and encrypting them.
 
 ## Recovery
 
-Restore only onto a fresh, isolated, empty target, never over a live deployment
-or existing data. No Jaunder process may be running on that target.
+Restore only onto a fresh, isolated target, never over a live deployment or
+existing data. No Jaunder process may be running on it, and it must never have
+run `jaunder serve`: the first start writes data that makes restore refuse the
+target ([#2188](https://github.com/jaunder-org/jaunder/issues/2188)).
 
-1. Prepare the target with its own storage path and database. Run
-   `jaunder init`, or deploy a new NixOS host and then `systemctl stop jaunder`
-   before anyone uses it.
-2. Restore the backup, a directory or a `.tar.gz` archive:
+1. Prepare a target with its own storage path and database, and run
+   `jaunder init` on it. A new NixOS host has already started the service at
+   boot, so first run `systemctl stop jaunder` and empty it: remove
+   `/var/lib/jaunder/data` and, on PostgreSQL, drop and recreate the `jaunder`
+   database owned by `jaunder`. Then run `sudo -iu jaunder jaunder init` (adding
+   the stack's `--db` on PostgreSQL).
+2. Restore the backup, a directory or a `.tar.gz` archive, as the same user the
+   service runs as (on NixOS, `sudo -iu jaunder`):
 
    ```bash
    jaunder restore --storage-path <target-state> --db <target-db> <backup>
    ```
 
-3. Start the service and check that sign-in, Posts, Media and feeds work.
+3. Start the service and check that sign-in, Posts, Media and Syndication Feeds
+   work.
 
 A restore needs a supported backup format and exactly the same database schema
 version as the build doing the restore
@@ -168,6 +170,7 @@ Jaunder does not provide or promise:
 - remote backup transport or backup encryption;
 - public DNS, or certificates beyond what Caddy obtains on the stack;
 - availability, performance, capacity or long-running (soak) behaviour;
-- on-disk upgrades of VictoriaTraces data;
+- on-disk upgrades of the stack's VictoriaTraces data, which is upstream work in
+  progress;
 - a file or environment channel for `create-pg-db`'s passwords
   ([#2185](https://github.com/jaunder-org/jaunder/issues/2185)).
