@@ -302,6 +302,7 @@ TOOL_PACKAGES = {
         "scoped-leptosfmt",
     ),
     "coverage-check": ("coverage-check",),
+    "coverage-sandbox": ("coverage-sandbox",),
     "system-artifacts": ("system-artifacts",),
 }
 
@@ -385,10 +386,11 @@ if [ "$name" = git ]; then
         [ -f not-on-origin ] || printf '  origin/main\n' ;;
     esac
 fi
-if [ "$name $*" = "pg-run cargo nextest run --workspace" ]; then
+case "$name $*" in
+  'pg-run '*'/coverage-sandbox emit --out .xtask/coverage-local')
     touch producer-resource
-    trap 'sleep 0.2; rm producer-resource; printf "cleaned\n" >> producer-cleanup' EXIT
-fi
+    trap 'sleep 0.2; rm producer-resource; printf "cleaned\n" >> producer-cleanup' EXIT ;;
+esac
 if [ "$name $*" = "${FAIL_COMMAND-}" ]; then
     printf '%s failed\n' "$name" >&2
     exit 17
@@ -646,8 +648,14 @@ class Workflow:
         return self.checkout.dev(*args, cwd=cwd, **(environment | extra))
 
     def commands(self) -> list[list[str]]:
+        """Each recorded argv, a tool package's binary passed as an argument
+        (`pg-run <out>/bin/coverage-sandbox …`) shown by its name."""
+        binaries = f"{self.checkout.tool_out}/bin/"
         records = (self.root / "commands").read_text(encoding="utf-8").split("\x1e")
-        return [record.split("\x1f")[:-1] for record in records[:-1]]
+        return [
+            [argument.removeprefix(binaries) for argument in record.split("\x1f")[:-1]]
+            for record in records[:-1]
+        ]
 
 
 REAL_GIT = shutil.which("git") or "git"

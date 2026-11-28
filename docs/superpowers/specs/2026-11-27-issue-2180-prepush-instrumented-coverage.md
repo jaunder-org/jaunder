@@ -44,14 +44,14 @@ CI's step does.
 **One producer change, for host concurrency.** The `coverage` nextest profile
 currently writes JUnit to the fixed `/tmp/jaunder-coverage-junit.xml`, which is
 the only fixed path two worktrees would share. The profile will use a relative
-path instead. nextest resolves that under its store,
-`<target-directory>/nextest/coverage/`, and `emit` derives the same path from
-the target directory the census reports. All three uses of the file (stale
-removal, reading the census, copying to diagnostics) use that path. The stale
-removal moves from profile cleanup to just after the census and before the run.
-If the file is not where `emit` expects it, the run already fails red ("invalid
-JUnit census"). The unused `coverage-worker-{1,2}` profiles, which also write
-fixed `/tmp` paths, are deleted.
+path instead. nextest resolves it under its store, which stays at the
+workspace's `target/nextest/` even when `llvm-cov show-env` redirects the target
+directory (probed 2026-11-27). So `emit` reads
+`target/nextest/coverage/junit.xml` relative to the workspace root it runs in,
+and its stale-file removal and diagnostics copy are otherwise unchanged. If the
+file is not where `emit` expects it, the run already fails red ("invalid JUnit
+census"). The unused `coverage-worker-{1,2}` profiles, which also write fixed
+`/tmp` paths, are deleted.
 
 **Alternatives rejected.**
 
@@ -100,8 +100,6 @@ Proof to run:
   status gate → policy in place of the plain whole-workspace nextest, inside the
   lock. A fixture whose policy step fails makes `dev prepush` fail, and a
   failing status gate stops the run before the policy runs.
-- `coverage-sandbox` unit test: `emit` derives the JUnit path from the census's
-  target directory.
 - A real host run and CI's `coverage` build both reconcile the population, which
   proves nextest wrote JUnit where `emit` reads it.
 - On a real tree, a deliberately uncovered line makes `dev prepush` fail with

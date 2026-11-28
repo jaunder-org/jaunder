@@ -4,10 +4,7 @@
 slow-timeout = { period = "5s", terminate-after = 6 }
 
 [profile.coverage]
-junit = { path = "/tmp/jaunder-coverage-junit.xml", report-skipped = "ignored" }
-
-[profile.coverage-worker-1]
-junit = { path = "/tmp/jaunder-coverage-worker-1-junit.xml", report-skipped = "ignored" }
-
-[profile.coverage-worker-2]
-junit = { path = "/tmp/jaunder-coverage-worker-2-junit.xml", report-skipped = "ignored" }
+# Relative to nextest's store, `target/nextest/coverage/` in the workspace even
+# when `cargo llvm-cov show-env` redirects the target directory, so concurrent
+# runs in different checkouts never share the file.
+junit = { path = "junit.xml", report-skipped = "ignored" }

@@ -269,15 +269,23 @@ STATIC = [
 ]
 CLEAN = commands("git status --porcelain --untracked-files=all")
 CSR_BUNDLE = nix_build(".#csrBundle", "--out-link .xtask/gcroots/csr-bundle")
-TEST_LOCAL = [
+BUNDLE = [
     *HOST_TOOL_BUILD,
     *commands("admit-inputs .#csrBundle.sourceAdmits"),
     *CSR_BUNDLE,
-    *commands(
-        "cargo build --locked -p jaunder --bin jaunder",
-        "cargo nextest run --no-run --workspace",
-        "pg-run cargo nextest run --workspace",
-    ),
+]
+# The whole workspace's tests, instrumented, then CI's status gate and policy.
+COVERAGE_EMIT = "pg-run coverage-sandbox emit --out .xtask/coverage-local"
+COVERAGE_STATUS = (
+    "coverage-sandbox validate-status --status .xtask/coverage-local/status.json"
+)
+COVERAGE_POLICY = "coverage-check policy --out .xtask/coverage-local"
+COVERAGE_LOCAL = [
+    *BUNDLE,
+    *build("coverage-sandbox"),
+    *commands(COVERAGE_EMIT, COVERAGE_STATUS),
+    *COVERAGE_CHECK_BUILD,
+    *commands(COVERAGE_POLICY),
 ]
 
 # The bundle is its own Nix step; the budget measures the output it linked
@@ -312,8 +320,8 @@ ELISP = [
     *commands("coverage-check elisp-consume"),
 ]
 CHECK_NO_TEST = [*host("fix"), *host_tests()]
-CHECK = [*CHECK_NO_TEST, *TEST_LOCAL, *nix("wasm-tests"), *DOCTESTS]
-PREPUSH_CHECKS = [*host_tests(), *TEST_LOCAL, *DOCTESTS]
+CHECK = [*CHECK_NO_TEST, *COVERAGE_LOCAL, *nix("wasm-tests"), *DOCTESTS]
+PREPUSH_CHECKS = [*host_tests(), *COVERAGE_LOCAL, *DOCTESTS]
 PREPUSH = (
     [*CLEAN, *INDEX_QUERIES, *SHARED_HOST, *PREPUSH_CHECKS, *INDEX_QUERIES]
     if PREPUSH_SHARES
@@ -623,10 +631,18 @@ def test_the_wasm_budget_never_runs_without_its_bundle(workflow: Workflow) -> No
     assert "wasm-budget" not in workflow.checkout.merged()
 
 
-@pytest.mark.parametrize("failure", ["", " ".join(TEST_LOCAL[-1])])
+def raw(workflow: Workflow, line: str) -> str:
+    """`line` as the fake sees it: a tool binary passed as an argument is the
+    package output's path."""
+    out = f"{workflow.checkout.tool_out}/bin"
+    return line.replace(" coverage-sandbox ", f" {out}/coverage-sandbox ", 1)
+
+
+@pytest.mark.parametrize("fails", [False, True])
 def test_producer_cleanup_finishes_before_dev_returns(
-    workflow: Workflow, failure: str
+    workflow: Workflow, fails: bool
 ) -> None:
+    failure = raw(workflow, COVERAGE_EMIT) if fails else ""
     result = workflow.dev("check", failure=failure)
     assert result.returncode == (17 if failure else 0)
     assert not (workflow.root / "producer-resource").exists()
@@ -736,7 +752,7 @@ def test_prepush_runs_the_host_leaves_without_custody_off_x86_64_linux(
     monkeypatch.setattr(index, "prepush", lambda _checks: pytest.fail("custody"))
     monkeypatch.setattr(gates, "clean_tree", lambda: ran.append("clean-tree"))
     monkeypatch.setattr(
-        gates, "test_local", lambda: (partial(ran.append, "test-local"),)
+        gates, "coverage_local", lambda: (partial(ran.append, "coverage-local"),)
     )
     monkeypatch.setattr(static, "run", lambda name, _mode: ran.append(name))
     monkeypatch.setattr(steps, "tool", lambda name: [name])
@@ -747,4 +763,69 @@ def test_prepush_runs_the_host_leaves_without_custody_off_x86_64_linux(
     covered = [name for leaves in gates.SHARED_VERDICTS.values() for name in leaves]
     assert set(covered) <= set(ran)
     assert not set(gates.SHARED_VERDICTS) & set(ran)
-    assert ran[-3:] == ["test-local", "doctests", "doctests-gate"]
+    assert ran[-3:] == ["coverage-local", "doctests", "doctests-gate"]
+
+
+# Up to and including each coverage step, prepush's commands, then index
+# custody's post-check, which runs whatever its checks' outcome.
+PREPUSH_TO = {
+    line: [
+        *PREPUSH[: PREPUSH.index(line.split(" ")) + 1],
+        *(INDEX_QUERIES if PREPUSH_SHARES else []),
+    ]
+    for line in (COVERAGE_EMIT, COVERAGE_STATUS, COVERAGE_POLICY)
+}
+
+
+@pytest.mark.parametrize("line", PREPUSH_TO)
+def test_prepush_fails_at_a_failed_coverage_step_and_runs_nothing_after(
+    workflow: Workflow, line: str
+) -> None:
+    """A coverage gap is the policy's failure; a red producer status is the
+    gate's, and stops prepush before the policy reads its reports."""
+    result = workflow.dev("prepush", failure=raw(workflow, line))
+    assert result.returncode == 17, result
+    assert workflow.commands() == PREPUSH_TO[line]
+
+
+# A host producer that records what it saw of its environment and output, then
+# writes `status.json` with two stages it timed.
+PRODUCER = """#!/bin/sh
+printf '%s\\n' "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_PROFILE_TEST_DEBUG" \
+    "${JAUNDER_TEST_EXECUTABLE-unset}" "$JAUNDER_CSR_BUNDLE_DIR" > producer-env
+ls -A .xtask/coverage-local 2>/dev/null > producer-saw || true
+mkdir -p .xtask/coverage-local
+now=$(($(date +%s%3N) + 1))
+printf '{"stages":[{"stage":"test-census","outcome":"success","started_unix_ms":%s,"duration_ms":7},{"stage":"text-report","outcome":"not-run"}]}' \
+    "$now" > .xtask/coverage-local/status.json
+# The stage ends inside the step.
+sleep 0.05
+"""
+
+
+def test_the_host_producer_starts_empty_with_ci_s_profile_and_traces_its_stages(
+    workflow: Workflow,
+) -> None:
+    workflow.checkout.executable("pg-run", PRODUCER)
+    stale = workflow.root / ".xtask" / "coverage-local" / "diagnostics"
+    stale.mkdir(parents=True)
+    (stale / "nextest.log").write_text("an earlier run")
+    result = workflow.dev("check")
+    assert result.returncode == 0, result
+    assert (workflow.root / "producer-saw").read_text() == ""
+    debug_dev, debug_test, executable, bundle = (
+        (workflow.root / "producer-env").read_text().splitlines()
+    )
+    # The producer names its own instrumented worker; the plain one is unbuilt.
+    assert (debug_dev, debug_test, executable) == ("0", "0", "unset")
+    assert bundle == str((workflow.store / "fake-csr-bundle").resolve())
+    events = workflow.checkout.events()
+    (emit,) = (event for event in events if event["name"] == "coverage-emit")
+    children = [
+        event
+        for event in events
+        if event["args"]["parent_id"] == emit["args"]["span_id"]
+    ]
+    assert [(event["name"], event["dur"]) for event in children] == [
+        ("test-census", 7_000)
+    ]
