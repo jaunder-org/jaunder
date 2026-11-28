@@ -135,17 +135,13 @@ host, and encrypting them.
 
 ## Recovery
 
-Restore only onto a fresh, isolated target, never over a live deployment or
-existing data. No Jaunder process may be running on it, and it must never have
-run `jaunder serve`: the first start writes data that makes restore refuse the
-target ([#2188](https://github.com/jaunder-org/jaunder/issues/2188)).
+Restore only onto an isolated target that holds no user data, never over a live
+deployment. No Jaunder process may be running on it. A target on which
+`jaunder serve` has run is fine as long as nobody has used or configured it.
 
 1. Prepare a target with its own storage path and database, and run
-   `jaunder init` on it. A new NixOS host has already started the service at
-   boot, so first run `systemctl stop jaunder` and empty it: remove
-   `/var/lib/jaunder/data` and, on PostgreSQL, drop and recreate the `jaunder`
-   database owned by `jaunder`. Then run `sudo -iu jaunder jaunder init` (adding
-   the stack's `--db` on PostgreSQL).
+   `jaunder init` on it. A new NixOS host has already initialized itself and
+   started the service at boot, so only run `systemctl stop jaunder`.
 2. Restore the backup, a directory or a `.tar.gz` archive, as the same user the
    service runs as (on NixOS, `sudo -iu jaunder`):
 

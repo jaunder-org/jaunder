@@ -204,6 +204,9 @@ async fn restore_database_transaction(
             .await?;
         }
         backfill_legacy_passkey_user_handles(&mut connection, manifest).await?;
+        sqlx::query(crate::posts::refresh::RESET_CHECKPOINT_SQL)
+            .execute(&mut *connection)
+            .await?;
         // Validate even when pending normalization legitimately has no DDL yet.
         crate::code_migrations::validate_sqlite_population(&mut connection).await?;
         let (pending,): (crate::sql::Exists,) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM pending_code_migrations WHERE operation = 'normalize_comparable_instants_v1')").fetch_one(&mut *connection).await?;

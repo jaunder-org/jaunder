@@ -38,8 +38,8 @@ use jaunder::commands::{
 };
 use sqlx::{postgres::PgPoolOptions, sqlite::SqlitePoolOptions};
 use storage::{
-    BackupError, BackupManifest, BackupMode, OperatorStatus, open_database, open_existing_database,
-    open_existing_database_with_observer,
+    BackupError, BackupManifest, BackupMode, OperatorStatus, ThemeAssetManager, ThemeOwner,
+    open_database, open_existing_database, open_existing_database_with_observer,
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -52,8 +52,9 @@ use crate::misc::backup_fixture::{
 };
 use storage::test_support::{
     Backend, PostgresDbGuard, PostgresTestConfig, SeedUser, UpdateRawPost, backends,
-    backends_matrix, confirmed, nonexistent_postgres_url, raw_media_filename_exists,
-    rewrite_media_filename_in_backup, sqlite_url, unique_postgres_url,
+    backends_matrix, compiled_theme_fixture, confirmed, create_site_theme,
+    nonexistent_postgres_url, raw_media_filename_exists, rewrite_media_filename_in_backup,
+    sqlite_url, theme_quota_limits, unique_postgres_url,
 };
 
 fn default_host_config() -> (host::telemetry::TelemetryConfig, Option<ServeCapturePaths>) {
@@ -1202,22 +1203,15 @@ async fn cmd_backup_covers_every_table_or_deliberately_excludes_it(#[case] backe
     );
 }
 
-async fn seed_pending_render_rebuild(database: &storage::DbConnectOptions) {
-    const QUERIES: [&str; 3] = [
-        "INSERT INTO users (username, password_hash, created_at) VALUES ('portable-author', 'hash', CURRENT_TIMESTAMP)",
-        "INSERT INTO posts (user_id, slug, body, format, rendered_html, created_at, updated_at)
-         SELECT user_id, 'portable-org', 'A---B...', 'org', '<p>A---B...</p>', '2026-01-02T03:04:05.000000000Z', '2026-01-02T03:04:05.000000000Z'
-         FROM users WHERE username = 'portable-author'",
-        "INSERT INTO pending_code_migrations (operation) VALUES ('rebuild_rendered_posts')",
-    ];
+async fn execute_statements(database: &storage::DbConnectOptions, statements: &[&'static str]) {
     match database {
         storage::DbConnectOptions::Sqlite(options) => {
             let pool = SqlitePoolOptions::new()
                 .connect_with(options.clone())
                 .await
                 .unwrap();
-            for statement in QUERIES {
-                sqlx::query(statement).execute(&pool).await.unwrap();
+            for statement in statements {
+                sqlx::query(*statement).execute(&pool).await.unwrap();
             }
         }
         storage::DbConnectOptions::Postgres { options, .. } => {
@@ -1225,11 +1219,34 @@ async fn seed_pending_render_rebuild(database: &storage::DbConnectOptions) {
                 .connect_with(options.clone())
                 .await
                 .unwrap();
-            for statement in QUERIES {
-                sqlx::query(statement).execute(&pool).await.unwrap();
+            for statement in statements {
+                sqlx::query(*statement).execute(&pool).await.unwrap();
             }
         }
     }
+}
+
+/// Stores an Org Post whose rendered HTML predates the current renderer.
+async fn seed_stale_post(database: &storage::DbConnectOptions) {
+    execute_statements(
+        database,
+        &[
+            "INSERT INTO users (username, password_hash, created_at) VALUES ('portable-author', 'hash', CURRENT_TIMESTAMP)",
+            "INSERT INTO posts (user_id, slug, body, format, rendered_html, created_at, updated_at)
+             SELECT user_id, 'portable-org', 'A---B...', 'org', '<p>A---B...</p>', '2026-01-02T03:04:05.000000000Z', '2026-01-02T03:04:05.000000000Z'
+             FROM users WHERE username = 'portable-author'",
+        ],
+    )
+    .await;
+}
+
+async fn seed_pending_render_rebuild(database: &storage::DbConnectOptions) {
+    seed_stale_post(database).await;
+    execute_statements(
+        database,
+        &["INSERT INTO pending_code_migrations (operation) VALUES ('rebuild_rendered_posts')"],
+    )
+    .await;
 }
 
 async fn reject_pending_delete(database: &storage::DbConnectOptions) {
@@ -2039,6 +2056,183 @@ async fn cmd_restore_restores_directory_backup(#[case] backend: Backend) {
     );
 
     assert_backup_fixture_restored(&target_args, &ids).await;
+}
+
+/// Runs everything `serve` does before accepting traffic, then stops it.
+async fn serve_once(args: &StorageArgs) {
+    let (telemetry, _) = default_host_config();
+    let prepared = prepare_server(
+        args,
+        "127.0.0.1:0".parse().expect("loopback socket address"),
+        true,
+        &telemetry,
+        false,
+        None,
+    )
+    .await
+    .expect("initialized database prepares a server");
+    // Restore needs the startup lock this owns.
+    drop(prepared);
+}
+
+/// Initializes a target that `serve` has run on but that holds no user data.
+async fn served_target(backend: Backend) -> InitializedCommandEnv {
+    let target = InitializedCommandEnv::new(backend).await;
+    serve_once(&target.args).await;
+    target
+}
+
+// A host whose service started at boot is still a fresh restore target.
+#[apply(backends)]
+#[tokio::test]
+async fn cmd_restore_accepts_served_target_without_user_data(#[case] backend: Backend) {
+    let source = InitializedCommandEnv::new(backend).await;
+    let ids = populate_backup_fixture(&source.args).await;
+    let backup_path = source.base.path().join("backup");
+    cmd_backup(
+        &source.args,
+        BackupMode::Directory,
+        Some(backup_path.clone()),
+    )
+    .await
+    .expect("backup");
+
+    let target = served_target(backend).await;
+    cmd_restore(&target.args, &backup_path)
+        .await
+        .expect("restore onto a served target");
+
+    assert_backup_fixture_restored(&target.args, &ids).await;
+    serve_once(&target.args).await;
+}
+
+// The target's own completed refresh says nothing about the Posts it restores.
+#[apply(backends)]
+#[tokio::test]
+async fn cmd_restore_refreshes_stale_posts_on_served_target(#[case] backend: Backend) {
+    let source = InitializedCommandEnv::new(backend).await;
+    seed_stale_post(&source.args.db).await;
+    let backup_path = source.base.path().join("backup");
+    cmd_backup(
+        &source.args,
+        BackupMode::Directory,
+        Some(backup_path.clone()),
+    )
+    .await
+    .expect("backup");
+
+    let target = served_target(backend).await;
+    cmd_restore(&target.args, &backup_path)
+        .await
+        .expect("restore onto a served target");
+    let (_, restored) = pending_rebuild_and_rendered_html(&target.args.db).await;
+    assert_eq!(
+        restored, "<p>A---B...</p>",
+        "restore itself does not render"
+    );
+
+    serve_once(&target.args).await;
+    let (_, refreshed) = pending_rebuild_and_rendered_html(&target.args.db).await;
+    assert!(
+        refreshed.contains("A—B…"),
+        "the next serve start refreshes the restored Post: {refreshed}"
+    );
+}
+
+async fn assert_restore_refuses_database(target: &InitializedCommandEnv) {
+    let backup_path = target.base.path().join("backup");
+    std::fs::create_dir(&backup_path).expect("backup dir");
+    let error = cmd_restore(&target.args, &backup_path)
+        .await
+        .expect_err("restore fails");
+    assert!(
+        error.to_string().contains("non-empty database"),
+        "{error:#}"
+    );
+}
+
+#[apply(backends)]
+#[tokio::test]
+async fn cmd_restore_refuses_served_target_with_user(#[case] backend: Backend) {
+    let target = served_target(backend).await;
+    execute_user_create(
+        &target.args,
+        &"restoreuser".parse().expect("valid username"),
+        Some("password123".parse().expect("valid password")),
+        None,
+        false,
+    )
+    .await
+    .expect("user create");
+
+    assert_restore_refuses_database(&target).await;
+}
+
+#[apply(backends)]
+#[tokio::test]
+async fn cmd_restore_refuses_served_target_with_site_config(#[case] backend: Backend) {
+    let target = served_target(backend).await;
+    execute_command(Commands::SiteConfig {
+        action: SiteConfigAction::Set {
+            storage: target.args.clone(),
+            key: SiteConfigKey::SiteTitle,
+            value: "Configured".to_owned(),
+        },
+    })
+    .await
+    .expect("set site title");
+
+    assert_restore_refuses_database(&target).await;
+}
+
+// Custom content shares an exempt table with the built-in themes, so removing
+// its theme must not make the target look fresh while content is retained.
+#[apply(backends)]
+#[tokio::test]
+async fn cmd_restore_refuses_served_target_with_retained_custom_theme(#[case] backend: Backend) {
+    let target = served_target(backend).await;
+    let factory =
+        open_existing_database(&target.args.db, &storage::StorageRuntimeConfig::default())
+            .await
+            .expect("open target");
+    let compiled = compiled_theme_fixture();
+    let theme_id = create_site_theme(factory.themes(), factory.write_scope(), &compiled).await;
+    let now = jiff::Timestamp::now().as_second();
+    let published = ThemeAssetManager::new(
+        factory.themes(),
+        factory.write_scope(),
+        Arc::new(target.args.storage_path.clone()),
+    )
+    .publish(
+        ThemeOwner::Site,
+        theme_id,
+        &compiled,
+        theme_quota_limits(i64::MAX),
+        now,
+    )
+    .await
+    .expect("publish custom theme");
+    confirmed(published);
+    let themes = factory.themes();
+    let removed = factory
+        .write_scope()
+        .run(move |transaction| {
+            Box::pin(async move {
+                themes
+                    .remove_theme(
+                        transaction,
+                        ThemeOwner::Site,
+                        theme_id,
+                        now + storage::THEME_CONTENT_RETENTION_SECONDS,
+                    )
+                    .await
+            })
+        })
+        .await
+        .expect("remove custom theme");
+    confirmed(removed);
+
+    assert_restore_refuses_database(&target).await;
 }
 
 #[apply(backends)]

@@ -507,12 +507,15 @@ _checks_ but not `ON DELETE CASCADE` _actions_, so a per-table delete-then-load
 could cascade away rows already loaded for an earlier table. SQLite cannot
 cascade with FKs off, but keeps the split anyway so the two restore shapes stay
 identical ([ADR-0115](adr/0115-clear-then-load-restore.md)). Restore refuses any
-target that is not empty (every table except migration/identity bootstrap
-tables; `storage::database_is_empty`, enforced by `ensure_restore_target_empty`
-in `server/src/commands/backup.rs`) — there is no force-overwrite mode. The
-server's backup command holds `database.lock` through its snapshot. Restore
-refuses a live same-directory server and holds that lock continuously from the
-emptiness check through database, Theme, and Media placement and validation
+target that is not empty (every table except those Jaunder fills for itself
+through migrations, identity bootstrap or built-in theme installation;
+`storage::database_is_empty`, enforced by `ensure_restore_target_empty` in
+`server/src/commands/backup.rs`) — there is no force-overwrite mode. Restore
+also resets the target's Post projection refresh checkpoint, which backups omit,
+so the next `serve` start refreshes the restored Posts. The server's backup
+command holds `database.lock` through its snapshot. Restore refuses a live
+same-directory server and holds that lock continuously from the emptiness check
+through database, Theme, and Media placement and validation
 ([Offline code migrations](adr/0226-offline-code-migration-queue.md))
 ([ADR-0064](adr/0064-backup-target-auto-derivation.md)). Failure is
 backend-uniform: a constraint-violating restore returns

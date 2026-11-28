@@ -71,7 +71,7 @@ pub(crate) async fn publication_timezone_fallback_rows(pool: &PgPool) -> sqlx::R
 }
 
 /// Returns `true` if the `PostgreSQL` database holds no user data — every table
-/// except the migration/identity bootstrap tables is empty.
+/// except those Jaunder fills for itself is empty.
 pub(crate) async fn database_is_empty(
     options: &PgConnectOptions,
     runtime: &crate::StorageRuntimeConfig,
@@ -86,7 +86,7 @@ pub(crate) async fn database_is_empty(
     .fetch_all(&pool)
     .await?;
     for table in tables {
-        if crate::db::MIGRATION_SEEDED_TABLES.contains(&table.as_str()) {
+        if crate::db::TABLES_WITHOUT_USER_DATA.contains(&table.as_str()) {
             continue;
         }
         // Catalog table names are backend-quoted before entering this structural query.
