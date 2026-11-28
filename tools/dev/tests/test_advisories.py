@@ -211,7 +211,7 @@ def search(advisory: str) -> list[str]:
         "--state",
         "open",
         "--search",
-        f"{advisory} in:title",
+        f'"{advisory}" in:title',
         "--json",
         "number,title",
     ]
@@ -358,7 +358,7 @@ STANDING_SEARCH = [
     "--state",
     "all",
     "--search",
-    f"{STANDING} in:title",
+    f'"{STANDING}" in:title',
     "--json",
     "number,title",
 ]

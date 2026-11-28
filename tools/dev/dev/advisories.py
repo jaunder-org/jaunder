@@ -191,6 +191,8 @@ def _body(advisory: Advisory, today: str, link: str) -> str:
 def _titled(title: str, state: str, matches: Callable[[str], bool]) -> int | None:
     """The oldest issue in `state` that a search for `title` finds and whose
     title `matches`, if any."""
+    # Unquoted, the search reads a conventional-commit scope such as
+    # `chore(deps):` as syntax and finds nothing.
     listed = steps.output(
         "issue-search",
         [
@@ -202,7 +204,7 @@ def _titled(title: str, state: str, matches: Callable[[str], bool]) -> int | Non
             "--state",
             state,
             "--search",
-            f"{title} in:title",
+            f'"{title}" in:title',
             "--json",
             "number,title",
         ],
