@@ -362,6 +362,9 @@ def test_local(nextest_args: tuple[str, ...] = ()) -> Declaration:
 
 # Where the host coverage producer writes, as Nix's producer writes `$out`.
 LOCAL_COVERAGE = ".xtask/coverage-local"
+# The instrumented build's own target directory. `cargo llvm-cov show-env`
+# otherwise builds in `target/`, over the plain build focused test-local uses.
+LOCAL_COVERAGE_TARGET = "target/llvm-cov-target"
 
 
 def _local_coverage_producer(bundle: str) -> Step:
@@ -378,6 +381,8 @@ def _local_coverage_producer(bundle: str) -> Step:
             # map, not DWARF, and debuginfo makes the instrumented build huge.
             "CARGO_PROFILE_DEV_DEBUG": "0",
             "CARGO_PROFILE_TEST_DEBUG": "0",
+            # Absolute: Cargo resolves a relative one against each package.
+            "CARGO_TARGET_DIR": str(Path.cwd() / LOCAL_COVERAGE_TARGET),
         }
         steps.run(
             "coverage-emit",

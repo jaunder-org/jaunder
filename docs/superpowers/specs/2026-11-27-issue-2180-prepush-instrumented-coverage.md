@@ -32,14 +32,17 @@ producer step sets exactly `CFLAGS` (as test-local's Cargo steps do),
 `JAUNDER_CSR_BUNDLE_DIR` (the resolved bundle root) and CI's lean profile,
 `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`. Instrumented line
 coverage does not use DWARF, and the lean profile is what keeps CI's
-instrumented build small. `emit` itself sets `JAUNDER_TEST_EXECUTABLE` to the
-census's instrumented `jaunder`, so the whole-workspace path no longer needs the
-plain `image-worker` build or the separate `nextest-build` step. Both stay for
-focused and bare `dev test-local`. Before `emit` runs, the step empties
-`.xtask/coverage-local`, as Nix starts from an empty `$out`, so a run that dies
-early cannot leave the previous run's evidence behind. The step also attaches
-the producer's stage spans (build, test run, reports) from `status.json`, as
-CI's step does.
+instrumented build small. It also sets
+`CARGO_TARGET_DIR=<checkout>/target/llvm-cov-target`, because
+`cargo llvm-cov show-env` otherwise builds in `target/` over the plain build
+(found on the first real run, 2026-11-27). `emit` itself sets
+`JAUNDER_TEST_EXECUTABLE` to the census's instrumented `jaunder`, so the
+whole-workspace path no longer needs the plain `image-worker` build or the
+separate `nextest-build` step. Both stay for focused and bare `dev test-local`.
+Before `emit` runs, the step empties `.xtask/coverage-local`, as Nix starts from
+an empty `$out`, so a run that dies early cannot leave the previous run's
+evidence behind. The step also attaches the producer's stage spans (build, test
+run, reports) from `status.json`, as CI's step does.
 
 **One producer change, for host concurrency.** The `coverage` nextest profile
 currently writes JUnit to the fixed `/tmp/jaunder-coverage-junit.xml`, which is

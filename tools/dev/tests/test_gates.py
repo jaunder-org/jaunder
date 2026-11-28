@@ -792,7 +792,8 @@ def test_prepush_fails_at_a_failed_coverage_step_and_runs_nothing_after(
 # writes `status.json` with two stages it timed.
 PRODUCER = """#!/bin/sh
 printf '%s\\n' "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_PROFILE_TEST_DEBUG" \
-    "${JAUNDER_TEST_EXECUTABLE-unset}" "$JAUNDER_CSR_BUNDLE_DIR" > producer-env
+    "${JAUNDER_TEST_EXECUTABLE-unset}" "$JAUNDER_CSR_BUNDLE_DIR" \
+    "$CARGO_TARGET_DIR" > producer-env
 ls -A .xtask/coverage-local 2>/dev/null > producer-saw || true
 mkdir -p .xtask/coverage-local
 now=$(($(date +%s%3N) + 1))
@@ -813,12 +814,14 @@ def test_the_host_producer_starts_empty_with_ci_s_profile_and_traces_its_stages(
     result = workflow.dev("check")
     assert result.returncode == 0, result
     assert (workflow.root / "producer-saw").read_text() == ""
-    debug_dev, debug_test, executable, bundle = (
+    debug_dev, debug_test, executable, bundle, target = (
         (workflow.root / "producer-env").read_text().splitlines()
     )
     # The producer names its own instrumented worker; the plain one is unbuilt.
     assert (debug_dev, debug_test, executable) == ("0", "0", "unset")
     assert bundle == str((workflow.store / "fake-csr-bundle").resolve())
+    # Never the plain build's `target/`, which focused test-local reuses.
+    assert target == str(workflow.root / "target" / "llvm-cov-target")
     events = workflow.checkout.events()
     (emit,) = (event for event in events if event["name"] == "coverage-emit")
     children = [
