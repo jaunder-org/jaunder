@@ -32,8 +32,7 @@ pub enum PgBootstrapError {
 ///
 /// Connects with `bootstrap` directly; it does NOT apply
 /// [`resolved_postgres_options`](crate::resolved_postgres_options) env-password
-/// resolution, because bootstrap credentials come from the URL, not the
-/// application environment.
+/// resolution, because that password belongs to the application connection.
 ///
 /// The three trailing parameters were once three adjacent `&str`, with a credential in
 /// the middle — every permutation compiled (#693). They are three distinct types now, so

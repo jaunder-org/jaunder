@@ -522,11 +522,15 @@ mod tests {
     // connection. That exercises the dispatch without provisioning anything.
     #[tokio::test]
     async fn run_create_pg_db_dispatches() {
+        let base = TempDir::new().unwrap();
+        let password_file = base.path().join("app-role-password");
+        std::fs::write(&password_file, "hunter2\n").unwrap();
         let cli = test_cli(Commands::CreatePgDb {
             pg: PgBootstrapArgs {
                 bootstrap_db: "postgres://postgres@localhost:1/postgres".parse().unwrap(),
+                bootstrap_password_file: None,
                 app_db: "postgres://jaunder@localhost/jaunder".parse().unwrap(),
-                app_role_password: "hunter2".parse().unwrap(),
+                app_role_password_file: password_file,
             },
         });
 
@@ -538,6 +542,7 @@ mod tests {
         for argument_rejection in [
             "must be a PostgreSQL URL",
             "must include a PostgreSQL database name",
+            "--app-role-password-file",
         ] {
             assert!(
                 !msg.contains(argument_rejection),

@@ -1,6 +1,8 @@
 use host::telemetry::{TelemetryConfig, TelemetryRawConfig};
 
-use jaunder::cli::StorageArgs;
+use std::path::Path;
+
+use jaunder::cli::{AppTarget, BootstrapDb, PgBootstrapArgs, StorageArgs};
 use jaunder::commands::{ServeCapturePaths, cmd_create_pg_db, cmd_init, prepare_server};
 use sqlx::{AssertSqlSafe, Connection};
 use tempfile::TempDir;
@@ -20,6 +22,24 @@ fn quote_postgres_identifier_doubles_delimiters() {
         quote_postgres_identifier("jaunder\"role"),
         "\"jaunder\"\"role\""
     );
+}
+
+/// `create-pg-db` arguments whose application role password file, written into
+/// `dir`, holds `file_contents`.
+fn pg_bootstrap_args(
+    bootstrap_db: BootstrapDb,
+    app_db: AppTarget,
+    dir: &Path,
+    file_contents: &str,
+) -> PgBootstrapArgs {
+    let app_role_password_file = dir.join("app-role-password");
+    std::fs::write(&app_role_password_file, file_contents).unwrap();
+    PgBootstrapArgs {
+        bootstrap_db,
+        bootstrap_password_file: None,
+        app_db,
+        app_role_password_file,
+    }
 }
 
 fn test_host_config() -> (TelemetryConfig, Option<ServeCapturePaths>) {
@@ -68,13 +88,29 @@ async fn cmd_create_pg_db_provisions_role_and_database() {
     .await
     .unwrap();
 
-    cmd_create_pg_db(
-        &bootstrap.parse().unwrap(),
-        &app.parse().unwrap(),
-        &"bootstrap-secret".parse().unwrap(),
-    )
+    // MD5 makes the stored verifier a function of only the password and role, so
+    // it can be checked. Logging in proves nothing: the cluster trusts everyone.
+    let separator = if bootstrap.contains('?') { '&' } else { '?' };
+    let md5_bootstrap = format!("{bootstrap}{separator}options[password_encryption]=md5");
+    let secrets = TempDir::new().unwrap();
+    cmd_create_pg_db(&pg_bootstrap_args(
+        md5_bootstrap.parse().unwrap(),
+        app.parse().unwrap(),
+        secrets.path(),
+        "app-role-secret \n",
+    ))
     .await
     .unwrap();
+
+    let password_stored = sqlx::query_scalar::<_, Option<bool>>(
+        "SELECT rolpassword = 'md5' || md5('app-role-secret' || rolname)
+         FROM pg_authid WHERE rolname = $1",
+    )
+    .bind(&role_name)
+    .fetch_one(&mut admin_conn)
+    .await
+    .unwrap();
+    assert_eq!(password_stored, Some(true));
 
     let role_exists =
         sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)")
@@ -157,11 +193,13 @@ async fn cmd_create_pg_db_fails_if_role_already_exists() {
     .await
     .unwrap();
 
-    let err = cmd_create_pg_db(
-        &bootstrap.parse().unwrap(),
-        &app.parse().unwrap(),
-        &"bootstrap-secret".parse().unwrap(),
-    )
+    let secrets = TempDir::new().unwrap();
+    let err = cmd_create_pg_db(&pg_bootstrap_args(
+        bootstrap.parse().unwrap(),
+        app.parse().unwrap(),
+        secrets.path(),
+        "app-role-secret",
+    ))
     .await
     .unwrap_err();
     assert!(err.to_string().contains("already exists"));

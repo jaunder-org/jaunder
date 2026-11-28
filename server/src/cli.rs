@@ -19,7 +19,6 @@ use common::ids::FeedEventId;
 use common::invite::InviteTtlHours;
 use common::pagination::PageSize;
 use common::pg_identifier::{InvalidPgDatabaseName, InvalidPgRoleName, PgDatabaseName, PgRoleName};
-use common::pg_role_password::PgRolePassword;
 use common::session_label::SessionLabel;
 use common::time::{InvalidInstant, UtcInstant};
 use common::username::Username;
@@ -182,9 +181,9 @@ impl FromStr for AppTarget {
     }
 }
 
-/// The three arguments were once three adjacent `String`s — any permutation parsed, and
-/// the middle one is a credential (#693). Three distinct types now, so a transposition is
-/// a compile error and each value validates at the parse boundary.
+/// The URLs say where and who; each password stays in a file the administrator names, so
+/// neither has to appear on the command line (docs/adr/drafts/create-pg-db-password-files.md).
+/// The command reads the files; parsing only records their paths.
 ///
 /// Only `bootstrap_db` carries connection options, because it is the only one we connect
 /// with. See [`AppTarget`] for why `--app-db` keeps two identifiers instead.
@@ -196,13 +195,24 @@ pub struct PgBootstrapArgs {
     #[arg(long)]
     pub bootstrap_db: BootstrapDb,
 
+    /// File holding the bootstrap role's password.
+    ///
+    /// Trailing whitespace is trimmed. Overrides any password in
+    /// `--bootstrap-db`. Omit it when the bootstrap role needs no password,
+    /// such as with peer authentication.
+    #[arg(long)]
+    pub bootstrap_password_file: Option<PathBuf>,
+
     /// `PostgreSQL` URL for the long-term application role and target database.
     #[arg(long = "app-db")]
     pub app_db: AppTarget,
 
-    /// Password to set on the application role being created.
+    /// File holding the password to set on the application role being created.
+    ///
+    /// Trailing whitespace is trimmed, as for `JAUNDER_DB_PASSWORD_FILE`, so
+    /// one file can serve both.
     #[arg(long)]
-    pub app_role_password: PgRolePassword,
+    pub app_role_password_file: PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, clap::ValueEnum)]
@@ -877,10 +887,12 @@ mod tests {
             "create-pg-db",
             "--bootstrap-db",
             "postgres://postgres@localhost/postgres",
+            "--bootstrap-password-file",
+            "/run/secrets/bootstrap",
             "--app-db",
             "postgres://jaunder@localhost/jaunder",
-            "--app-role-password",
-            "secret",
+            "--app-role-password-file",
+            "/run/secrets/app-role",
         ]);
         let Commands::CreatePgDb { pg } = cli.command.expect("subcommand") else {
             unreachable!("parse yields Commands::CreatePgDb")
@@ -891,8 +903,49 @@ mod tests {
         assert_eq!(pg.bootstrap_db.options().get_database(), Some("postgres"));
         assert_eq!(pg.app_db.role().to_string(), "jaunder");
         assert_eq!(pg.app_db.database().to_string(), "jaunder");
-        // `as_ref()`, not `==`: the secret surface has no `PartialEq` by design.
-        assert_eq!(pg.app_role_password.as_ref(), "secret");
+        assert_eq!(
+            pg.bootstrap_password_file,
+            Some(PathBuf::from("/run/secrets/bootstrap"))
+        );
+        assert_eq!(
+            pg.app_role_password_file,
+            PathBuf::from("/run/secrets/app-role")
+        );
+    }
+
+    /// The error from parsing `create-pg-db` with valid URLs and `extra` arguments.
+    fn create_pg_db_parse_error(extra: &[&str]) -> clap::Error {
+        let mut arguments = vec![
+            "jaunder",
+            "create-pg-db",
+            "--bootstrap-db",
+            "postgres://postgres@localhost/postgres",
+            "--app-db",
+            "postgres://jaunder@localhost/jaunder",
+        ];
+        arguments.extend_from_slice(extra);
+        Cli::try_parse_from(arguments)
+            .err()
+            .expect("arguments must be rejected")
+    }
+
+    #[test]
+    fn create_pg_db_requires_an_app_role_password_file() {
+        let error = create_pg_db_parse_error(&[]);
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        assert!(error.to_string().contains("--app-role-password-file"));
+    }
+
+    // An inline password would be visible in the process list and shell history.
+    #[test]
+    fn create_pg_db_accepts_no_inline_app_role_password() {
+        let error = create_pg_db_parse_error(&[
+            "--app-role-password-file",
+            "/run/secrets/app-role",
+            "--app-role-password",
+            "secret",
+        ]);
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
     }
 
     #[test]
@@ -953,10 +1006,16 @@ mod tests {
             "sqlite:/tmp/bootstrap.db",
             "--app-db",
             "postgres://jaunder@localhost/jaunder",
-            "--app-role-password",
-            "secret",
+            "--app-role-password-file",
+            "/run/secrets/app-role",
         ]);
-        assert!(result.is_err());
+        let error = result.err().expect("a sqlite bootstrap URL is rejected");
+        assert_eq!(error.kind(), ErrorKind::ValueValidation);
+        assert!(
+            error
+                .to_string()
+                .contains("--bootstrap-db must be a PostgreSQL URL")
+        );
     }
 
     #[test]

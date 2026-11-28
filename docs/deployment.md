@@ -66,19 +66,20 @@ can take minutes).
 
 To provision a database once, `jaunder create-pg-db` connects with a superuser,
 creates an application role and database, and fails if either already exists.
-Then `jaunder init --db <url>` initializes it. Prefer a superuser that connects
-by peer authentication over a socket, so its password is not in the URL:
+Then `jaunder init --db <url>` initializes it. Both passwords come from files:
 
 ```bash
 jaunder create-pg-db \
-  --bootstrap-db 'postgresql://postgres@localhost/postgres?host=/run/postgresql' \
+  --bootstrap-db 'postgresql://postgres@db.example.com/postgres' \
+  --bootstrap-password-file /run/secrets/postgres-superuser-password \
   --app-db 'postgresql://jaunder@db.example.com/jaunder' \
-  --app-role-password '<password>'
+  --app-role-password-file /run/secrets/jaunder-db-password
 ```
 
-`--app-role-password` is currently the only way to supply that password, so it
-is visible in the process list and shell history. Run the command on a trusted
-host and clear the history afterwards.
+Trailing whitespace in either file is ignored, and the bootstrap file overrides
+a password in its URL. Omit `--bootstrap-password-file` when the superuser needs
+no password, such as with peer authentication over a socket. The application
+role's file can be the one `JAUNDER_DB_PASSWORD_FILE` names below.
 
 ## Secrets
 
@@ -171,6 +172,4 @@ Jaunder does not provide or promise:
 - public DNS, or certificates beyond what Caddy obtains on the stack;
 - availability, performance, capacity or long-running (soak) behaviour;
 - on-disk upgrades of the stack's VictoriaTraces data, which is upstream work in
-  progress;
-- a file or environment channel for `create-pg-db`'s passwords
-  ([#2185](https://github.com/jaunder-org/jaunder/issues/2185)).
+  progress.

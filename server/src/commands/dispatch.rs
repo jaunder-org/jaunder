@@ -262,13 +262,9 @@ impl Commands {
             } => storage_bootstrap::cmd_init(&storage, skip_if_exists)
                 .await
                 .map(|()| CommandOutput::None),
-            Commands::CreatePgDb { pg } => storage_bootstrap::cmd_create_pg_db(
-                &pg.bootstrap_db,
-                &pg.app_db,
-                &pg.app_role_password,
-            )
-            .await
-            .map(|()| CommandOutput::None),
+            Commands::CreatePgDb { pg } => storage_bootstrap::cmd_create_pg_db(&pg)
+                .await
+                .map(|()| CommandOutput::None),
             Commands::Serve {
                 storage,
                 bind,
