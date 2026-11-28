@@ -1063,7 +1063,7 @@ verdicts.
 `dev prepush` and `dev check` run the root workspace's tests once, instrumented,
 on the host, and apply CI's verdict chain to them, so a coverage gap fails
 before the PR's CI run
-([pre-push runs CI's coverage policy](docs/adr/drafts/prepush-runs-ci-coverage-policy.md)).
+([pre-push runs CI's coverage policy](docs/adr/0279-prepush-runs-ci-coverage-policy.md)).
 Inside test-local's host-artifacts lock and against the same verified CSR
 bundle, `dev` runs:
 
