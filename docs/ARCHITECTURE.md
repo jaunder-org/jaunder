@@ -3089,13 +3089,12 @@ takes the application role's password from the required
 password from `--bootstrap-password-file`, which overrides any other source. A
 file that is unreadable or blank after trimming trailing whitespace fails the
 command before it connects
-([`create-pg-db` password files](adr/drafts/create-pg-db-password-files.md)).
-All runtime environment inputs — including the observability variables covered
-under [Observability](#observability) — are resolved once at an executable,
-command, or test-harness composition root into narrow typed configuration, then
-injected into the subsystems that own them. Library modules neither reread
-ambient configuration nor receive a general environment reader or process-config
-bundle
+([`create-pg-db` password files](adr/0280-create-pg-db-password-files.md)). All
+runtime environment inputs — including the observability variables covered under
+[Observability](#observability) — are resolved once at an executable, command,
+or test-harness composition root into narrow typed configuration, then injected
+into the subsystems that own them. Library modules neither reread ambient
+configuration nor receive a general environment reader or process-config bundle
 ([peripheral process configuration](adr/0158-peripheral-process-configuration.md)).
 `prod` is load-bearing in two places: it sets the `secure_cookies` flag passed
 to `create_router` (`server/src/commands.rs:546`, `server/src/lib.rs:32`), and

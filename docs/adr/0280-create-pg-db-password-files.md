@@ -1,6 +1,6 @@
-# ADR-DRAFT: `create-pg-db` takes passwords from named files
+# ADR-0280: `create-pg-db` takes passwords from named files
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-28
 - Issue: [#2185](https://github.com/jaunder-org/jaunder/issues/2185)
 
@@ -8,7 +8,7 @@
 
 `jaunder create-pg-db` handles two PostgreSQL credentials: the bootstrap role it
 connects as, and the password it sets on the new application role.
-[ADR-0144](../0144-process-configuration-cli-contract.md) keeps secrets out of
+[ADR-0144](0144-process-configuration-cli-contract.md) keeps secrets out of
 command lines and persisted URLs, but its `JAUNDER_DB_PASSWORD[_FILE]` channels
 cover only the application connection. An inline application-role password is
 visible in the process list and shell history.

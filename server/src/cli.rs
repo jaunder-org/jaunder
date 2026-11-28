@@ -182,7 +182,7 @@ impl FromStr for AppTarget {
 }
 
 /// The URLs say where and who; each password stays in a file the administrator names, so
-/// neither has to appear on the command line (docs/adr/drafts/create-pg-db-password-files.md).
+/// neither has to appear on the command line (docs/adr/0280-create-pg-db-password-files.md).
 /// The command reads the files; parsing only records their paths.
 ///
 /// Only `bootstrap_db` carries connection options, because it is the only one we connect
