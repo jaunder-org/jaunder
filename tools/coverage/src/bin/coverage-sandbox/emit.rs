@@ -93,6 +93,28 @@ fn coverage_report_arguments(format: &'static str) -> [&'static str; 7] {
     ]
 }
 
+/// Removes everything an earlier run could add to this run's report. Old
+/// workspace binaries count as much as old profiles: the report reads every one
+/// it finds and attributes hits to the lines each recorded (#2221).
+///
+/// Outside the `show-env` environment cargo-llvm-cov would clean a subdirectory
+/// of the target directory the build uses. It only warns when its inner
+/// `cargo clean` fails, so warnings are denied, but not for `show-env`, which
+/// always prints one.
+fn profile_cleanup_arguments() -> [&'static str; 9] {
+    [
+        "-c",
+        LLVM_COV_ENVIRONMENT_SCRIPT,
+        "--",
+        "env",
+        "CARGO_LLVM_COV_DENY_WARNINGS=1",
+        "cargo",
+        "llvm-cov",
+        "clean",
+        "--workspace",
+    ]
+}
+
 fn new_status() -> CoverageStatus {
     CoverageStatus {
         version: status::COVERAGE_STATUS_VERSION,
@@ -513,7 +535,7 @@ pub fn run(out: &str) -> Result<()> {
     };
 
     let cleanup_started = Started::now();
-    let cleanup = run_capture(Command::new("cargo").args(["llvm-cov", "clean", "--profraw-only"]));
+    let cleanup = run_capture(Command::new("sh").args(profile_cleanup_arguments()));
     let cleanup_result = command_failure(
         &mut status,
         RequiredStage::ProfileCleanup,
@@ -896,6 +918,25 @@ mod tests {
         assert!(!text.contains(&"--ignore-filename-regex"));
         assert!(!lcov.contains(&"--ignore-filename-regex"));
     }
+
+    #[test]
+    fn cleanup_removes_workspace_artifacts_from_the_build_s_target_and_reports_failure() {
+        assert_eq!(
+            profile_cleanup_arguments(),
+            [
+                "-c",
+                LLVM_COV_ENVIRONMENT_SCRIPT,
+                "--",
+                "env",
+                "CARGO_LLVM_COV_DENY_WARNINGS=1",
+                "cargo",
+                "llvm-cov",
+                "clean",
+                "--workspace",
+            ]
+        );
+    }
+
     #[test]
     fn required_commands_use_root_workspace_coverage_profile_without_filters() {
         let commands = required_stage_commands();

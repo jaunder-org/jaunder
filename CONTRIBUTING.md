@@ -1113,12 +1113,14 @@ uses CI's lean profile (`CARGO_PROFILE_DEV_DEBUG=0`,
 neither the image worker nor a separate `nextest-build` is built. `dev` sets its
 target directory to `target/llvm-cov-target`, since `cargo llvm-cov show-env`
 would otherwise build over the plain build in `target/`. `show-env` also
-replaces `RUSTC_WRAPPER`, so the instrumented build does not use kache, and the
-first push from a new worktree compiles the workspace instrumented from scratch.
-That directory sits inside the worktree's `target/`, beside the plain build's,
-and `wt remove` deletes it with the worktree. It holds about 24 GB after a
-prepush, against about 19 GB for `target/debug` (measured 2026-11-27). Focused
-and bare `dev test-local` stay plain and kache-backed.
+replaces `RUSTC_WRAPPER`, so the instrumented build does not use kache. Each run
+first removes the previous run's profiles and workspace build artifacts, so
+neither can add hits to its report. It therefore recompiles the workspace crates
+and reuses the dependencies; the first run in a new worktree compiles both. That
+directory sits inside the worktree's `target/`, beside the plain build's, and
+`wt remove` deletes it with the worktree. It holds about 24 GB after a prepush,
+against about 19 GB for `target/debug` (measured 2026-11-27). Focused and bare
+`dev test-local` stay plain and kache-backed.
 
 The host verdict blocks the push but is not an authority: CI still executes the
 hermetic `coverage` check for every tested commit and never reuses a local
