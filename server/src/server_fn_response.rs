@@ -65,11 +65,7 @@ mod tests {
     use web::error::WebError;
 
     fn error_response(error: ServerFnErrorErr) -> Response {
-        Response::builder()
-            .status(StatusCode::INTERNAL_SERVER_ERROR)
-            .header(SERVER_FN_ERROR_HEADER, "/api/test/error")
-            .body(Body::from(WebError::from_server_fn_error(error).ser()))
-            .unwrap()
+        application_response(&WebError::from_server_fn_error(error))
     }
 
     #[tokio::test]
@@ -97,12 +93,12 @@ mod tests {
     /// A framework response to a form post: the redirect replaces the 500, as
     /// `leptos_axum` does when the request accepts HTML and names a referrer.
     fn form_post_response(error: &WebError) -> Response {
-        Response::builder()
-            .status(StatusCode::FOUND)
-            .header(SERVER_FN_ERROR_HEADER, "/api/test/error")
-            .header(LOCATION, "/form")
-            .body(Body::from(error.ser()))
-            .unwrap()
+        let mut response = application_response(error);
+        *response.status_mut() = StatusCode::FOUND;
+        response
+            .headers_mut()
+            .insert(LOCATION, "/form".parse().unwrap());
+        response
     }
 
     fn application_response(error: &WebError) -> Response {

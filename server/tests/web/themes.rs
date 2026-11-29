@@ -996,7 +996,7 @@ async fn copy_builtin_rejects_missing_or_mismatched_installed_identity(
         Some(&actor.cookie()),
     )
     .await;
-    assert_ne!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(response.headers()[header::CACHE_CONTROL], NO_STORE);
     assert!(
         env.themes()
@@ -1864,11 +1864,7 @@ async fn installed_preview_fails_closed_on_missing_or_corrupt_system_content(
     .await;
     assert_eq!(
         response.status(),
-        if fault == "missing" {
-            StatusCode::NOT_FOUND
-        } else {
-            StatusCode::INTERNAL_SERVER_ERROR
-        },
+        StatusCode::INTERNAL_SERVER_ERROR,
         "{fault}"
     );
     assert_eq!(response.headers()[header::CACHE_CONTROL], NO_STORE);
@@ -1878,9 +1874,6 @@ async fn installed_preview_fails_closed_on_missing_or_corrupt_system_content(
         "{fault}: {body}"
     );
     assert!(!body.contains("corrupt stylesheet"));
-    if fault == "missing" {
-        assert!(body.contains("not found"));
-    }
 }
 
 #[apply(backends)]

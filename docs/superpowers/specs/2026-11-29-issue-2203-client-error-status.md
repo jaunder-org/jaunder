@@ -42,7 +42,9 @@ client variants; no new types or second path are added.
   `Validation`, so they become 400 where a wrong password is 401; upload size,
   quota and theme rate limits are `Validation` too and become 400. Reclassifying
   those is not part of this issue.
-- **One misclassification is fixed.** `canonical_copy_draft`
+- **Installed-theme faults stay internal.** A missing installed built-in theme
+  (preview and copy) raised `NotFound`; it becomes an internal error with the
+  generic body (approved during review). `canonical_copy_draft`
   (`web/src/themes/api.rs`) reports an invalid _installed_ theme package as
   `Validation`, unlike the integrity checks beside it. Left alone, this change
   would remove its only ERROR log, so it becomes an internal error; its body

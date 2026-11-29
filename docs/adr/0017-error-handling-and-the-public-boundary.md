@@ -182,13 +182,17 @@ server failure:
 | `Storage`, `Server`, `ServerFunction` | 500    |
 
 - Status follows the kind that the raising site chose, so a server-side fault
-  must not be raised as a client kind: it would lose its ERROR log.
-- `Unauthorized` means that no acceptable identity was presented, including a
-  wrong password. It carries no `WWW-Authenticate`, because a Basic challenge
+  raised as a client kind loses its ERROR log. Two are accepted as `Validation`:
+  a missing site base URL, which operators see as a warning banner, and an
+  unacknowledged passkey-ceremony commit, which the write scope reports at WARN.
+- `Unauthorized` means that no acceptable identity or credential was presented,
+  including a wrong password. Deleting an unknown passkey also answers it, to
+  stay neutral. It carries no `WWW-Authenticate`, because a Basic challenge
   makes browsers show their own password prompt.
 - A known caller without the required authority is `Forbidden`, with a message.
   A separate kind that kept the `"unauthorized"` body under a 403 was rejected:
   more machinery for a body that contradicts its status.
 - A hidden resource stays `NotFound`, the same as a missing one.
 - A classified error on a plain HTML form post gets its status, without the
-  redirect that the framework adds.
+  redirect that the framework adds. The 500 rows have no mapping, so there the
+  framework's redirect stands.

@@ -697,9 +697,9 @@ async fn invitation_policy_role_matrix_enforces_authority_without_side_effects(
             None,
         )
         .await;
-        assert_ne!(
+        assert_eq!(
             anonymous_list_status,
-            StatusCode::OK,
+            StatusCode::UNAUTHORIZED,
             "{policy:?} anonymous invitation listing"
         );
 
@@ -710,9 +710,9 @@ async fn invitation_policy_role_matrix_enforces_authority_without_side_effects(
             Some(&member_cookie),
         )
         .await;
-        assert_ne!(
+        assert_eq!(
             member_list_status,
-            StatusCode::OK,
+            StatusCode::FORBIDDEN,
             "{policy:?} member invitation listing"
         );
 

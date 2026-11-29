@@ -2231,13 +2231,13 @@ classification before the public boundary. The public `WebError::ServerFunction`
 payload and message stay unchanged
 ([ADR-0065](adr/0065-client-side-domain-validation.md)).
 
-The same normalizer gives every caller-caused function-body error its 4xx, so
-the HTTP trace layer logs only server failures at ERROR: `Validation` 400,
-`Unauthorized` 401, `Forbidden` 403, `NotFound` 404, `Conflict` 409.
-`Unavailable` is 503; storage, internal, external, and output-serialization
-failures remain HTTP 500. `Unauthorized` carries no `WWW-Authenticate`
-challenge. For form posts the normalizer also removes the framework-added
-redirect from a classified error, while valid redirects remain unchanged
+The same normalizer gives client-kind function-body errors a 4xx, so the HTTP
+trace layer does not log them at ERROR: `Validation` 400, `Unauthorized` 401,
+`Forbidden` 403, `NotFound` 404, `Conflict` 409. `Unavailable` is 503; storage,
+internal, external, and output-serialization failures remain HTTP 500.
+`Unauthorized` carries no `WWW-Authenticate` challenge. For form posts the
+normalizer also removes the framework-added redirect from a mapped error;
+successful and unmapped (500) form posts keep it
 ([ADR-0017](adr/0017-error-handling-and-the-public-boundary.md)).
 
 [Cohesive request aggregates](adr/0129-request-aggregate-server-function-inputs.md)

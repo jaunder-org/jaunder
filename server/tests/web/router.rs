@@ -263,15 +263,15 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorTargets {
 // The trace layer logs every 5xx at ERROR, so only the HTTP status keeps a caller's
 // mistake out of the operator's error log. The closed pool proves that the layer's own
 // event is observable here; the error boundary logs that failure separately.
-// guard:low-level-db — closes one pool to make a server function fail internally.
+#[apply(backends)]
 #[tokio::test]
-async fn only_internal_server_function_failures_log_an_error() {
+async fn only_internal_server_function_failures_log_an_error(#[case] backend: Backend) {
     use tracing_subscriber::prelude::*;
 
     let errors = ErrorTargets::default();
     let _guard =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(errors.clone()));
-    let env = Backend::Sqlite.setup().await;
+    let env = backend.setup().await;
     let app = make_app!(&env, &env.base);
     let cookie = create_user_and_session(env.users(), env.sessions(), env.write_scope())
         .await

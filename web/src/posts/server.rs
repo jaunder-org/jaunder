@@ -136,10 +136,6 @@ fn authored_post_from_record(
     }
 }
 
-pub fn not_found_error() -> InternalError {
-    InternalError::not_found("Post")
-}
-
 /// Masks a private/unauthorized post as a 404 instead of a 403: a distinct
 /// "forbidden" would confirm the post exists to a viewer not allowed to see it,
 /// leaking its existence. Fail closed to an indistinguishable not-found while

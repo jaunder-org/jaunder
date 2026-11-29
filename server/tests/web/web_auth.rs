@@ -1434,7 +1434,7 @@ async fn login_wrong_password_returns_error(#[case] backend: Backend) {
     )
     .await;
 
-    assert_ne!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 // M2.9.14: `logout` revokes session and clears cookie.
