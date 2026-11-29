@@ -733,8 +733,8 @@ pub async fn member_put(
     )
     .await?;
     let audiences = match audience_input {
-        Presence::Present(audiences) => audiences,
-        Presence::Absent => posts.get_post_audiences(post_id).await?,
+        Presence::Present(audiences) => Some(audiences),
+        Presence::Absent => None,
     };
     lock_http_precondition(&headers, &current, &current_audiences, &mut expectations)?;
     let update_outcome = storage::perform_post_update_with_media_ownership(

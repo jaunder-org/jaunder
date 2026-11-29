@@ -434,10 +434,10 @@ pub struct UpdatePostInput {
     pub publish: PublishUpdate,
     /// Optional summary/excerpt of the post.
     pub summary: Option<PostSummary>,
-    /// Audience targeting for the post. On update the existing
-    /// `post_audiences` rows are replaced to match this vec; `Private` and an
-    /// empty vec produce no rows (the post is private).
-    pub audiences: Vec<AudienceTarget>,
+    /// Audience targeting replacing the current set; `Private` and an empty vec
+    /// make the Post private. `None` preserves the locked Post's audiences, so
+    /// an omission cannot undo a concurrent narrowing.
+    pub audiences: Option<Vec<AudienceTarget>>,
     /// Tags replacing the current set inside this content mutation transaction.
     /// `None` preserves the currently locked tag set; `Some` replaces it.
     pub tags: Option<Vec<TagLabel>>,
@@ -445,6 +445,18 @@ pub struct UpdatePostInput {
     pub request_clock: UtcInstant,
     /// Non-authoritative Org bookkeeping to compare under the owner lock.
     pub expectations: PostBookkeepingExpectation,
+}
+
+impl UpdatePostInput {
+    /// Whether the updated Post has a Public audience, given whether the locked
+    /// prior state had one.
+    pub(crate) fn has_public_audience(&self, previous_has_public_audience: bool) -> bool {
+        self.audiences
+            .as_ref()
+            .map_or(previous_has_public_audience, |audiences| {
+                audiences.contains(&AudienceTarget::Public)
+            })
+    }
 }
 
 #[cfg(test)]
@@ -497,7 +509,7 @@ mod tests {
                 at: old.published_at,
             },
             summary: old.summary.clone(),
-            audiences: vec![common::visibility::AudienceTarget::Public],
+            audiences: Some(vec![common::visibility::AudienceTarget::Public]),
             tags: None,
             request_clock: common::time::UtcInstant::now(),
             expectations: super::PostBookkeepingExpectation::default(),

@@ -689,7 +689,7 @@ async fn apply_post_revisions(
             rendered,
             publish,
             summary: existing.summary.clone(),
-            audiences: audiences.clone(),
+            audiences: Some(audiences.clone()),
             tags: Some(tags.clone()),
             request_clock: clock,
             expectations: PostBookkeepingExpectation::default(),

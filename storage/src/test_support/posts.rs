@@ -462,7 +462,7 @@ pub struct UpdateRawPost {
     format: PostFormat,
     publish: PublishUpdate,
     summary: Option<PostSummary>,
-    audiences: Vec<AudienceTarget>,
+    audiences: Option<Vec<AudienceTarget>>,
     tags: Vec<TagLabel>,
     request_clock: UtcInstant,
 }
@@ -479,7 +479,7 @@ impl UpdateRawPost {
             publish: PublishUpdate::Publish { at: None },
             summary: None,
             request_clock: UtcInstant::now(),
-            audiences: vec![AudienceTarget::Public],
+            audiences: Some(vec![AudienceTarget::Public]),
             tags: Vec::new(),
         }
     }
@@ -531,7 +531,14 @@ impl UpdateRawPost {
     /// Replace the audience targeting (default `[Public]`).
     #[must_use]
     pub fn audiences(mut self, audiences: Vec<AudienceTarget>) -> Self {
-        self.audiences = audiences;
+        self.audiences = Some(audiences);
+        self
+    }
+
+    /// Leave the audience unstated, preserving the Post's current targeting.
+    #[must_use]
+    pub fn audiences_omitted(mut self) -> Self {
+        self.audiences = None;
         self
     }
 

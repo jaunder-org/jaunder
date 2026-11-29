@@ -683,7 +683,7 @@ pub async fn create(post: PostInputs) -> WebResult<MutationOutcome<ClassifiedSav
     let structured_tags = tags.map(tag::parse_and_validate_tags).transpose()?;
     let structured_audiences = audience
         .as_ref()
-        .map(|selection| visibility::audience_targets_or_public(Some(selection)));
+        .map(visibility::audience_selection_to_targets);
 
     let (body, title, summary, audiences, published_at, expectations, validated_tags) = if format
         == PostFormat::Org
@@ -935,6 +935,8 @@ pub async fn get_preview(post_id: PostId) -> WebResult<AuthoredPostSnapshot> {
 
 /// Updates an existing post for the authenticated author.
 ///
+/// An update that states no audience keeps the Post's current audiences.
+///
 /// `publish_at` is an optional UTC instant from the editor's datetime control.
 /// See `create` for why it crosses the boundary as a [`UtcInstant`].
 #[macros::server(input = Json, skip_all)]
@@ -959,7 +961,7 @@ pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutc
     let structured_tags = tags.map(tag::parse_and_validate_tags).transpose()?;
     let structured_audiences = audience
         .as_ref()
-        .map(|selection| visibility::audience_targets_or_public(Some(selection)));
+        .map(visibility::audience_selection_to_targets);
 
     // Preserve a separately supplied title for web edits that do not change
     // the first Markdown heading; adding or changing that heading edits the title.
@@ -1005,10 +1007,12 @@ pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutc
         timezone = timezone.or(normalized.timezone);
         let metadata = normalized.metadata;
         let audiences = match metadata.audiences {
-            Presence::Present(audiences) => audiences,
-            Presence::Absent => visibility::audience_targets_or_public(None),
+            Presence::Present(audiences) => {
+                validate_org_audiences(&audiences, auth.user_id).await?;
+                Some(audiences)
+            }
+            Presence::Absent => None,
         };
-        validate_org_audiences(&audiences, auth.user_id).await?;
         let publish = match metadata.lifecycle {
             Presence::Present(state) => state.into(),
             Presence::Absent => PublishUpdate::Unpublish,
@@ -1038,7 +1042,7 @@ pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutc
             body,
             preserved_title,
             summary,
-            structured_audiences.unwrap_or_else(|| visibility::audience_targets_or_public(None)),
+            structured_audiences,
             if publish {
                 PublishUpdate::Publish { at: publish_at }
             } else {
@@ -2549,7 +2553,7 @@ mod server_tests {
             .expect_update_post_with_proven_local_media()
             .withf(|_transaction, _id, _user, input, _local_media| {
                 input.summary.as_deref() == Some("structured summary")
-                    && input.audiences == [AudienceTarget::Subscribers]
+                    && input.audiences.as_deref() == Some([AudienceTarget::Subscribers].as_slice())
             })
             .returning(|_transaction, _id, _user, _input, _local_media| {
                 Ok(unchanged_mutation(UserId::from(1)))

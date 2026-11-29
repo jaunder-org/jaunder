@@ -1076,7 +1076,7 @@ mod tests {
                     slug_override: None,
                     publish: PublishUpdate::Publish { at: None },
                     summary: None,
-                    audiences: vec![AudienceTarget::Public],
+                    audiences: Some(vec![AudienceTarget::Public]),
                     tags: None,
                     request_clock: UtcInstant::now(),
                     expectations: PostBookkeepingExpectation::default(),
