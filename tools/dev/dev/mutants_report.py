@@ -6,8 +6,9 @@ which is written during the run and after a failed baseline alike. A shard
 counts only when its baseline passed, its run ended, and every mutant in
 `mutants.json`, the list it set out to test, has exactly one result.
 
-The workflow's report job runs this with the slim image's own Python, from a
-sparse checkout, so it imports only the standard library:
+The workflow's report job runs this with the slim image's own Python (3.12),
+from a sparse checkout, so it imports only the standard library and keeps to
+that grammar:
 
     PYTHONPATH=tools/dev python3 -m dev.mutants_report results
 """
@@ -21,6 +22,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+# What decoding unexpected JSON raises. Named, because the formatter drops the
+# parentheses Python 3.12 needs around an inline `except` tuple.
+_MALFORMED = (ValueError, KeyError, TypeError)
 _RESULTS = ("CaughtMutant", "MissedMutant", "Unviable", "Timeout")
 
 
@@ -47,7 +51,17 @@ def _read(path: Path) -> Any:
 
 def _examine(out: Path) -> Evidence:
     listed = [mutant["name"] for mutant in _read(out / "mutants.json")]
-    lab = _read(out / "outcomes.json")
+    try:
+        lab = _read(out / "outcomes.json")
+        return _compare(listed, lab)
+    except FileNotFoundError:
+        problem = "no outcomes.json"
+    except _MALFORMED:
+        problem = "unreadable outcomes.json"
+    return Evidence(f"{problem}, {len(listed)} of {len(listed)} mutants untested", {})
+
+
+def _compare(listed: list[str], lab: Any) -> Evidence:
     baselines = []
     results: list[tuple[str, str]] = []
     for outcome in lab["outcomes"]:
@@ -60,10 +74,12 @@ def _examine(out: Path) -> Evidence:
     shortfall = f"{untested} of {len(listed)} mutants untested"
 
     problem = None
-    if baselines != ["Success"]:
+    if any(baseline != "Success" for baseline in baselines):
         problem = f"baseline failed, {shortfall}"
     elif lab["end_time"] is None:
         problem = f"cut off, {shortfall}"
+    elif len(baselines) != 1:
+        problem = f"no single baseline, {shortfall}"
     elif not listed:
         problem = "no mutants selected"
     elif untested:
@@ -79,10 +95,10 @@ def examine(out: Path) -> Evidence:
     """The evidence in `out`, a `mutants.out`; unreadable evidence is a problem."""
     try:
         return _examine(out)
-    except FileNotFoundError as error:
-        return Evidence(f"no {Path(error.filename).name}", {})
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        return Evidence(f"unreadable evidence ({type(error).__name__})", {})
+    except FileNotFoundError:
+        return Evidence("no mutants.json", {})
+    except _MALFORMED:
+        return Evidence("unreadable mutants.json", {})
 
 
 def _collect(results: Path, package: str, shard: int) -> Evidence:
@@ -121,7 +137,7 @@ def judge(results: Path, matrix: str, jobs: Mapping[str, str]) -> Verdict:
             (entry["package"], entry["shard"], entry["shards"])
             for entry in json.loads(matrix)["include"]
         ]
-    except ValueError, KeyError, TypeError:
+    except _MALFORMED:
         expected = []
     if not expected:
         problems.append("no shards were planned")

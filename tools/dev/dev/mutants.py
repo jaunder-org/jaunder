@@ -9,6 +9,8 @@ worker fail for every mutant, which cargo-mutants counts as caught.
 import contextlib
 import os
 import shutil
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from dev import forwarding, gates, steps
@@ -35,6 +37,9 @@ def _scan(bundle: str, output: Path, jobs: int, *selection: str) -> int:
     output.mkdir(parents=True, exist_ok=True)
     argv = [
         "pg-run",
+        # Inside pg-run, whose cluster stays under the checkout's own TMPDIR.
+        "env",
+        f"TMPDIR={_scratch()}",
         "cargo",
         "mutants",
         # A hosted runner has few cores, and competing jobs there cause false
@@ -56,56 +61,52 @@ def _scan(bundle: str, output: Path, jobs: int, *selection: str) -> int:
         *selection,
         f"--output={output}",
     ]
-    environment = {**gates.test_environment(bundle), "TMPDIR": str(_scratch())}
-    try:
-        steps.run("cargo-mutants", argv, environment=environment, compiles=True)
-    except steps.StepFailed as failure:
-        if failure.signalled:
-            raise
-        return failure.code
-    return 0
+    return steps.status("cargo-mutants", argv, gates.test_environment(bundle))
+
+
+def _scanning(scan: Callable[[str], None]) -> Declaration:
+    """`scan`, given a CSR bundle, once the worker its tests start is built."""
+
+    def body(bundle: str) -> Declaration:
+        return (gates.image_worker(bundle), partial(scan, bundle))
+
+    return gates.against_csr_bundle(body)
 
 
 def shard(package: str, index: int, total: int, output: str) -> Declaration:
     """One slice of a package's mutants; fails unless its evidence is complete."""
 
-    def body(bundle: str) -> Declaration:
-        def scan() -> None:
-            out = Path(output)
-            # Round-robin: neighbouring mutants are similarly slow, so the
-            # default consecutive slices give one shard all of a slow file.
-            selection = (
-                f"--package={package}",
-                f"--shard={index}/{total}",
-                "--sharding=round-robin",
-            )
-            _scan(bundle, out, 1, *selection)
-            problem = examine(out / "mutants.out").problem
-            if problem:
-                steps.refuse(f"mutants {package} {index}/{total}: {problem}")
+    def scan(bundle: str) -> None:
+        out = Path(output)
+        # Round-robin: neighbouring mutants are similarly slow, so the default
+        # consecutive slices give one shard all of a slow file.
+        selection = (
+            f"--package={package}",
+            f"--shard={index}/{total}",
+            "--sharding=round-robin",
+        )
+        _scan(bundle, out, 1, *selection)
+        problem = examine(out / "mutants.out").problem
+        if problem:
+            steps.refuse(f"mutants {package} {index}/{total}: {problem}")
 
-        return (gates.image_worker(bundle), scan)
-
-    return gates.against_csr_bundle(body)
+    return _scanning(scan)
 
 
 def verify(package: str, file: str) -> Declaration:
     """Every mutant of one file, judged by `coverage-check mutants-verify`."""
 
-    def body(bundle: str) -> Declaration:
-        def scan() -> None:
-            out = _scratch() / f"verify-{file.replace('/', '-').replace('.', '-')}"
-            status = _scan(bundle, out, 2, f"--package={package}", f"--file={file}")
-            forwarding.coverage_check(
-                [
-                    "mutants-verify",
-                    f"--package={package}",
-                    f"--file={file}",
-                    f"--output={out}",
-                    f"--producer-status={status}",
-                ]
-            )
+    def scan(bundle: str) -> None:
+        out = _scratch() / f"verify-{file.replace('/', '-').replace('.', '-')}"
+        status = _scan(bundle, out, 2, f"--package={package}", f"--file={file}")
+        forwarding.coverage_check(
+            [
+                "mutants-verify",
+                f"--package={package}",
+                f"--file={file}",
+                f"--output={out}",
+                f"--producer-status={status}",
+            ]
+        )
 
-        return (gates.image_worker(bundle), scan)
-
-    return gates.against_csr_bundle(body)
+    return _scanning(scan)

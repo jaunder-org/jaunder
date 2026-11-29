@@ -127,17 +127,19 @@ production, skip it.
 ## How to invoke cargo-mutants here
 
 **Use `dev mutants-verify`.** It shares its invocation with `dev mutants-shard`,
-so a local answer and a CI answer cannot disagree. This section is why those
-settings exist, so you do not "simplify" one away. Every one was learned by
-getting a wrong answer, not an error.
+so a local answer and a CI answer come from the same flags and environment; only
+the jobs differ, two locally and one on a small hosted runner. This section is
+why those settings exist, so you do not "simplify" one away. Every one was
+learned by getting a wrong answer, not an error.
 
 - **test-local's environment.** The CSR bundle, the image worker and a throwaway
   PostgreSQL cluster. The baseline tests only the mutated package, but each
   mutant is tested against the whole workspace, so a test that fails for want of
-  its environment makes **every** mutant look caught. That hid every survivor in
-  `common`, `host` and `macros` until #2183; "killed" records from before it are
-  suspect. The workflow's preflight job runs `dev test-local` first for this
-  reason. The worker is the unmutated checkout's binary, so a mutation that
+  its environment makes **every** mutant look caught. Until #2183 the shards
+  lacked it: every mutant that built in the `common`, `host` and `macros` shards
+  examined from run 45022948790 was counted caught. "Killed" records from before
+  then are suspect. The workflow's preflight job runs `dev test-local` first for
+  this reason. The worker is the unmutated checkout's binary, so a mutation that
   matters only inside it is never seen.
 
 - `--test-tool nextest`. Under plain `cargo test` the `host` crate's metrics
@@ -170,8 +172,11 @@ getting a wrong answer, not an error.
 - **`TMPDIR` on the big disk** (`TMPDIR_MUTANTS` overrides it). cargo-mutants
   copies the tree per job and builds it there; the default `/tmp` is a 16 GB
   tmpfs, and a workspace build killed a 51-minute run at mutant 70 of 71 with
-  `ENOSPC`. This is the flag most easily lost by typing a command by hand —
-  which is the main reason not to.
+  `ENOSPC`. `dev` sets it inside `pg-run`, so the cluster stays under the
+  checkout's own `TMPDIR`.
+
+- `--gitignore true`. The copied tree needs no ignored file, and a test run can
+  leave unreadable ones under the checkout's `.tmp`, which fail the copy.
 
 **A baseline failure is silent-looking.** cargo-mutants prints
 `ERROR cargo test failed in an unmutated tree` and exits 4, having tested
@@ -212,9 +217,10 @@ tool failure.
 - **A red gate is not always your fault — check for contention first.** If the
   gate fails a check you never touched (`tools-test`, anything outside the file
   you edited), see whether a local scan is running: `pgrep -af cargo-mutants`.
-  They compete for disk and CPU, and that has already produced one false
-  failure. Re-run the gate **before** reverting anything. Reverting good work on
-  a spurious failure is the most expensive mistake available here.
+  Test lanes in the same checkout wait for its lock, but other checks, and other
+  checkouts, compete with it for disk and CPU, and that has already produced one
+  false failure. Re-run the gate **before** reverting anything. Reverting good
+  work on a spurious failure is the most expensive mistake available here.
 - **Three strikes.** If a mutant resists three attempts, skip it with a one-line
   reason.
 - **Only add tests.** Do not change production code to make a mutant die. If the

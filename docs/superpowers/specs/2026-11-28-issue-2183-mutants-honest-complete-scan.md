@@ -30,9 +30,11 @@ command in one place.
 - `common.sh`, `ci-shard.sh` and `verify.sh` are deleted.
   `MUTANTS_WITH_POSTGRES` goes too: a cluster is always provisioned, so there is
   no no-cluster filter or `storage/src/postgres` exclusion.
-- Flags carry over, with `--timeout 900` and `--sharding round-robin`. The
-  default slicing gives one shard a run of slow neighbours: sampled `storage`
-  shards averaged 109 to 412 s per mutant.
+- Flags carry over, with `--timeout 900`, `--sharding round-robin` and
+  `--gitignore true` (a test run leaves unreadable files under the ignored
+  `.tmp`, which fail cargo-mutants' copy). The default slicing gives one shard a
+  run of slow neighbours: sampled `storage` shards averaged 109 to 412 s per
+  mutant.
 
 **Prove the workspace first.** A preflight job runs `dev test-local` with no
 selectors, and shards need it to pass. cargo-mutants' own baseline covers only

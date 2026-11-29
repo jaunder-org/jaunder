@@ -2,7 +2,8 @@
 //!
 //! Decode the producer's verdict-bearing fields, reconcile phases, identities,
 //! counts and category lists, then return one report. Producer metadata outside
-//! that verdict is intentionally ignored; invocation policy stays in `dev` (tools/dev/dev/mutants.py).
+//! that verdict is intentionally ignored; invocation policy is
+//! `dev`'s (tools/dev/dev/mutants.py).
 
 use std::collections::BTreeSet;
 use std::fmt::Write;

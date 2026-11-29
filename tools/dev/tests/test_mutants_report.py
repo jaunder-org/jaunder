@@ -5,6 +5,7 @@ a failed baseline leaves a finished `outcomes.json` with no mutants (the same
 run, storage).
 """
 
+import ast
 import json
 import os
 import subprocess
@@ -13,45 +14,20 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import mutant_name, write_mutants
 
 from dev import mutants_report
 
 MATRIX = {"include": [{"package": "host", "shard": k, "shards": 2} for k in (0, 1)]}
 
 
-def name(line: int) -> str:
-    return f"host/src/capture.rs:{line}:9: replace || with && in instance_index"
+name = mutant_name
 
 
-def outcome(scenario: object, summary: str) -> dict[str, Any]:
-    return {"scenario": scenario, "summary": summary, "phase_results": []}
-
-
-def shard(
-    results: Path,
-    index: int,
-    summaries: tuple[str, ...] = ("CaughtMutant", "Unviable"),
-    baseline: str = "Success",
-    ended: bool = True,
-    listed: int | None = None,
-    package: str = "host",
-) -> Path:
-    """One shard's downloaded artifact; `listed` defaults to what was tested."""
-    out = results / f"mutants-{package}-{index}" / f"{package}-{index}" / "mutants.out"
-    out.mkdir(parents=True)
-    outcomes = [outcome("Baseline", baseline)] + [
-        outcome({"Mutant": {"name": name(line)}}, summary)
-        for line, summary in enumerate(summaries)
-    ]
-    end = "2026-11-22T20:20:47Z" if ended else None
-    (out / "outcomes.json").write_text(
-        json.dumps({"outcomes": outcomes, "end_time": end})
-    )
-    count = len(summaries) if listed is None else listed
-    (out / "mutants.json").write_text(
-        json.dumps([{"name": name(line)} for line in range(count)])
-    )
-    return out
+def shard(results: Path, index: int, **shape: Any) -> Path:
+    """One shard's downloaded artifact."""
+    artifact = results / f"mutants-host-{index}" / f"host-{index}"
+    return write_mutants(artifact / "mutants.out", **shape)
 
 
 def judge(results: Path, **jobs: str) -> tuple[bool, str]:
@@ -117,6 +93,37 @@ def test_a_mutant_tested_twice_is_incomplete(tmp_path: Path) -> None:
     path.write_text(json.dumps(lab))
     shard(tmp_path, 1)
     assert not judge(tmp_path)[0]
+
+
+def test_an_extra_result_is_incomplete(tmp_path: Path) -> None:
+    shard(tmp_path, 0, listed=1)
+    shard(tmp_path, 1)
+    passed, summary = judge(tmp_path)
+    assert not passed
+    assert "`host` 0/2: results do not match the listed mutants" in summary
+
+
+def test_an_empty_shard_is_incomplete(tmp_path: Path) -> None:
+    """With nothing selected, cargo-mutants writes no outcomes.json."""
+    (shard(tmp_path, 0, summaries=()) / "outcomes.json").unlink()
+    shard(tmp_path, 1)
+    passed, summary = judge(tmp_path)
+    assert not passed
+    assert "`host` 0/2: no outcomes.json, 0 of 0 mutants untested" in summary
+
+
+def test_a_shard_cut_off_before_its_baseline_is_cut_off(tmp_path: Path) -> None:
+    out = shard(tmp_path, 0, summaries=(), ended=False, listed=7)
+    lab = json.loads((out / "outcomes.json").read_text()) | {"outcomes": []}
+    (out / "outcomes.json").write_text(json.dumps(lab))
+    shard(tmp_path, 1)
+    assert "`host` 0/2: cut off, 7 of 7 mutants untested" in judge(tmp_path)[1]
+
+
+def test_a_shard_without_outcomes_still_counts_its_mutants(tmp_path: Path) -> None:
+    (shard(tmp_path, 0, listed=9) / "outcomes.json").unlink()
+    shard(tmp_path, 1)
+    assert "no outcomes.json, 9 of 9 mutants untested" in judge(tmp_path)[1]
 
 
 @pytest.mark.parametrize("missing", ["outcomes.json", "mutants.json"])
@@ -199,6 +206,13 @@ def test_a_missing_or_empty_matrix_fails(tmp_path: Path, matrix: str) -> None:
         tmp_path, matrix, {"plan": "success", "preflight": "success"}
     )
     assert not verdict.passed
+
+
+def test_it_keeps_to_the_slim_images_grammar() -> None:
+    """ubuntu-slim's Python is 3.12 (ADR-0266); the formatter targets the
+    devShell's newer one."""
+    source = Path(mutants_report.__file__).read_text()
+    ast.parse(source, feature_version=(3, 12))
 
 
 @pytest.mark.parametrize("complete", [True, False])

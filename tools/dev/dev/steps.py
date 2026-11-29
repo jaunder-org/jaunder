@@ -512,9 +512,23 @@ def captured(name: str, argv: Sequence[str]) -> tuple[int, bytes, bytes]:
     Unlike `output`, a failing child is an answer for the caller to judge, not
     the end of the gate; only a termination request still stops it.
     """
+    return _judged(name, argv, True)
+
+
+def status(name: str, argv: Sequence[str], environment: Environment) -> int:
+    """Runs one step for its status alone, judged as `captured`'s is."""
+    return _judged(name, argv, False, environment)[0]
+
+
+def _judged(
+    name: str,
+    argv: Sequence[str],
+    capture: bool,
+    environment: Environment | None = None,
+) -> tuple[int, bytes, bytes]:
     with _step(name, argv) as span:
         code, signalled, output, diagnostics = _supervise(
-            argv, True, capture_stderr=True
+            argv, capture, environment, capture_stderr=capture
         )
         # A failure the caller judges is not the gate's failure unless the
         # caller says so; a termination request still is.

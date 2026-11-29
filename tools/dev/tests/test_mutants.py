@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Checkout
+from conftest import PG_RUN, Checkout, write_mutants
 
 # `cargo build` records nothing but its argv. `cargo mutants` records what it
 # was given, copies $EVIDENCE to the output as `mutants.out` when set, and
@@ -28,7 +28,6 @@ if args[0] == "mutants":
         shutil.copytree(os.environ["EVIDENCE"], out + "/mutants.out")
     sys.exit(int(os.environ.get("MUTANTS_CODE", "0")))
 """
-PG_RUN = "os.execvp(sys.argv[1], sys.argv[1:])"
 NIX = """\
 if "--derivation" in sys.argv:
     print("/nix/store/fake.drv")
@@ -84,22 +83,8 @@ def given(checkout: Checkout) -> dict[str, Any]:
     return recorded
 
 
-def evidence(directory: Path, ended: bool = True, baseline: str = "Success") -> str:
-    directory.mkdir()
-    mutant = {"name": "a.rs:1:1: replace f with ()"}
-    (directory / "mutants.json").write_text(json.dumps([mutant]))
-    (directory / "outcomes.json").write_text(
-        json.dumps(
-            {
-                "outcomes": [
-                    {"scenario": "Baseline", "summary": baseline},
-                    {"scenario": {"Mutant": mutant}, "summary": "MissedMutant"},
-                ],
-                "end_time": "2026-11-28T00:00:00Z" if ended else None,
-            }
-        )
-    )
-    return str(directory)
+def evidence(directory: Path, **shape: Any) -> str:
+    return str(write_mutants(directory, ("MissedMutant",), **shape))
 
 
 @pytest.mark.parametrize(
@@ -130,7 +115,9 @@ def test_the_scan_runs_with_a_cluster_and_the_tests_environment(
     assert recorded["tmpdir"] == str(parent / "scratch")
     order = mutants.order().splitlines()
     worker = order.index("cargo build --locked -p jaunder --bin jaunder")
-    (scan,) = [i for i, line in enumerate(order) if line.startswith("pg-run cargo mut")]
+    (scan,) = [
+        i for i, line in enumerate(order) if line.startswith("pg-run env TMPDIR=")
+    ]
     assert worker < scan
 
 
@@ -184,3 +171,13 @@ def test_verify_hands_the_evidence_and_status_to_the_native_check(
         f"--output={output}",
         f"--producer-status={status}",
     ]
+
+
+def test_the_cluster_keeps_the_callers_tmpdir(mutants: Checkout) -> None:
+    mutants.tool(
+        "pg-run", 'open("pg-tmpdir", "w").write(os.environ["TMPDIR"])\n' + PG_RUN
+    )
+    own = str(mutants.root.parent)
+    run(mutants, VERIFY, TMPDIR=own)
+    assert (mutants.root / "pg-tmpdir").read_text() == own
+    assert given(mutants)["tmpdir"] == str(mutants.root.parent / "scratch")

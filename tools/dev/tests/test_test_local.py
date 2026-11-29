@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Checkout
+from conftest import PG_RUN, Checkout
 
 LOCK = ".xtask/host-artifacts.lock"
 STEPS = [
@@ -99,7 +99,6 @@ if os.path.lexists(link):
     os.remove(link)
 os.symlink(os.environ["BUNDLE"], link)
 """
-PG_RUN = "os.execvp(sys.argv[1], sys.argv[1:])"
 
 
 @pytest.fixture

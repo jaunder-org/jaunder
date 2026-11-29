@@ -4,7 +4,7 @@ name: Mutants
 #
 # Cost is why. Each mutant needs its own build and its own workspace test run —
 # you cannot test two mutations at once and still attribute the result — so time
-# is linear in mutant count, one to four minutes per mutant on a hosted runner. Diff-scoping does not bound that: a 20-line refactor in this repo
+# is linear in mutant count, one to four minutes each on a hosted runner. Diff-scoping does not bound that: a 20-line refactor in this repo
 # generated 49 mutants (~34 min) while an 872-line change generated 34. A
 # per-PR gate would therefore cost anywhere from zero to forty minutes with no
 # way to predict which before pushing, and a check that unpredictable is one
@@ -36,7 +36,7 @@ on:
         default: ""
         options: ["", "1", "2", "4", "8", "16", "32"]
 
-# One scan at a time: a full scan holds its runners for most of a day.
+# One scan of a selection at a time: a full one holds its runners most of a day.
 concurrency:
   group: mutants-${{ inputs.package || 'all' }}
   cancel-in-progress: false

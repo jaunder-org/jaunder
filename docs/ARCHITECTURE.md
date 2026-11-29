@@ -4912,16 +4912,17 @@ A Markdown-only pull request or merge-queue entry runs none of those lanes
 `python3` and `git`, running `dev.scope` against the pull request's or queue
 entry's base with the precommit's Markdown-only rule (`dev.rawdiff`); both
 modules import only the standard library, and `dev`'s tests run them under the
-pinned Python. A push has no base, and anything it cannot establish runs
-everything. A documentation-only change runs only `Validation docs`
-(`dev ci-validate-docs`: clean tree, Markdown Prettier and the
-documentation-shape checks), and `Validate (no e2e)` then requires the verdict
-job and that lane instead of the four. `Validation host` waits for the
-seconds-long verdict job and runs for a merge-queue-tested push, and when the
-verdict job fails. A new commit on a pull request cancels its superseded run
-(one concurrency group per pull request, every other run its own group), and the
-aggregates and reconciliation use `!cancelled()` so a cancelled run starts no
-further jobs.
+pinned Python. The mutants report job runs `dev.mutants_report` the same way,
+and `dev`'s tests hold it to the image's Python 3.12 grammar. A push has no
+base, and anything it cannot establish runs everything. A documentation-only
+change runs only `Validation docs` (`dev ci-validate-docs`: clean tree, Markdown
+Prettier and the documentation-shape checks), and `Validate (no e2e)` then
+requires the verdict job and that lane instead of the four. `Validation host`
+waits for the seconds-long verdict job and runs for a merge-queue-tested push,
+and when the verdict job fails. A new commit on a pull request cancels its
+superseded run (one concurrency group per pull request, every other run its own
+group), and the aggregates and reconciliation use `!cancelled()` so a cancelled
+run starts no further jobs.
 
 All `dev` gates **fail fast** on a required child failure. They return nonzero
 without running later ordinary diagnostics or fabricating skipped success.
@@ -5549,7 +5550,9 @@ The placements below describe the current tree:
   checkout-local `flock` on `.xtask/host-artifacts.lock` for the whole run so a
   concurrent `test-local` in the same checkout cannot repoint the bundle's GC
   root or rebuild the image worker under running tests. The host coverage
-  verdict holds the same lock and CSR bundle around its instrumented producer.
+  verdict holds the same lock and CSR bundle around its instrumented producer,
+  and `dev mutants-shard` and `dev mutants-verify` hold both, with the worker,
+  around cargo-mutants.
 - **In-derivation executables** — the tools that must run inside Nix build
   sandboxes or VM guests, where `nix` and the host tools are unavailable. Each
   is its own Nix package, and each derivation takes only the executable it runs.
