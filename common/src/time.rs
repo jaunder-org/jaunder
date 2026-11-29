@@ -64,7 +64,7 @@ pub fn format_publication_time(instant: UtcInstant, timezone: &PublicationTimezo
     });
     instant
         .value()
-        .to_zoned(zone)
+        .to_zoned_datetime(zone)
         .strftime("%Y-%m-%d %H:%M %Z")
         .to_string()
 }
@@ -500,7 +500,7 @@ impl<'r> sqlx::Decode<'r, sqlx::Sqlite> for UtcInstant {
 
         let timestamp = timestamp
             .parse::<civil::DateTime>()?
-            .to_zoned(TimeZone::UTC)?
+            .to_zoned_datetime(TimeZone::UTC)?
             .timestamp();
         Self::from_timestamp(timestamp).map_err(Into::into)
     }

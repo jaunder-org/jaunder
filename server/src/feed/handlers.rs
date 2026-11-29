@@ -97,14 +97,16 @@ async fn serve(
         }
     };
 
-    let last_modified: SystemTime = row.representation_modified_at.value().into();
+    let Ok(last_modified) = SystemTime::try_from(row.representation_modified_at.value()) else {
+        unreachable!("SystemTime represents every instant within UtcInstant's bounds")
+    };
     let status =
         if conditional::is_not_modified(&headers, row.etag.as_ref().as_bytes(), last_modified) {
             StatusCode::NOT_MODIFIED
         } else {
             StatusCode::OK
         };
-    finish_cached_response(cached_response(row, status))
+    finish_cached_response(cached_response(row, status, last_modified))
 }
 
 fn finish_cached_response(result: Result<Response, InternalError>) -> Response {
@@ -117,8 +119,12 @@ fn finish_cached_response(result: Result<Response, InternalError>) -> Response {
     }
 }
 
-fn cached_response(row: FeedCacheRow, status: StatusCode) -> Result<Response, InternalError> {
-    let mut headers = cache_headers(&row)?;
+fn cached_response(
+    row: FeedCacheRow,
+    status: StatusCode,
+    last_modified: SystemTime,
+) -> Result<Response, InternalError> {
+    let mut headers = cache_headers(&row, last_modified)?;
     if status == StatusCode::OK {
         let content_type = HeaderValue::from_str(&row.representation().content_type())
             .map_err(map_feed_response_metadata_failure)?;
@@ -129,13 +135,15 @@ fn cached_response(row: FeedCacheRow, status: StatusCode) -> Result<Response, In
     Ok((status, headers).into_response())
 }
 
-fn cache_headers(row: &FeedCacheRow) -> Result<HeaderMap, InternalError> {
+fn cache_headers(
+    row: &FeedCacheRow,
+    last_modified: SystemTime,
+) -> Result<HeaderMap, InternalError> {
     let mut headers = HeaderMap::new();
     let etag = HeaderValue::from_bytes(row.etag.as_ref().as_bytes())
         .map_err(map_feed_response_metadata_failure)?;
     headers.insert(header::ETAG, etag);
-    let representation_modified_at: SystemTime = row.representation_modified_at.value().into();
-    let last_modified = HeaderValue::from_str(&httpdate::fmt_http_date(representation_modified_at))
+    let last_modified = HeaderValue::from_str(&httpdate::fmt_http_date(last_modified))
         .map_err(map_feed_response_metadata_failure)?;
     headers.insert(header::LAST_MODIFIED, last_modified);
     headers.insert(

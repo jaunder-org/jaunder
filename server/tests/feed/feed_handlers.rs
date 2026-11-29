@@ -280,7 +280,12 @@ async fn handler_cache_hit_serves_stored_body_without_regeneration(#[case] backe
         Some(etag),
         "cached ETag is preserved"
     );
-    let expected_last_modified = httpdate::fmt_http_date(updated_at.value().into());
+    let expected_last_modified = httpdate::fmt_http_date(
+        updated_at
+            .value()
+            .try_into()
+            .expect("SystemTime represents the fixture instant"),
+    );
     assert_eq!(
         resp.headers()
             .get(header::LAST_MODIFIED)
