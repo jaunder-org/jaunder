@@ -28,7 +28,7 @@ use host::password::Password;
 use storage::{DbConnectOptions, FeedEventDeadLetterCursor};
 
 #[derive(Parser, Clone)]
-#[command(name = "jaunder", about = "A self-hosted social reader")]
+#[command(name = "jaunder", version, about = "A self-hosted social reader")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
@@ -1171,6 +1171,18 @@ mod tests {
         assert!(
             !child_failure_diagnostic(&output.stderr).is_empty(),
             "child must diagnose non-Unicode configuration"
+        );
+    }
+
+    #[test]
+    fn version_flag_reports_the_package_version() {
+        let error = Cli::try_parse_inherited_from(["jaunder", "--version"])
+            .err()
+            .expect("--version must stop parsing");
+        assert_eq!(error.kind(), ErrorKind::DisplayVersion);
+        assert_eq!(
+            error.to_string(),
+            format!("jaunder {}\n", env!("CARGO_PKG_VERSION"))
         );
     }
 

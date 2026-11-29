@@ -8,9 +8,10 @@ authoring/publish) and D (#75, management/reconcile) extend.
 
 The flake exposes this Protocol Client as `emacsPackages.${system}.jaunder` for
 every system that `flake-utils.lib.eachDefaultSystem` supports. It is a
-standalone Emacs package derivation, version `0.1.0`, intended for an
-installed-package list rather than as a server deployment package. For example,
-a Home Manager configuration can install it with:
+standalone Emacs package derivation, versioned by `jaunder.el`'s `Version:`
+header, intended for an installed-package list rather than as a server
+deployment package. For example, a Home Manager configuration can install it
+with:
 
 ```nix
 programs.emacs.extraPackages = epkgs: [
