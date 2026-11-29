@@ -17,34 +17,29 @@ pub fn SubscribeButton(username: Username) -> impl IntoView {
     let subscribe = ServerAction::<Subscribe>::new();
     let unsubscribe = ServerAction::<Unsubscribe>::new();
 
-    // Re-query the subscription after either action mutates it; the viewer identity
-    // comes from the shared session (stable, so it needs no per-action re-query) (#591).
+    // Re-query the subscription after either action mutates it. The server answers for
+    // the request's cookie, not for the marker, so the session check correcting the
+    // marker leaves the answer valid and only needs a repaint.
     let session = auth::use_session();
     let username_for_state = username.clone();
     let state = Resource::new(
         move || (subscribe.version().get(), unsubscribe.version().get()),
-        move |_| {
-            let username = username_for_state.clone();
-            async move {
-                // The error is carried, not collapsed — see `state::paint` (#861).
-                let subscribed = super::is_subscribed(username.clone()).await;
-                (
-                    session.current.get_untracked().map(|u| u.username),
-                    subscribed,
-                )
-            }
-        },
+        // The error is carried, not collapsed — see `state::paint` (#861).
+        move |_| super::is_subscribed(username_for_state.clone()),
     );
 
     let profile_username = username;
 
+    // The view reads the session outside the `Suspend`, which can miss a change that
+    // lands while the query is pending: a stale marker being cleared must hide the
+    // control (#2199).
     view! {
         <Suspense fallback=|| ()>
             {move || {
                 let username = profile_username.clone();
+                let viewer = session.current.get().map(|u| u.username);
                 Suspend::new(async move {
-                    let (viewer, subscribed) = state.await;
-                    match state::paint(viewer.as_ref(), &username, subscribed) {
+                    match state::paint(viewer.as_ref(), &username, state.await) {
                         SubscribePaint::Hidden => ().into_any(),
                         SubscribePaint::Toggle(subscribed) => {
                             view! {
