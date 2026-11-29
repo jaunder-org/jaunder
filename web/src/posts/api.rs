@@ -717,14 +717,8 @@ pub async fn create(post: PostInputs) -> WebResult<MutationOutcome<ClassifiedSav
         };
         (
             normalized.body,
-            match metadata.title {
-                Presence::Present(title) => Some(title),
-                Presence::Absent => None,
-            },
-            match metadata.summary {
-                Presence::Present(summary) => Some(summary),
-                Presence::Absent => None,
-            },
+            metadata.title.into_option(),
+            metadata.summary.into_option(),
             audiences,
             published_at,
             normalized.bookkeeping.into(),
@@ -1006,34 +1000,22 @@ pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutc
         )?;
         timezone = timezone.or(normalized.timezone);
         let metadata = normalized.metadata;
-        let audiences = match metadata.audiences {
-            Presence::Present(audiences) => {
-                validate_org_audiences(&audiences, auth.user_id).await?;
-                Some(audiences)
-            }
-            Presence::Absent => None,
-        };
+        let audiences = metadata.audiences.into_option();
+        if let Some(audiences) = &audiences {
+            validate_org_audiences(audiences, auth.user_id).await?;
+        }
         let publish = match metadata.lifecycle {
             Presence::Present(state) => state.into(),
             Presence::Absent => PublishUpdate::Unpublish,
         };
         (
             normalized.body,
-            match metadata.title {
-                Presence::Present(title) => Some(title),
-                Presence::Absent => None,
-            },
-            match metadata.summary {
-                Presence::Present(summary) => Some(summary),
-                Presence::Absent => None,
-            },
+            metadata.title.into_option(),
+            metadata.summary.into_option(),
             audiences,
             publish,
             normalized.bookkeeping.into(),
-            match metadata.tags {
-                Presence::Present(tags) => Some(tags),
-                Presence::Absent => None,
-            },
+            metadata.tags.into_option(),
         )
     } else {
         let publish = publish

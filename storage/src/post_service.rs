@@ -590,8 +590,8 @@ pub struct PostUpdate<'a> {
     pub publish: PublishUpdate,
     /// Optional summary/excerpt.
     pub summary: Option<PostSummary>,
-    /// Audiences replacing the current set (empty makes the Post private), or
-    /// `None` to preserve the locked state.
+    /// Audiences replacing the current set (`Private` or empty makes the Post
+    /// private), or `None` to preserve the locked state.
     pub audiences: Option<Vec<AudienceTarget>>,
     /// Tags replacing the current set, or `None` to preserve the locked state.
     pub tags: Option<Vec<common::tag::TagLabel>>,
@@ -2146,7 +2146,12 @@ mod tests {
                 env.write_scope().clone(),
             )
             .await;
-        for (audiences, publish_enqueues) in [
+        let ownership = PostMediaOwnership::new(
+            Arc::new(LocalOnlyResolver),
+            env.base.instance_id().clone(),
+            Arc::clone(&env.site_config()),
+        );
+        for (audiences, enqueues_per_update) in [
             (vec![AudienceTarget::Public], 1),
             (vec![AudienceTarget::Subscribers], 0),
         ] {
@@ -2159,16 +2164,18 @@ mod tests {
             // Publishing, then editing the published Post.
             feed_events
                 .expect_enqueue_many()
-                .times(2 * publish_enqueues)
+                .times(2 * enqueues_per_update)
+                .withf(|_, paths| !paths.is_empty())
                 .returning(|_, _| Ok(()));
             let feed_events: Arc<dyn FeedEventStorage> = Arc::new(feed_events);
             for body in ["Published.", "Edited."] {
                 confirmed(
-                    perform_post_update(
+                    perform_post_update_with_media_ownership(
                         &env.write_scope(),
                         &env.media_content_locks(),
                         Arc::clone(&env.posts()),
                         Arc::clone(&feed_events),
+                        &ownership,
                         PostUpdate {
                             timezone: None,
                             post_id: post.post_id,
