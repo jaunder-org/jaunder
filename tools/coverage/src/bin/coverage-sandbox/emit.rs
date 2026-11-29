@@ -30,6 +30,12 @@ struct CapturedCommand {
     output: String,
 }
 
+/// `sh` arguments that run `command` in the environment `show-env` sets, so that
+/// every coverage command agrees on the target directory.
+fn in_llvm_cov_environment(command: &[&'static str]) -> Vec<&'static str> {
+    [&["-c", LLVM_COV_ENVIRONMENT_SCRIPT, "--"], command].concat()
+}
+
 fn required_stage_commands() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -47,10 +53,7 @@ fn required_stage_commands() -> Vec<CommandSpec> {
         CommandSpec {
             stage: RequiredStage::TestCensus,
             program: "sh",
-            arguments: vec![
-                "-c",
-                LLVM_COV_ENVIRONMENT_SCRIPT,
-                "--",
+            arguments: in_llvm_cov_environment(&[
                 "cargo",
                 "nextest",
                 "list",
@@ -60,15 +63,12 @@ fn required_stage_commands() -> Vec<CommandSpec> {
                 // The census is the workspace's instrumented build; its HTML
                 // timings attribute compile time per unit (stable, unlike JSON).
                 "--timings",
-            ],
+            ]),
         },
         CommandSpec {
             stage: RequiredStage::InstrumentedTestRun,
             program: "sh",
-            arguments: vec![
-                "-c",
-                LLVM_COV_ENVIRONMENT_SCRIPT,
-                "--",
+            arguments: in_llvm_cov_environment(&[
                 "cargo",
                 "nextest",
                 "run",
@@ -76,43 +76,28 @@ fn required_stage_commands() -> Vec<CommandSpec> {
                 "--profile",
                 "coverage",
                 "--no-fail-fast",
-            ],
+            ]),
         },
     ]
 }
 
-fn coverage_report_arguments(format: &'static str) -> [&'static str; 7] {
-    [
-        "-c",
-        LLVM_COV_ENVIRONMENT_SCRIPT,
-        "--",
-        "cargo",
-        "llvm-cov",
-        "report",
-        format,
-    ]
+fn coverage_report_arguments(format: &'static str) -> Vec<&'static str> {
+    in_llvm_cov_environment(&["cargo", "llvm-cov", "report", format])
 }
 
-/// Removes everything an earlier run could add to this run's report. Old
-/// workspace binaries count as much as old profiles: the report reads every one
-/// it finds and attributes hits to the lines each recorded (#2221).
-///
-/// Outside the `show-env` environment cargo-llvm-cov would clean a subdirectory
-/// of the target directory the build uses. It only warns when its inner
-/// `cargo clean` fails, so warnings are denied, but not for `show-env`, which
-/// always prints one.
-fn profile_cleanup_arguments() -> [&'static str; 9] {
-    [
-        "-c",
-        LLVM_COV_ENVIRONMENT_SCRIPT,
-        "--",
+/// Removes every earlier profile and workspace binary: the report reads all it
+/// finds, and attributes hits to the lines each binary recorded (#2221).
+/// cargo-llvm-cov only warns when its inner `cargo clean` fails, so this command
+/// denies warnings; `show-env` always prints one, so it must not.
+fn cleanup_arguments() -> Vec<&'static str> {
+    in_llvm_cov_environment(&[
         "env",
         "CARGO_LLVM_COV_DENY_WARNINGS=1",
         "cargo",
         "llvm-cov",
         "clean",
         "--workspace",
-    ]
+    ])
 }
 
 fn new_status() -> CoverageStatus {
@@ -535,7 +520,7 @@ pub fn run(out: &str) -> Result<()> {
     };
 
     let cleanup_started = Started::now();
-    let cleanup = run_capture(Command::new("sh").args(profile_cleanup_arguments()));
+    let cleanup = run_capture(Command::new("sh").args(cleanup_arguments()));
     let cleanup_result = command_failure(
         &mut status,
         RequiredStage::ProfileCleanup,
@@ -920,20 +905,42 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_removes_workspace_artifacts_from_the_build_s_target_and_reports_failure() {
+    fn cleanup_uses_the_build_s_target_and_denies_warnings_of_the_clean_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cargo = temp.path().join("cargo");
+        fs::write(
+            &cargo,
+            r#"#!/bin/sh
+if test "$2" = show-env; then
+    test -z "${CARGO_LLVM_COV_DENY_WARNINGS+x}" || exit 1
+    echo 'export CARGO_LLVM_COV_TARGET_DIR=/build/target'
+else
+    echo "$CARGO_LLVM_COV_TARGET_DIR $CARGO_LLVM_COV_DENY_WARNINGS $*"
+fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            temp.path().display(),
+            std::env::var("PATH").unwrap()
+        );
+        let output = run_capture(
+            Command::new("sh")
+                .args(cleanup_arguments())
+                .env("PATH", path)
+                .env_remove("CARGO_LLVM_COV_DENY_WARNINGS")
+                .env_remove("CARGO_LLVM_COV_TARGET_DIR"),
+        )
+        .unwrap();
+
+        assert!(output.status.success(), "{}", output.output);
         assert_eq!(
-            profile_cleanup_arguments(),
-            [
-                "-c",
-                LLVM_COV_ENVIRONMENT_SCRIPT,
-                "--",
-                "env",
-                "CARGO_LLVM_COV_DENY_WARNINGS=1",
-                "cargo",
-                "llvm-cov",
-                "clean",
-                "--workspace",
-            ]
+            output.stdout,
+            "/build/target 1 llvm-cov clean --workspace\n"
         );
     }
 

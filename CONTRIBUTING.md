@@ -1116,11 +1116,16 @@ would otherwise build over the plain build in `target/`. `show-env` also
 replaces `RUSTC_WRAPPER`, so the instrumented build does not use kache. Each run
 first removes the previous run's profiles and workspace build artifacts, so
 neither can add hits to its report. It therefore recompiles the workspace crates
-and reuses the dependencies; the first run in a new worktree compiles both. That
-directory sits inside the worktree's `target/`, beside the plain build's, and
-`wt remove` deletes it with the worktree. It holds about 24 GB after a prepush,
-against about 19 GB for `target/debug` (measured 2026-11-27). Focused and bare
-`dev test-local` stay plain and kache-backed.
+and reuses the dependencies; the first run in a new worktree compiles both.
+Removing only the profiles and outdated binaries would not do: `macros` is
+covered by running during compilation, so a run that reused its users' builds
+would lose that coverage.
+
+The instrumented target directory sits inside the worktree's `target/`, beside
+the plain build's, and `wt remove` deletes it with the worktree. It holds about
+15 GB after a run (measured 2026-11-29), against about 19 GB for `target/debug`
+(measured 2026-11-27). Focused and bare `dev test-local` stay plain and
+kache-backed.
 
 The host verdict blocks the push but is not an authority: CI still executes the
 hermetic `coverage` check for every tested commit and never reuses a local
