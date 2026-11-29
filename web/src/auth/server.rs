@@ -313,15 +313,15 @@ pub(crate) async fn optional_auth() -> InternalResult<Option<User>> {
 
 /// Authorizes an operator-only server function: the caller must be authenticated
 /// (`require_auth`) **and** carry the `is_operator` flag. This is the hard guard
-/// (it *errors* `Unauthorized` for a non-operator) — distinct from the soft,
+/// (it *errors* `Forbidden` for a non-operator) — distinct from the soft,
 /// `Ok(false)`-returning operator checks the warning-banner endpoints use. It
 /// lives here beside `require_auth`, not in any one vertical, because it is a
 /// shared authorization primitive (backup + site both gate on it).
 ///
 /// # Errors
 ///
-/// Returns `Err(Unauthorized)` if the caller is unauthenticated, the user no
-/// longer exists, or the user is not an operator.
+/// Returns `Err(Unauthorized)` if the caller is unauthenticated or the user no
+/// longer exists, and `Err(Forbidden)` if the user is not an operator.
 pub async fn require_operator() -> InternalResult<()> {
     let auth = require_auth().await?;
     let users = prelude::expect_context::<Arc<dyn UserStorage>>();
@@ -330,7 +330,7 @@ pub async fn require_operator() -> InternalResult<()> {
     };
 
     if !user.is_operator.is_operator() {
-        return Err(InternalError::unauthorized("operator access required"));
+        return Err(InternalError::forbidden("operator access required"));
     }
 
     Ok(())

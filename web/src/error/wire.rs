@@ -1,4 +1,6 @@
 #[cfg(feature = "server")]
+use axum::http::StatusCode;
+#[cfg(feature = "server")]
 use leptos::server_fn::{Bytes, Decodes, Encodes};
 use leptos::server_fn::{
     codec::JsonEncoding,
@@ -82,15 +84,21 @@ impl WebError {
     }
 
     /// Returns the HTTP status that the `/api` adapter must project for a typed
-    /// application error encoded by the server-function framework.
+    /// application error encoded by the server-function framework. `None` leaves
+    /// the framework's response, a 500 unless it redirected a form post.
     #[cfg(feature = "server")]
-    pub fn server_fn_error_status(body: &Bytes) -> Option<u16> {
+    pub fn server_fn_error_status(body: &Bytes) -> Option<StatusCode> {
         let error = <JsonEncoding as Decodes<Self>>::decode(body.clone()).ok()?;
         match error {
-            Self::ServerFunctionInput { .. } => Some(400),
-            Self::Forbidden { .. } => Some(403),
-            Self::Unavailable { .. } => Some(503),
-            _ => None,
+            Self::ServerFunctionInput { .. } | Self::Validation { .. } => {
+                Some(StatusCode::BAD_REQUEST)
+            }
+            Self::Unauthorized => Some(StatusCode::UNAUTHORIZED),
+            Self::Forbidden { .. } => Some(StatusCode::FORBIDDEN),
+            Self::NotFound { .. } => Some(StatusCode::NOT_FOUND),
+            Self::Conflict { .. } => Some(StatusCode::CONFLICT),
+            Self::Unavailable { .. } => Some(StatusCode::SERVICE_UNAVAILABLE),
+            Self::Storage { .. } | Self::Server { .. } | Self::ServerFunction { .. } => None,
         }
     }
 }

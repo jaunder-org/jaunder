@@ -164,7 +164,7 @@ async fn validate_org_audiences(
 async fn history_auth() -> Result<crate::auth::User, InternalError> {
     auth::optional_auth()
         .await?
-        .ok_or_else(server::not_found_error)
+        .ok_or_else(|| InternalError::not_found("Post"))
 }
 
 #[cfg(feature = "server")]
@@ -534,7 +534,7 @@ pub async fn get_post_history(
     let current = posts
         .get_current_revision_summary(auth.user_id, post_id, now)
         .await?
-        .ok_or_else(server::not_found_error)?;
+        .ok_or_else(|| InternalError::not_found("Post"))?;
     let page = posts
         .list_post_revision_history(
             auth.user_id,
@@ -543,7 +543,7 @@ pub async fn get_post_history(
             limit.unwrap_or_default(),
         )
         .await?
-        .ok_or_else(server::not_found_error)?;
+        .ok_or_else(|| InternalError::not_found("Post"))?;
     let has_more = page.next_cursor.is_some();
     Ok(PostRevisionHistory {
         current: current_post_history(current),
@@ -566,7 +566,7 @@ pub async fn get_revision_history_detail(
     let detail = expect_context::<Arc<dyn PostStorage>>()
         .get_post_revision_detail(auth.user_id, post_id, revision_id)
         .await?
-        .ok_or_else(server::not_found_error)?;
+        .ok_or_else(|| InternalError::not_found("Post"))?;
     Ok(revision_detail(detail))
 }
 
@@ -897,13 +897,13 @@ pub async fn get(
         .await
         .map_err(|e| server::private_post_not_found_error(&e))?;
     if auth.username != username {
-        return Err(server::not_found_error());
+        return Err(InternalError::not_found("Post"));
     }
 
     let post = posts
         .get_unpublished_post_by_permalink(auth.user_id, date, &slug, now)
         .await?
-        .ok_or_else(server::not_found_error)?;
+        .ok_or_else(|| InternalError::not_found("Post"))?;
 
     author_post_presentation(post, &theme_route, now).await
 }
@@ -920,10 +920,10 @@ pub async fn get_preview(post_id: PostId) -> WebResult<AuthoredPostSnapshot> {
     let post = posts
         .get_post_by_id(post_id, &viewer::viewer_identity().await?)
         .await?
-        .ok_or_else(server::not_found_error)?;
+        .ok_or_else(|| InternalError::not_found("Post"))?;
 
     if post.deleted_at.is_some() || post.user_id != auth.user_id {
-        return Err(server::not_found_error());
+        return Err(InternalError::not_found("Post"));
     }
 
     let fetched_at = UtcInstant::now();
@@ -1113,9 +1113,9 @@ pub async fn get_audience_selection(post_id: PostId) -> WebResult<AudienceSelect
     let post = posts
         .get_post_by_id(post_id, &viewer::viewer_identity().await?)
         .await?
-        .ok_or_else(server::not_found_error)?;
+        .ok_or_else(|| InternalError::not_found("Post"))?;
     if post.deleted_at.is_some() || post.user_id != auth.user_id {
-        return Err(server::not_found_error()); // cov:ignore: storage viewer filtering rejects these rows before this defensive check
+        return Err(InternalError::not_found("Post")); // cov:ignore: storage viewer filtering rejects these rows before this defensive check
     }
 
     let targets = posts.get_post_audiences(post_id).await?;

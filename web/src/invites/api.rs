@@ -69,7 +69,7 @@ pub async fn create(request: CreateInviteRequest) -> WebResult<MutationOutcome<(
             return Err(InternalError::unauthorized("user does not exist"));
         };
         if !policy.may_issue_invitation(user.is_operator.is_operator()) {
-            return Err(InternalError::unauthorized("invitation authority required"));
+            return Err(InternalError::forbidden("invitation authority required"));
         }
     }
 

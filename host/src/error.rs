@@ -331,6 +331,16 @@ impl InternalError {
         )
     }
 
+    /// Denies a caller whose identity is established but lacks the authority.
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(
+            ErrorKind::Forbidden,
+            ErrorClass::Client,
+            message.into(),
+            None,
+        )
+    }
+
     pub fn not_found(resource: impl Into<String>) -> Self {
         Self::new(
             ErrorKind::NotFound,
@@ -729,6 +739,14 @@ mod tests {
         assert_eq!(error.public_message(), "");
         // The construction message is retained on the operator side only.
         assert_eq!(error.operator_message(), "not allowed");
+    }
+
+    #[test]
+    fn forbidden_is_a_client_denial_with_a_public_message() {
+        let error = InternalError::forbidden("operator access required");
+        assert_eq!(error.kind(), ErrorKind::Forbidden);
+        assert_eq!(error.class(), ErrorClass::Client);
+        assert_eq!(error.public_message(), "operator access required");
     }
 
     #[test]

@@ -46,7 +46,14 @@ async fn both_smtp_functions_require_operator_authorization(#[case] backend: Bac
     .await
     .cookie();
 
-    for cookie in [None, Some(member_cookie.as_str())] {
+    for (cookie, expected_status, message) in [
+        (None, StatusCode::UNAUTHORIZED, "unauthorized"),
+        (
+            Some(member_cookie.as_str()),
+            StatusCode::FORBIDDEN,
+            "operator access required",
+        ),
+    ] {
         let (status, body) = post_form(
             app.clone(),
             <web::smtp::GetSettings as ServerFn>::PATH,
@@ -54,15 +61,15 @@ async fn both_smtp_functions_require_operator_authorization(#[case] backend: Bac
             cookie,
         )
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-        assert!(body.contains("unauthorized"), "{body}");
+        assert_eq!(status, expected_status, "{body}");
+        assert!(body.contains(message), "{body}");
 
         let input = web::smtp::UpdateSettings {
             request: update_request(false, false, None, None),
         };
         let (status, body) = post_server_fn(app.clone(), &input, cookie).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-        assert!(body.contains("unauthorized"), "{body}");
+        assert_eq!(status, expected_status, "{body}");
+        assert!(body.contains(message), "{body}");
     }
 }
 
@@ -409,7 +416,7 @@ async fn stale_password_keep_conflicts_and_rolls_back_every_field(#[case] backen
     };
 
     let (status, body) = post_server_fn(app.clone(), &keep, Some(&cookie)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body.contains("SMTP authentication changed"), "{body}");
     assert_eq!(
         raw(env.site_config().as_ref(), SiteConfigKey::SmtpHost)
@@ -464,7 +471,7 @@ async fn contradictory_secret_request_is_valueless_and_writes_nothing(#[case] ba
     };
 
     let (status, body) = post_server_fn(app.clone(), &input, Some(&cookie)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(
         body.contains("cannot be supplied while SMTP is disabled"),
         "{body}"
@@ -483,7 +490,7 @@ async fn contradictory_secret_request_is_valueless_and_writes_nothing(#[case] ba
         request: update_request(true, false, None, Some("also-must-not-leak")),
     };
     let (status, body) = post_server_fn(app.clone(), &input, Some(&cookie)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(
         body.contains("cannot be supplied while authentication is disabled"),
         "{body}"

@@ -75,7 +75,7 @@ async fn default_audience_selection_rejects_unauthenticated(#[case] backend: Bac
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
     assert!(body.contains("unauthorized"), "body: {body}");
 }
 

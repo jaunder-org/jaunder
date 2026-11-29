@@ -251,7 +251,7 @@ async fn malformed_passkey_payloads_are_rejected_at_http_boundary(#[case] backen
         (
             <web::passkeys::FinishAuthentication as ServerFn>::PATH,
             None,
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_REQUEST,
             "authentication failed",
         ),
     ] {

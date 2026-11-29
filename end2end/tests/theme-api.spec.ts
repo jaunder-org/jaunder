@@ -165,7 +165,7 @@ test("theme API transport preserves author ownership, private responses, imports
   tracedContext,
 }) => {
   const anonymous = await postForm(page, "list", scopedForm("author"));
-  expect(anonymous.status()).toBe(500);
+  expect(anonymous.status()).toBe(401);
   expect(await anonymous.text()).toContain("unauthorized");
 
   await signInAsNewUser(page);
@@ -498,7 +498,7 @@ test("theme API transport preserves package bindings, deterministic pools, and d
       },
     },
   );
-  expect(malformedZip.status()).toBe(500);
+  expect(malformedZip.status()).toBe(400);
   expect(await malformedZip.text()).toContain("invalid theme package");
 });
 

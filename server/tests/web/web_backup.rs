@@ -274,8 +274,8 @@ async fn non_operator_cannot_update_backup_settings(#[case] backend: Backend) {
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
-    assert!(body.contains("unauthorized"));
+    assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
+    assert!(body.contains("operator access required"));
 }
 
 #[apply(backends)]
@@ -685,8 +685,11 @@ async fn non_operator_cannot_back_up_now(#[case] backend: Backend) {
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
-    assert_eq!(web_error(&body), web::error::WebError::Unauthorized);
+    assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
+    assert_eq!(
+        web_error(&body),
+        web::error::WebError::forbidden("operator access required")
+    );
     assert_eq!(std::fs::read_dir(destination.path()).unwrap().count(), 0);
 }
 
@@ -705,7 +708,7 @@ async fn back_up_now_without_a_saved_destination_is_a_validation_error(#[case] b
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
     assert!(
         matches!(web_error(&body), web::error::WebError::Validation { .. }),
         "body: {body}"
@@ -734,7 +737,7 @@ async fn back_up_now_while_a_backup_runs_is_a_conflict(#[case] backend: Backend)
     .await;
     drop(running);
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
     assert_eq!(
         web_error(&body),
         web::error::WebError::conflict("a backup is already running")
