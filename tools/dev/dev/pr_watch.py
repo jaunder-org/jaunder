@@ -11,9 +11,10 @@ defect can never read as a verdict.
 The observer only reads: it never arms, merges, re-enqueues, cleans up or edits
 the tracker; `dev pr-land` (`pr_land`) is the only armer and observes in
 process through this same module. Readiness is not approval to merge. The
-repository comes from the origin remote and the requirements from its live
-`main` ruleset, read once per invocation; no check, job or workflow name is
-hard-coded.
+repository comes from the origin remote. The first snapshot fixes the pull
+request's base, unless the caller did; the requirements come from that base's
+live ruleset, read once per invocation, and a later base change is `stale`. No
+branch, check, job or workflow name is hard-coded.
 
 An `ejected` report says whether a known infrastructure failure caused it: the
 failed jobs that `need` another failed job are derived, and each other one must
@@ -45,6 +46,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, NamedTuple
+from urllib.parse import quote
 
 from dev import annotations, steps, trace
 
@@ -470,12 +472,12 @@ def parse_snapshot(value: Any, number: int) -> tuple[Snapshot, str | None]:
     return snapshot, cursor
 
 
-def parse_runs(value: Any, number: int) -> Run | None:
+def parse_runs(value: Any, number: int, base: str) -> Run | None:
     """The PR's newest merge-group run, whatever its conclusion.
 
-    Its branch is `gh-readonly-queue/main/pr-<N>-<base sha>`: the suffix names
-    the base, so only the prefix identifies the PR, and recency comes from
-    `created_at`.
+    Its branch is `gh-readonly-queue/<base>/pr-<N>-<base sha>`: the suffix names
+    the base commit, so only the prefix identifies the PR, and recency comes
+    from `created_at`.
     """
     runs = _get(value, "workflow_runs")
     if not isinstance(runs, list):
@@ -485,7 +487,7 @@ def parse_runs(value: Any, number: int) -> Run | None:
         branch = _get(run, "head_branch")
         if not (
             isinstance(branch, str)
-            and branch.startswith(f"gh-readonly-queue/main/pr-{number}-")
+            and branch.startswith(f"gh-readonly-queue/{base}/pr-{number}-")
         ):
             continue
         created = _instant(run.get("created_at"))
@@ -803,16 +805,24 @@ def head_drift_detail(expected: str, observed: str) -> str:
     )
 
 
-def _settled(snapshot: Snapshot, expected_head: str | None) -> Step | None:
+def base_drift_detail(expected: str, observed: str) -> str:
+    return f"the PR's base changed from {expected} to {observed}"
+
+
+def _settled(
+    snapshot: Snapshot, expected_head: str | None, expected_base: str | None
+) -> Step | None:
     """The outcome the snapshot alone decides; no check evidence can change it."""
     if expected_head is not None and snapshot.head != expected_head:
         return _end("stale", head_drift_detail(expected_head, snapshot.head))
+    if expected_base is not None and snapshot.base != expected_base:
+        return _end("stale", base_drift_detail(expected_base, snapshot.base))
     if snapshot.state == "MERGED":
         return _end("merged", snapshot.merged_at, snapshot.merge_commit)
     if snapshot.state == "CLOSED":
         return _end("closed-unmerged")
     if snapshot.mergeable == "CONFLICTING":
-        detail = "the branch conflicts with the base and needs a rebase"
+        detail = "the branch conflicts with the base"
         return _end("conflicted", detail)
     return None
 
@@ -822,6 +832,7 @@ def decide(
     rules: Rules,
     *,
     expected_head: str | None = None,
+    expected_base: str | None = None,
     ejection: Run | None = None,
     queued_head: str | None = None,
     required: Sequence[Check] = (),
@@ -831,7 +842,7 @@ def decide(
     `required` are the failed checks outside the ruleset that workflow
     membership makes required; `queued_head` the head last seen queued.
     """
-    if settled := _settled(snapshot, expected_head):
+    if settled := _settled(snapshot, expected_head, expected_base):
         return settled
     ruleset = [resolve(snapshot.checks, name) for name in rules.contexts]
     failed = [check for check in ruleset if check and check.state == FAILURE]
@@ -897,11 +908,15 @@ class GitHub:
     def call(self, *args: str) -> Any:
         return classify(*self.runner(["gh", *args]))
 
-    def rules(self) -> Rules:
-        return parse_rules(self.call("api", f"repos/{self.slug}/rules/branches/main"))
+    def rules(self, base: str) -> Rules:
+        # Encoded: an unescaped `#` would name another branch's rules.
+        branch = quote(base, safe="")
+        return parse_rules(
+            self.call("api", f"repos/{self.slug}/rules/branches/{branch}")
+        )
 
     def snapshot(self) -> Snapshot:
-        """The PR with every page of its status rollup, all for one head."""
+        """The PR with every page of its status rollup, all for one head and base."""
         pages: list[Snapshot] = []
         cursor: str | None = None
         while not pages or cursor is not None:
@@ -919,6 +934,8 @@ class GitHub:
             page, cursor = parse_snapshot(reply, self.number)
             if pages and page.head != pages[0].head:
                 raise _malformed("PR head changed while paginating status checks")
+            if pages and page.base != pages[0].base:
+                raise _malformed("PR base changed while paginating status checks")
             pages.append(page)
         checks = tuple(check for page in pages for check in page.checks)
         return replace(pages[0], checks=checks)
@@ -958,11 +975,11 @@ class GitHub:
                 return
             page += 1
 
-    def ejection(self) -> Run | None:
-        """The newest merge-group run, with its first ejecting job while it
-        is still in progress."""
+    def ejection(self, base: str) -> Run | None:
+        """The newest merge-group run onto `base`, with its first ejecting job
+        while it is still in progress."""
         runs = f"repos/{self.slug}/actions/runs?event=merge_group&per_page=100"
-        run = parse_runs(self.call("api", runs), self.number)
+        run = parse_runs(self.call("api", runs), self.number, base)
         if run is None or run.conclusion is not None:
             return run
         failed = next(self._ejecting_jobs(run.id), None)
@@ -1059,6 +1076,8 @@ class Watch:
     once: bool = False
     until: str | None = None
     expected_head: str | None = None
+    # `pr-land`'s: the base its approval is for. The first snapshot's otherwise.
+    expected_base: str | None = None
     acknowledged_ejection: str | None = None
     observed_queued_head: str | None = None
 
@@ -1123,15 +1142,19 @@ def _optional(check: Check, head: str) -> Notice:
     return (*identity, check.started, check.completed), detail
 
 
-def _poll(
-    github: GitHub, rules: Rules, watch: Watch, queued_head: str | None
-) -> tuple[Snapshot, Step, list[Notice]]:
-    """One snapshot, its verdict and its warnings."""
-    snapshot = github.snapshot()
+def _judge(
+    github: GitHub,
+    snapshot: Snapshot,
+    rules: Rules,
+    watch: Watch,
+    base: str,
+    queued_head: str | None,
+) -> tuple[Step, list[Notice]]:
+    """One snapshot's verdict and its warnings; `rules` are `base`'s."""
     warnings: list[Notice] = []
     required: list[Check] = []
     ejection = None
-    if _settled(snapshot, watch.expected_head) is None:
+    if _settled(snapshot, watch.expected_head, base) is None:
         for check in resolved_failures(snapshot.checks):
             if check.name in rules.contexts:
                 continue
@@ -1151,7 +1174,7 @@ def _poll(
             else:
                 required.append(check)
         if needs_ejection_probe(snapshot, rules):
-            ejection = github.ejection()
+            ejection = github.ejection(base)
             # Only this invocation's acknowledged run is disregarded, and only
             # as an ejection; a fresh failure still ends the watch.
             if ejection is not None and ejection.url == watch.acknowledged_ejection:
@@ -1160,13 +1183,14 @@ def _poll(
         snapshot,
         rules,
         expected_head=watch.expected_head,
+        expected_base=base,
         ejection=ejection,
         queued_head=queued_head,
         required=required,
     )
     if step.outcome == "ejected" and ejection is not None:
         step = replace(step, ejection=github.classify_ejection(ejection, snapshot.head))
-    return snapshot, step, warnings
+    return step, warnings
 
 
 def _log_pressure(log: _Log, github: GitHub, snapshot: Snapshot) -> None:
@@ -1202,6 +1226,7 @@ def observe(
     deadline = log.last + watch.timeout * 60
     number, head = watch.number or 0, watch.expected_head or ""
     queued_head = watch.observed_queued_head
+    base = watch.expected_base
     rules: Rules | None = None
     strikes, ever_read = 0, False
     previous: _View | None = None
@@ -1243,13 +1268,18 @@ def observe(
             log("terminal", outcome)
             return end(outcome, detail)
         try:
+            snapshot = github.snapshot()
+            base = base or snapshot.base
             if rules is None:
-                rules = github.rules()
-            snapshot, step, warnings = _poll(github, rules, watch, queued_head)
+                rules = github.rules(base)
+            step, warnings = _judge(github, snapshot, rules, watch, base, queued_head)
             if step.outcome == "dequeued":
                 # Disappearance alone cannot tell a dequeue from a merge:
                 # confirm once with fresh evidence.
-                snapshot, step, warnings = _poll(github, rules, watch, queued_head)
+                snapshot = github.snapshot()
+                step, warnings = _judge(
+                    github, snapshot, rules, watch, base, queued_head
+                )
         except GhError as error:
             # An absorbed failure is still an event: silence would read as
             # "nothing changed".

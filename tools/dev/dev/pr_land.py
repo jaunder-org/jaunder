@@ -1,11 +1,12 @@
 """`dev pr-land`: arm one approved pull request head and observe it until merged.
 
-Running it is merge approval for that exact PR and head, which `dev` cannot
-attest to: the caller must have recorded it. Each arm is one
-`gh pr merge --auto --merge --match-head-commit` call, made only after the
-observer (`pr_watch`, in this process) reports `ready-to-land` for the head,
-and verified by a live readback. Nothing is retried on a failed, silent or
-uncertain action.
+Running it is merge approval for that exact PR and head on the PR's base, which
+`dev` cannot attest to: the caller must have recorded it. The first live read
+fixes the base; a later retarget is refused, or reported `stale` by the
+observer. Each arm is one `gh pr merge --auto --merge --match-head-commit` call,
+made only after the observer (`pr_watch`, in this process) reports
+`ready-to-land` for the head, and verified by a live readback. Nothing is
+retried on a failed, silent or uncertain action.
 
 An ejection is terminal unless this invocation re-enqueues, which it does at
 most once: when the ejection's classification names a known infrastructure
@@ -35,6 +36,8 @@ ORIGINS = (
     "https://github.com/jaunder-org/jaunder",
     "git@github.com:jaunder-org/jaunder.git",
 )
+# The integration branches, the only bases landing accepts.
+BASES = ("main", "next")
 _SHA = re.compile(r"[0-9a-f]{40}")
 # A caller's repository redirects, such as a hook's, would point Git elsewhere.
 GIT_REDIRECTS = (
@@ -72,22 +75,26 @@ class _Lander:
     ) -> None:
         self.land, self.runner, self.now, self.sleep = land, runner, now, sleep
         self.github = GitHub(runner, *REPOSITORY, land.number)
+        # Fixed by the first live read: the approval is for this base only.
+        self.base: str | None = None
         # The one re-enqueue this invocation may make, and the ejection it
         # answered, which the observer then disregards as an ejection only.
         self.reenqueued = False
         self.acknowledged: str | None = None
 
     def live(self) -> Snapshot:
-        """The PR now, which must still be the approved head on main."""
+        """The PR now, which must still be the approved head on the same base."""
         try:
             live = self.github.snapshot()
         except GhError as error:
             _refuse(f"the live PR read failed: {error.detail}")
-        if live.head != self.land.head or live.base != "main":
+        bases = BASES if self.base is None else (self.base,)
+        if live.head != self.land.head or live.base not in bases:
             _refuse(
-                f"land requires PR head {self.land.head} on main; observed "
-                f"{live.head} on {live.base}"
+                f"land requires PR head {self.land.head} on {' or '.join(bases)}; "
+                f"observed {live.head} on {live.base}"
             )
+        self.base = live.base
         if live.state not in ("OPEN", "MERGED"):
             _refuse(f"the PR is {live.state.lower()}")
         return live
@@ -102,6 +109,7 @@ class _Lander:
         watch = Watch(
             self.land.number,
             expected_head=self.land.head,
+            expected_base=self.base,
             acknowledged_ejection=self.acknowledged,
             **options,
         )

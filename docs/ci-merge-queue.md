@@ -14,6 +14,12 @@ plus the post-flip validation checklist.
 The target is the ruleset **"Main branch protection"**, id **`18086446`**
 (`gh api /repos/jaunder-org/jaunder/rulesets/18086446`).
 
+The observer reads the rules of each pull request's own base
+([integration branches decision](adr/drafts/main-and-next-integration-branches.md)),
+so `next` needs the same rules. Until it has them, a `next` pull request is
+never `ready-to-land`. Its ruleset must also forbid deletion, because the
+repository deletes merged head branches and `next` is the head at convergence.
+
 ## Baseline (current, known-good) `rules` array
 
 This is the live ruleset's `rules` array today — captured verbatim; it is the
@@ -207,11 +213,12 @@ repairing the lane.
 **Observing queue state.** Ejection is silent — the queue entry vanishes while
 the PR stays `OPEN`, which looks identical to "still queued". Don't eyeball it:
 `dev pr-watch <N>` reports `ejected` distinctly from `merged` and from
-still-queued, and points at the `gh-readonly-queue/main/pr-<N>-…` run that
+still-queued, and points at the `gh-readonly-queue/<base>/pr-<N>-…` run that
 caused it. `dev pr-watch <N> --once` answers the same question without blocking.
 
 **Checks on a landed commit.** The queue run is the verdict for the commit it
-lands, so the following `push` run skips every lane except `Validation host`
+lands, so on `main` the following `push` run skips every lane except
+`Validation host`
 ([merge-queue verdict draft](adr/0260-merge-queue-verdict-covers-landed-commit.md)).
 Views that show the latest check per name on that SHA therefore show
 `Validate (no e2e)` and `e2e gate` as `skipped`. To judge whether `main` is

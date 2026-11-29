@@ -102,9 +102,11 @@ def pressure(oid: str, body: Any) -> dict[str, Any]:
 
 
 def observed(*polls: Any) -> list[Any]:
-    """One observation: origin, the ruleset, then each scripted read."""
+    """One observation: origin, the first read, its base's ruleset, then the
+    rest."""
     rules_read = ["api", "repos/jaunder-org/jaunder/rules/branches/main"]
-    return [ORIGIN, {"tool": "gh", "args": rules_read, "body": rules(V, E)}, *polls]
+    ruleset = {"tool": "gh", "args": rules_read, "body": rules(V, E)}
+    return [ORIGIN, polls[0], ruleset, *polls[1:]]
 
 
 def test_land_runs_end_to_end_as_a_caller_runs_it(native: Native) -> None:
@@ -173,9 +175,10 @@ VIEW = ["pr", "view", "731", "--repo", "jaunder-org/jaunder", "--json"]
 VIEW += ["number,state,baseRefName,headRefName,headRefOid,mergedAt,mergeCommit"]
 
 
-def cleanup_calls() -> list[Any]:
+def cleanup_calls(base: str = "main") -> list[Any]:
+    body = copy.deepcopy(SNAPSHOT) | {"baseRefName": base}
     return [
-        {"tool": "gh", "args": VIEW, "body": copy.deepcopy(SNAPSHOT)},
+        {"tool": "gh", "args": VIEW, "body": body},
         {
             "tool": "git",
             "args": ["branch", "--show-current"],
@@ -188,8 +191,11 @@ def cleanup_calls() -> list[Any]:
             "text": "",
         },
         {"tool": "git", "args": ["fetch", "origin"]},
-        {"tool": "git", "args": ["merge-base", "--is-ancestor", HEAD, "origin/main"]},
-        {"tool": "git", "args": ["checkout", "--detach", "origin/main"]},
+        {
+            "tool": "git",
+            "args": ["merge-base", "--is-ancestor", HEAD, f"origin/{base}"],
+        },
+        {"tool": "git", "args": ["checkout", "--detach", f"origin/{base}"]},
         {
             "tool": "git",
             "args": ["branch", "-d", "--", "issue-731-example"],
@@ -199,10 +205,11 @@ def cleanup_calls() -> list[Any]:
     ]
 
 
+@pytest.mark.parametrize("base", ["main", "next"])
 def test_unmanaged_cleanup_keeps_the_exact_guarded_sequence_and_merge_evidence(
-    native: Native,
+    native: Native, base: str
 ) -> None:
-    result = native.cleanup("unmanaged", cleanup_calls())
+    result = native.cleanup("unmanaged", cleanup_calls(base))
     assert result.returncode == 0, result
     report = json.loads(result.stdout)
     assert (report["outcome"], report["head_sha"], report["merge_commit"]) == (
@@ -214,14 +221,17 @@ def test_unmanaged_cleanup_keeps_the_exact_guarded_sequence_and_merge_evidence(
     assert b"Deleted branch issue-731-example" in result.stderr
 
 
-def test_a_fork_head_named_main_cannot_delete_the_protected_local_main(
-    native: Native,
+# A fork's head can be named `main`; a convergence pull request's is `next`.
+@pytest.mark.parametrize("branch", ["main", "next"])
+@pytest.mark.parametrize("base", ["main", "next"])
+def test_cleanup_never_deletes_a_local_integration_branch(
+    native: Native, base: str, branch: str
 ) -> None:
-    calls = cleanup_calls()
-    calls[0]["body"]["headRefName"] = "main"
-    calls[1]["text"] = "main\n"
+    calls = cleanup_calls(base)
+    calls[0]["body"]["headRefName"] = branch
+    calls[1]["text"] = f"{branch}\n"
     assert native.cleanup("unmanaged", calls).returncode != 0
-    assert native.count() == 4, "refuse local main before fetch"
+    assert native.count() == 4, "refuse before fetch"
 
 
 @pytest.mark.parametrize("ownership", ["managed", "unknown", ""])

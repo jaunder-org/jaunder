@@ -3,6 +3,8 @@
 - Status: accepted
 - Date: 2026-09-01
 - Issue: [#1155](https://github.com/jaunder-org/jaunder/issues/1155)
+- Amended: 2026-11-29 — base `main` or `next`
+  ([#2204](https://github.com/jaunder-org/jaunder/issues/2204))
 
 ## Context
 
@@ -36,6 +38,11 @@ Cleanup reports the ordered boundaries `pr-cleanup-precheck`, `fetch-origin`,
 `origin`, proves the captured head SHA is an ancestor of `origin/main`, detaches
 at `origin/main`, safely deletes only the captured local branch
 (`git branch -d --`), and runs root `cargo clean`.
+
+_Amended by #2204:_ the base became `main` or `next`, ancestry and the detach
+used that base on `origin`, neither local branch could be deleted, and the two
+boundaries were renamed `verify-origin-base` and `detach-origin-base`
+([integration branches decision](drafts/main-and-next-integration-branches.md)).
 
 `pr land` remains the separate approval-bearing merge command and never invokes
 cleanup. Cleanup does not stash, reset, force-delete, move local `main`, delete

@@ -5768,18 +5768,26 @@ Both the resolver and the formatting style are pinned rather than inferred:
 future edition move changes the language and not the formatting
 ([ADR-0104](adr/0104-edition-2024-unsafe-env-and-precise-capturing.md)).
 
+**Integration branches.** `main` is the current release line and keeps all the
+automation: ADR promotion, the compile cache, performance baselines and
+scheduled workflows. `next` carries later work and is not tied to a version.
+`main` merges into `next` through pull requests, and `next` reaches `main` only
+at convergence. A milestone's `Base:` line decides where its issues land
+([integration branches decision](adr/drafts/main-and-next-integration-branches.md)).
+
 **Landing changes: the merge queue and its observer.** `main` is behind a GitHub
-merge queue ([ADR-0077](adr/0077-adopt-github-merge-queue.md)): GitHub builds
-each PR combined with the current `main` in a temporary `merge_group` branch and
-merges only if that build is green, so the up-to-date-before-merge treadmill is
-gone while the semantic-conflict guarantee is kept.
-`.github/workflows/ci.yml:11` carries the `merge_group:` trigger that makes the
-required checks run in that context. That queue run is the coverage and e2e
-verdict for the commit it lands; a Markdown-only queue entry runs only the
-documentation checks, as its pull request did
-([documentation-only CI scope](adr/0266-ci-documentation-only-scope.md)). The
-`push` run for a queue-tested SHA runs only `Validation host`, which writes
-`main`'s kache store, and skips the other lanes. A push without a passing
+merge queue ([ADR-0077](adr/0077-adopt-github-merge-queue.md)), and `next` needs
+the same rules before anything can land on it: GitHub builds each PR combined
+with its current base in a temporary `merge_group` branch and merges only if
+that build is green, so the up-to-date-before-merge treadmill is gone while the
+semantic-conflict guarantee is kept. `.github/workflows/ci.yml:11` carries the
+`merge_group:` trigger that makes the required checks run in that context. That
+queue run is the coverage and e2e verdict for the commit it lands; a
+Markdown-only queue entry runs only the documentation checks, as its pull
+request did
+([documentation-only CI scope](adr/0266-ci-documentation-only-scope.md)). On
+`main`, the `push` run for a queue-tested SHA runs only `Validation host`, which
+writes `main`'s kache store, and skips the other lanes. A push without a passing
 `merge_group` run, such as an admin bypass, validates in full
 ([merge-queue verdict draft](adr/0260-merge-queue-verdict-covers-landed-commit.md)).
 
@@ -5792,10 +5800,12 @@ unarmed PR returns `ready-to-land`, while an already armed or queued PR
 continues through the queue. `--until merged` explicitly requests passive
 waiting across the ready handoff
 ([the actionable-handoff decision](adr/0135-pr-watch-actionable-handoff.md)).
+The first snapshot fixes the PR's base, whose live rules and merge-queue runs
+decide; a later base change is `stale`, even when the PR merged there.
 `dev pr-land <PR> <approved-head-SHA> [--reenqueue]` requires previously
 obtained and recorded exact PR/head human approval. `tools/dev/dev/pr_land.py`
-validates repository/base/head/local divergence and readiness from the same
-observer, run in process, before each
+validates repository/base (`main` or `next`, fixed by its first read)/head/local
+divergence and readiness from the same observer, run in process, before each
 `gh pr merge --auto --merge --match-head-commit` call. It verifies actual
 arm/queue/complete merged readback and observes the same head until merged.
 No-op or uncertain evidence never permits retry/rearming. `dev` cannot attest
@@ -5877,15 +5887,16 @@ preserving [ADR-0171](adr/0171-explicit-post-land-cleanup-command.md)'s guards.
 The caller must positively establish unmanaged ownership; the argument is an
 assertion, not runtime discovery or proof. Managed or uncertain ownership means
 preserve the branch/checkout and do not invoke cleanup. The frontdoor requires
-explicit PR/head identity, independently verifies complete merged-into-`main`
-evidence, exact non-`main` local branch/head and clean tree, then fails closed
-through fetch, `origin/main` ancestry verification, detach, safe deletion of
-only the captured branch, and root cargo cleanup. Each ordered boundary stops on
-failure; a successful direct JSON result retains captured head/merge evidence.
-Cleanup neither approves nor revises the merge and never mutates tracker state,
-remote branches or local `main`. The former xtask cleanup helper/dispatch is
-retired along with the watch/land CLI, dispatch and report consumers and the
-xtask workspace itself. The privileged ADR promoter is the separate
+explicit PR/head identity, independently verifies complete evidence of a merge
+into `main` or `next`, exact local branch/head (never local `main` or `next`)
+and clean tree, then fails closed through fetch, ancestry verification against
+that base on `origin`, detach there, safe deletion of only the captured branch,
+and root cargo cleanup. Each ordered boundary stops on failure; a successful
+direct JSON result retains captured head/merge evidence. Cleanup neither
+approves nor revises the merge and never mutates tracker state, remote branches
+or local `main` or `next`. The former xtask cleanup helper/dispatch is retired
+along with the watch/land CLI, dispatch and report consumers and the xtask
+workspace itself. The privileged ADR promoter is the separate
 `tools/adr-promoter` package (`.#adr-promoter`); shared evidence
 types/classification stay reusable.
 
