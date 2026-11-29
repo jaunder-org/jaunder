@@ -46,8 +46,8 @@ failure, a running `dev pr-land` re-enqueues it once
 **Workflows outside the merge path** block nobody and report what they find:
 [advisories](../.github/workflows/advisories.yml) scans `main` daily and files
 an issue for each failing RustSec advisory;
-[mutants](../.github/workflows/mutants.yml) runs weekly (incremental) and
-monthly (full) because each mutant costs a build and a test run;
+[mutants](../.github/workflows/mutants.yml) scans every mutant monthly because
+each one costs a build and a test run;
 [performance](../.github/workflows/performance.yml) runs weekly or on a PR that
 opts in by label; [upgrade](../.github/workflows/upgrade.yml) runs weekly and on
 `v*` tags; and the

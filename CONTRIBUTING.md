@@ -2212,7 +2212,8 @@ concurrent `test-local` in the same checkout could repoint the root (leaving the
 store path a running test uses collectable) or rebuild `target/debug/jaunder`
 while tests start it. It stays, and it is per checkout: other worktrees have
 their own roots and `target` directories. A second `test-local` in the same
-checkout waits in `host-artifacts-lock` until the first finishes.
+checkout waits in `host-artifacts-lock` until the first finishes. The
+`dev mutants-*` commands hold it too, for a whole scan, which can take hours.
 
 This prerequisite is release-built, so browser debug assertions are omitted and
 a first cache miss can be expensive. Host tests and the actual image worker

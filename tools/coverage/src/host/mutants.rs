@@ -2,7 +2,8 @@
 //!
 //! Decode the producer's verdict-bearing fields, reconcile phases, identities,
 //! counts and category lists, then return one report. Producer metadata outside
-//! that verdict is intentionally ignored; invocation policy stays in common.sh.
+//! that verdict is intentionally ignored; invocation policy is
+//! `dev`'s (tools/dev/dev/mutants.py).
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -114,8 +115,8 @@ impl Outcome {
     }
 }
 
-/// Return authoritative text only after every required artifact agrees. The
-/// shell owns producer execution; this seam never invokes or configures it.
+/// Return authoritative text only after every required artifact agrees. `dev`
+/// owns producer execution; this seam never invokes or configures it.
 pub fn verify_evidence(
     package: &str,
     file: &str,

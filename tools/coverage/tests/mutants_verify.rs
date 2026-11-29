@@ -1,85 +1,33 @@
-//! Exercise the real mutation consumer: the real `.mutants-loop/verify.sh` and
-//! the coverage-check binary under test. Only cargo-mutants and `dev`, which
-//! the script reaches the binary through, are substituted.
+//! Exercise the real mutation evidence consumer: the coverage-check binary
+//! under test, given a producer's artifacts and status.
 #![cfg(feature = "host")]
 
 use serde_json::{Value, json};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
 fn verify(fixture: Option<&Path>, status: i32) -> Output {
-    verify_with_binary(
-        fixture,
-        status,
-        Path::new(env!("CARGO_BIN_EXE_coverage-check")),
-    )
-}
-
-/// Writes an executable script into `directory`.
-fn script(directory: &Path, name: &str, body: &str) {
-    let path = directory.join(name);
-    fs::write(&path, body).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-fn verify_with_binary(fixture: Option<&Path>, status: i32, binary: &Path) -> Output {
     let temp = tempfile::tempdir().unwrap();
-    // The script's `dev coverage-check` runs the binary under test; one that
-    // cannot be launched exits as a shell's 127.
-    script(
-        temp.path(),
-        "dev",
-        r#"#!/usr/bin/env bash
-set -eu
-[ "$1" = coverage-check ] || exit 64
-shift
-[ -x "$CHECK_BIN" ] || exit 127
-exec "$CHECK_BIN" "$@"
-"#,
-    );
-    // cargo-mutants copies the fixture's evidence into the requested output.
-    script(
-        temp.path(),
-        "cargo",
-        r#"#!/usr/bin/env bash
-set -eu
-[ "$1" = mutants ] || exit 64
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = --output ]; then
-    shift
-    out="$1"
-  fi
-  shift
-done
-if [ -n "$FIXTURE" ]; then
-  cp -R "$FIXTURE" "$out/mutants.out"
-fi
-exit "$PRODUCER_STATUS"
-"#,
-    );
+    if let Some(fixture) = fixture {
+        let artifacts = temp.path().join("mutants.out");
+        fs::create_dir(&artifacts).unwrap();
+        for entry in fs::read_dir(fixture).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), artifacts.join(entry.file_name())).unwrap();
+        }
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
         .unwrap();
-    let mut command = Command::new("bash");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_coverage-check"));
     command
-        .arg(root.join(".mutants-loop/verify.sh"))
-        .args(["common", "common/src/render.rs"])
-        .current_dir(root)
-        .env(
-            "PATH",
-            format!(
-                "{}:{}",
-                temp.path().display(),
-                std::env::var("PATH").unwrap()
-            ),
-        )
-        .env("TMPDIR_MUTANTS", temp.path().join("scratch"))
-        .env("FIXTURE", fixture.unwrap_or(Path::new("")))
-        .env("PRODUCER_STATUS", status.to_string())
-        .env("CHECK_BIN", binary);
+        .args(["mutants-verify", "--package=common"])
+        .arg("--file=common/src/render.rs")
+        .arg(format!("--output={}", temp.path().display()))
+        .arg(format!("--producer-status={status}"))
+        .current_dir(root);
     // The binary's startup touches the real checkout's Git hooks; never
     // inherit a hook's index or repository redirection into it.
     for key in [
@@ -129,7 +77,7 @@ fn invalid_argument_without_artifacts_is_not_verification() {
 }
 
 #[test]
-fn real_consumer_delegates_valid_and_invalid_evidence_to_native_command() {
+fn valid_evidence_passes_and_missing_evidence_fails() {
     let fixture = fixture(&evidence("MissedMutant"));
     let valid = verify(Some(fixture.path()), 2);
     assert!(
@@ -334,20 +282,6 @@ fn failed_baseline_and_tool_errors_cannot_publish_counts_even_with_artifacts() {
     assert_non_verification(verify(Some(fixture.path()), 2));
     let fixture = self::fixture(&evidence("MissedMutant"));
     assert_non_verification(verify(Some(fixture.path()), 0));
-}
-
-#[test]
-fn native_launch_failure_propagates_without_counts() {
-    let fixture = fixture(&evidence("CaughtMutant"));
-    let output = verify_with_binary(
-        Some(fixture.path()),
-        0,
-        &fixture.path().join("missing-coverage-check"),
-    );
-    assert_eq!(output.status.code(), Some(127));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(!stdout.contains("missed:"), "{stdout}");
-    assert!(!stdout.contains("STILL ALIVE"), "{stdout}");
 }
 
 #[test]

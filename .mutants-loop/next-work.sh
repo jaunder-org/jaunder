@@ -15,8 +15,9 @@
 # it still listed host/src/metrics.rs as 21 survivors months after commit
 # ee9a34d5 killed all of them. Anything derived from a fixed point in history
 # rots the same way. This re-derives from the newest scan every time it runs,
-# and callers are expected to confirm each file with verify.sh before working
-# it — a file fixed since the scan comes back missed=0 and drops out by itself.
+# and callers are expected to confirm each file with `dev mutants-verify`
+# before working it — a file fixed since the scan comes back missed=0 and drops
+# out by itself.
 set -euo pipefail
 
 REPO="jaunder-org/jaunder"
@@ -51,7 +52,7 @@ done
 # Not simply "the newest run": a workflow_dispatch can scan a single package, and
 # picking that one would report an empty work list for the other four — the same
 # class of quiet wrongness as the queue this replaces, arrived at from the other
-# direction. Only the schedules scan everything, so only they can answer "what is
+# direction. Only the schedule scans everything, so only it can answer "what is
 # left" for the whole workspace.
 #
 # Whatever its conclusion, note. Filtering on success would find nothing: the

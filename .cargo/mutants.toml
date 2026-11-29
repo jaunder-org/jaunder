@@ -14,10 +14,8 @@
 # - server/src/observability.rs was excluded as "no logic to mutate". It is over
 #   a thousand lines of filter/threshold/parsing code with its own tests — some
 #   of the best mutation targets in the tree.
-# - storage/src/postgres/** cannot be settled here at all: whether it is
-#   mutatable depends on whether a PostgreSQL cluster is running, which a static
-#   config file cannot know. .mutants-loop/common.sh decides it, together with
-#   the test filter that must move with it. See MUTANTS_WITH_POSTGRES there.
+# - storage/src/postgres/** needs a PostgreSQL cluster, which `dev mutants-shard`
+#   and `dev mutants-verify` always provision.
 exclude_globs = [
     "server/src/assets.rs",
 ]

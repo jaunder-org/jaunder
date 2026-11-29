@@ -103,5 +103,5 @@ def test_each_job_enters_its_dev_shell_through_nix_retry_first() -> None:
             assert entry in runs[:first], where
             entered += 1
     # The advisory scan; host, hermetic, test checks, coverage, docs, e2e lane
-    # and reconcile; the mutants shard; the upgrade test.
-    assert entered == 10
+    # and reconcile; the mutants preflight and shard; the upgrade test.
+    assert entered == 11

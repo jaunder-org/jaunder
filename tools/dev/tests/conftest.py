@@ -107,6 +107,40 @@ def lift_lanes(root: Path, browser: str = "firefox") -> list[LaneEvidence]:
     return lanes
 
 
+# A fake `pg-run` that only runs its command.
+PG_RUN = "os.execvp(sys.argv[1], sys.argv[1:])"
+
+
+def mutant_name(line: int) -> str:
+    return f"host/src/capture.rs:{line}:9: replace || with && in instance_index"
+
+
+def write_mutants(
+    out: Path,
+    summaries: tuple[str, ...] = ("CaughtMutant", "Unviable"),
+    baseline: str = "Success",
+    ended: bool = True,
+    listed: int | None = None,
+) -> Path:
+    """cargo-mutants' evidence in `out`, its `mutants.out`; `listed` mutants
+    were to be tested, by default those that were."""
+    out.mkdir(parents=True)
+    outcomes: list[dict[str, Any]] = [{"scenario": "Baseline", "summary": baseline}]
+    outcomes += [
+        {"scenario": {"Mutant": {"name": mutant_name(line)}}, "summary": summary}
+        for line, summary in enumerate(summaries)
+    ]
+    end = "2026-11-22T20:20:47Z" if ended else None
+    (out / "outcomes.json").write_text(
+        json.dumps({"outcomes": outcomes, "end_time": end})
+    )
+    count = len(summaries) if listed is None else listed
+    (out / "mutants.json").write_text(
+        json.dumps([{"name": mutant_name(line)} for line in range(count)])
+    )
+    return out
+
+
 def nests(events: list[dict[str, Any]]) -> bool:
     """Whether every pair of merged slices sharing a Perfetto track is nested
     or disjoint, as the track layout promises."""
