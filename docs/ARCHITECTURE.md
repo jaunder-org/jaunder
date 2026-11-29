@@ -2975,10 +2975,10 @@ timeout. No administration secret or network control channel exists
 provisioning. System and custom styling share persistent content eligibility;
 custom Theme Packages remain scoped rather than arbitrary global stylesheets.
 
-`rust-embed` only looks embedded files up, so `site::serve_site` is a
-hand-written handler: it picks Brotli, gzip, or identity bytes against the
-embedded variants and derives `Content-Type` from the logical runtime asset.
-Every manifest-backed `/pkg/` response, including `304`, carries
+`rust-embed` embeds files and looks them up but serves no HTTP, so
+`site::serve_site` is a hand-written handler: it picks Brotli, gzip, or identity
+bytes against the embedded variants and derives `Content-Type` from the logical
+runtime asset. Every manifest-backed `/pkg/` response, including `304`, carries
 `Cache-Control: public, max-age=31536000, immutable`; it also retains
 `Vary: Accept-Encoding` and a per-representation ETag. Stable non-manifest site
 assets, currently the favicon and generated index document, require `no-cache`
