@@ -801,7 +801,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
- "croner 4.0.0",
+ "croner 5.0.1",
  "email_address",
  "html-escape",
  "jiff",
@@ -1036,13 +1036,13 @@ dependencies = [
 
 [[package]]
 name = "croner"
-version = "4.0.0"
+version = "5.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a59ed87528b2ee2b6d2b14d6767f6dbe41867dfc581433fc23a7c0fae847467a"
+checksum = "ecc2cf2521b1ad228da5c87b135855eb146b4aed7a2da389afc682c540e5d515"
 dependencies = [
  "chrono",
- "derive_builder",
- "strum 0.27.2",
+ "jiff",
+ "serde",
 ]
 
 [[package]]
@@ -2446,7 +2446,6 @@ dependencies = [
  "brotli 8.0.4",
  "clap",
  "common",
- "croner 4.0.0",
  "flate2",
  "futures-util",
  "host",
@@ -5380,7 +5379,6 @@ dependencies = [
  "bytes",
  "clap",
  "common",
- "croner 4.0.0",
  "flate2",
  "futures-util",
  "host",
