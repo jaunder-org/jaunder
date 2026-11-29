@@ -17,8 +17,9 @@ pub fn SubscribeButton(username: Username) -> impl IntoView {
     let subscribe = ServerAction::<Subscribe>::new();
     let unsubscribe = ServerAction::<Unsubscribe>::new();
 
-    // Re-query the subscription after either action mutates it. The answer is the
-    // request cookie's, so a session change needs a repaint but no re-query.
+    // Re-query the subscription after either action mutates it. The server answers for
+    // the request's cookie, not for the marker, so the session check correcting the
+    // marker leaves the answer valid and only needs a repaint.
     let session = auth::use_session();
     let username_for_state = username.clone();
     let state = Resource::new(
@@ -29,6 +30,9 @@ pub fn SubscribeButton(username: Username) -> impl IntoView {
 
     let profile_username = username;
 
+    // The view reads the session outside the `Suspend`, which can miss a change that
+    // lands while the query is pending: a stale marker being cleared must hide the
+    // control (#2199).
     view! {
         <Suspense fallback=|| ()>
             {move || {
@@ -38,9 +42,6 @@ pub fn SubscribeButton(username: Username) -> impl IntoView {
                     match state::paint(viewer.as_ref(), &username, state.await) {
                         SubscribePaint::Hidden => ().into_any(),
                         SubscribePaint::Toggle(subscribed) => {
-                            // Read here rather than inside the `Suspend`, which can miss a
-                            // session change that lands while the query is pending. The session
-                            // check clearing a stale marker must hide the control (#2199).
                             view! {
                                 <SubscriptionToggle
                                     username=username

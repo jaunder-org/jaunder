@@ -91,6 +91,7 @@ mod tests {
             .withf(|author, viewer| {
                 *author == UserId::from(1) && *viewer == ViewerIdentity::local(UserId::from(1))
             })
+            .times(1)
             .returning(|_author, _viewer| Ok(false));
         provide_context(Arc::new(subscriptions) as Arc<dyn SubscriptionStorage>);
 

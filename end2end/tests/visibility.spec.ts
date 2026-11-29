@@ -393,8 +393,6 @@ test("Public post is visible to anonymous and appears in the feed; Subscribers p
 
 // ── Subscription control without a session ───────────────────────────────────
 
-const SUBSCRIPTION_CHECK = "/api/subscriptions/is_subscribed";
-
 test("anonymous profile view causes no server error and shows no subscription control", async ({
   page,
   user,
@@ -406,14 +404,25 @@ test("anonymous profile view causes no server error and shows no subscription co
       serverErrors.push(`${response.status()} ${response.url()}`);
     }
   });
-  const check = page.waitForResponse((response) =>
-    response.url().endsWith(SUBSCRIPTION_CHECK),
+  const subscriptionCheck = page.waitForResponse((response) =>
+    response.url().endsWith("/api/subscriptions/is_subscribed"),
+  );
+  const sessionCheck = page.waitForResponse((response) =>
+    response.url().endsWith("/api/auth/get_session"),
   );
 
   await goto(page, `/~${user.username}`, { timeout: firstNav });
 
-  expect(await (await check).json()).toBe(false);
+  expect(await (await subscriptionCheck).json()).toBe(false);
+  expect(await (await sessionCheck).json()).toBeNull();
   await expect(page.locator(SEL.topbarHeading)).toBeVisible();
+  // Let the page paint both answers, or the absence checks could pass before it.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
   await expect(page.getByRole("button", { name: "Subscribe" })).toHaveCount(0);
   await expect(page.locator(SEL.error)).toHaveCount(0);
   expect(serverErrors).toEqual([]);
