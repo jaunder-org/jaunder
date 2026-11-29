@@ -90,12 +90,14 @@ Before the PR is ready:
   sharding reach the producer in both commands, that shards fail on incomplete
   evidence, and that verify delegates. `mutants_verify.rs` no longer runs
   `verify.sh`.
-- A branch dispatch of every package at these widths: preflight passes and every
-  shard completes. An overrun is reported incomplete, widened and re-run. Run
-  IDs go on the issue.
+- A branch dispatch of `macros`: the preflight passes, every shard completes,
+  and the report runs on `ubuntu-slim` and judges the evidence correctly. The
+  other packages' widths rest on the sampled rates until the full run below.
 
-After merge, a full run on `main` with every shard `success` is recorded on
-#2183. The report may still fail on survivors or timeouts.
+After merge, a full run on `main` (the 1 December schedule, or a dispatch if
+that has passed) is recorded on #2183, which stays open until every shard is
+`success`. A shard that overruns is reported incomplete, widened in a follow-up
+and re-run. The report may still fail on survivors or timeouts.
 
 ## Boundaries
 
