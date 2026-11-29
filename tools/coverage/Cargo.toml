@@ -21,7 +21,7 @@ tempfile = { version = "3.27.0", optional = true }
 # Host-run evidence consumers (`coverage-check`); the sandbox producer omits them.
 flate2 = { version = "1.1.10", optional = true }
 host = { path = "../../host", optional = true }
-jiff = { version = "0.2.35", default-features = false, features = ["std"], optional = true }
+jiff = { version = "1.0.3", default-features = false, features = ["std"], optional = true }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"], optional = true }
 host-tool = { path = "../host-tool", optional = true }
 repository-policy = { path = "../repository-policy", optional = true }

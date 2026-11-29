@@ -61,6 +61,11 @@ semantics, and exact SQLite timestamp text. It uses `jiff-sqlx` 0.2 with SQLx
 0.9 plus a deliberate bridge for the physical compatibility that upstream
 integration alone does not provide.
 
+> **Annotation (2026-11-29).** As of #2200, jiff 1.0 and `jiff-sqlx` 1.0 had
+> replaced jiff 0.2 and the `jiff-sqlx` 0.2 named here. The bundled IANA TZDB
+> and this decision's other settings remained intact. Current time-model truth:
+> [ARCHITECTURE.md](../ARCHITECTURE.md).
+
 This decision supersedes only the Chrono-specific implementation portions of
 [ADR-0056](0056-web-canonical-colocated-leptos.md),
 [ADR-0072](0072-timestamps-cross-boundary-as-utcinstant.md), and
