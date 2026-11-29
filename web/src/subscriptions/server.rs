@@ -28,10 +28,12 @@ pub(crate) async fn resolve_author(
 #[cfg(test)]
 mod tests {
     use super::super::is_subscribed;
+    use crate::error::WebError;
     use crate::test_support::auth_parts;
     use common::ids::UserId;
     use common::test_support::parse_username;
     use common::time::UtcInstant;
+    use common::visibility::ViewerIdentity;
     use leptos::prelude::provide_context;
     use leptos::reactive::owner::Owner;
     use std::sync::Arc;
@@ -56,6 +58,24 @@ mod tests {
 
     // guard:no-backend — mock store
     #[tokio::test]
+    async fn is_subscribed_propagates_an_author_lookup_failure() {
+        let owner = Owner::new();
+        owner.set();
+        provide_context(auth_parts(UserId::from(1), "alice"));
+        let mut users = MockUserStorage::new();
+        users
+            .expect_get_user_by_username()
+            .returning(|_username| Err(sqlx::Error::PoolClosed));
+        provide_context(Arc::new(users) as Arc<dyn UserStorage>);
+        provide_context(Arc::new(MockSubscriptionStorage::new()) as Arc<dyn SubscriptionStorage>);
+
+        let result = is_subscribed(parse_username("bob")).await;
+        drop(owner);
+        assert!(matches!(result, Err(WebError::Storage { .. })));
+    }
+
+    // guard:no-backend — mock store
+    #[tokio::test]
     async fn is_subscribed_returns_false_when_viewing_own_profile() {
         let owner = Owner::new();
         owner.set();
@@ -65,10 +85,15 @@ mod tests {
             .expect_get_user_by_username()
             .returning(|_username| Ok(Some(user(UserId::from(1), "alice"))));
         provide_context(Arc::new(users) as Arc<dyn UserStorage>);
-        provide_context(Arc::new(MockSubscriptionStorage::new()) as Arc<dyn SubscriptionStorage>);
+        let mut subscriptions = MockSubscriptionStorage::new();
+        subscriptions
+            .expect_is_subscriber()
+            .withf(|author, viewer| {
+                *author == UserId::from(1) && *viewer == ViewerIdentity::local(UserId::from(1))
+            })
+            .returning(|_author, _viewer| Ok(false));
+        provide_context(Arc::new(subscriptions) as Arc<dyn SubscriptionStorage>);
 
-        // `resolve_author` rejects the self-target, so the fn short-circuits to
-        // `Ok(false)` without ever consulting the subscription store.
         let result = is_subscribed(parse_username("alice")).await;
         drop(owner);
         assert!(!result.unwrap());

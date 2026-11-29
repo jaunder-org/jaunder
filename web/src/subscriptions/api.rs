@@ -7,6 +7,7 @@ use super::server;
 use {
     crate::auth,
     crate::error::{InternalError, from_write_scope_error},
+    crate::viewer,
     common::visibility,
     leptos::prelude::*,
     std::sync::Arc,
@@ -66,24 +67,18 @@ pub async fn unsubscribe(author_username: Username) -> WebResult<MutationOutcome
         .map_err(from_write_scope_error)
 }
 
-/// Reports whether the authenticated local user is subscribed to
-/// `author_username` (drives the profile button state).
+/// Reports whether the viewer is subscribed to `author_username` (drives the
+/// profile button state).
 ///
-/// Returns `false` for an anonymous viewer or when viewing one's own profile
-/// (self-subscription is impossible), so the caller can hide the control.
+/// An anonymous viewer, an unknown author and the viewer's own profile
+/// (self-subscription is impossible) all answer `false`.
 #[macros::server]
 pub async fn is_subscribed(author_username: Username) -> WebResult<bool> {
     let subscriptions = expect_context::<Arc<dyn SubscriptionStorage>>();
     let users = expect_context::<Arc<dyn UserStorage>>();
-    let auth = auth::require_auth().await?;
-    // `resolve_author` rejects a self-target; treat that as "not subscribed"
-    // so the profile can hide the button rather than surfacing an error.
-    let Ok(author_id) =
-        server::resolve_author(users.as_ref(), &author_username, auth.user_id).await
-    else {
+    let viewer = viewer::viewer_identity().await?;
+    let Some(author) = users.get_user_by_username(&author_username).await? else {
         return Ok(false);
     };
-    let viewer = common::visibility::ViewerIdentity::local(auth.user_id);
-    let subscribed = subscriptions.is_subscriber(author_id, &viewer).await?;
-    Ok(subscribed)
+    Ok(subscriptions.is_subscriber(author.user_id, &viewer).await?)
 }

@@ -27,9 +27,9 @@ pub enum SubscribePaint {
 /// Decides the paint from the viewer, the profile being viewed, and the query result.
 ///
 /// **The viewer is checked before the result**, which is load-bearing rather than
-/// stylistic: `is_subscribed` returns `Err(Unauthorized)` for a logged-out viewer, and
-/// a logged-out viewer must see nothing at all. Reading the result first would paint an
-/// error on every anonymous profile view.
+/// stylistic: `is_subscribed` returns `Ok(false)` for a logged-out viewer, and a
+/// logged-out viewer must see nothing at all. Reading the result first would paint a
+/// Subscribe button on every anonymous profile view.
 ///
 /// Beyond that, an `Err` is [`SubscribePaint::Failed`] and never
 /// `Toggle(false)` (#861). Collapsing the two makes "Subscribe is visible" mean
@@ -100,12 +100,20 @@ mod tests {
         );
     }
 
-    /// A logged-out viewer gets `Err(Unauthorized)` from `is_subscribed`, and must
-    /// still see nothing — not an error. This is why `paint` reads the viewer first.
+    /// A logged-out viewer gets `Ok(false)` from `is_subscribed`, and must still see
+    /// nothing — not a Subscribe button, and not an error if the check failed. This is
+    /// why `paint` reads the viewer first.
     #[test]
-    fn a_logged_out_viewer_is_hidden_not_failed() {
+    fn a_logged_out_viewer_is_hidden_whatever_the_check_said() {
+        assert_eq!(paint(None, &author(), Ok(false)), SubscribePaint::Hidden);
         assert_eq!(
-            paint(None, &author(), Err(WebError::Unauthorized)),
+            paint(
+                None,
+                &author(),
+                Err(WebError::Storage {
+                    message: "boom".to_owned()
+                })
+            ),
             SubscribePaint::Hidden
         );
     }

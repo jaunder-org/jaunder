@@ -12,6 +12,7 @@ import {
   waitForSelector,
   signInAs,
   signInAsNewUserKnown,
+  stallServerFn,
   subscribeTo,
   unsubscribeFrom,
 } from "./helpers";
@@ -388,4 +389,56 @@ test("Public post is visible to anonymous and appears in the feed; Subscribers p
   expect(body, "feed excludes the Subscribers-only post").not.toContain(
     "Feed Subscribers Only",
   );
+});
+
+// ── Subscription control without a session ───────────────────────────────────
+
+const SUBSCRIPTION_CHECK = "/api/subscriptions/is_subscribed";
+
+test("anonymous profile view causes no server error and shows no subscription control", async ({
+  page,
+  user,
+  firstNav,
+}) => {
+  const serverErrors: string[] = [];
+  page.on("response", (response) => {
+    if (response.status() >= 500) {
+      serverErrors.push(`${response.status()} ${response.url()}`);
+    }
+  });
+  const check = page.waitForResponse((response) =>
+    response.url().endsWith(SUBSCRIPTION_CHECK),
+  );
+
+  await goto(page, `/~${user.username}`, { timeout: firstNav });
+
+  expect(await (await check).json()).toBe(false);
+  await expect(page.locator(SEL.topbarHeading)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Subscribe" })).toHaveCount(0);
+  await expect(page.locator(SEL.error)).toHaveCount(0);
+  expect(serverErrors).toEqual([]);
+});
+
+test("the subscription control disappears when the session check clears a stale marker", async ({
+  page,
+  user,
+  firstNav,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "jaunder_auth",
+      JSON.stringify({ username: "stale-user" }),
+    );
+  });
+  // Holding the session check keeps the marker's viewer current while the
+  // subscription check paints, so only a later repaint can hide the control.
+  const releaseSession = await stallServerFn(page, "auth/get_session");
+
+  await goto(page, `/~${user.username}`, { timeout: firstNav });
+  const subscribe = page.getByRole("button", { name: "Subscribe" });
+  await expect(subscribe).toBeVisible();
+
+  releaseSession();
+  await expect(subscribe).toHaveCount(0);
+  await expect(page.locator(SEL.error)).toHaveCount(0);
 });

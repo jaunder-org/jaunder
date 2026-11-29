@@ -37,10 +37,10 @@ optional set of named audiences. Private disables the named-audience checkboxes
 explicitly, while public and subscribers can union with named groups.
 
 The reader-side subscription control lives on user timelines. It hides itself
-for anonymous viewers and self-profiles, queries the current local-channel
-subscription state for everyone else, and then toggles that state with the
-subscribe/unsubscribe server fns. The public and permalink read surfaces that
-enforce the resulting visibility are documented in
+for anonymous viewers and self-profiles. It queries the current local-channel
+subscription state for every viewer, which is `false` for an anonymous one, and
+toggles that state with the subscribe/unsubscribe server fns. The public and
+permalink read surfaces that enforce the resulting visibility are documented in
 [`public-reading.md`](public-reading.md); the authoring inputs and viewer
 subscription toggle live here.
 
