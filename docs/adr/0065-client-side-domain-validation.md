@@ -14,6 +14,8 @@
 - Note: amended 2026-09-03 (#859) — malformed typed-argument decode failures are
   client errors: Jaunder's server-function response normalizer maps them to HTTP
   400 while preserving the public `WebError::ServerFunction` payload
+- Note: amended 2026-11-29 (#2203) — client-class function-body errors also
+  return 4xx; see the ADR-0017 addendum of that date
 - Note: amended 2026-09-03 (#907) — `Field<T>` privately owns its input signal
   and derives a read-only validation memo from it; consumers can no longer
   desynchronize input, rendered error, and validity by writing reactive
@@ -137,8 +139,9 @@ pre-validation using the same newtype `FromStr` — never a re-implemented rule.
   server-function response normalizer classifies framework `Args`, `MissingArg`,
   and input-side `Deserialization` failures as malformed client input and
   returns HTTP 400 while preserving the public `WebError::ServerFunction`
-  payload and message. Function-body errors, output-side `Serialization`, and
-  other internal failures remain HTTP 500. The normalizer strips its internal
+  payload and message. Output-side `Serialization` and other internal failures
+  remain HTTP 500; _amended by #2203,_ client-class function-body errors return
+  the 4xx that ADR-0017 assigns them. The normalizer strips its internal
   classification before the response crosses the public boundary; for
   progressive-enhancement forms it also removes the malformed request's
   framework-added redirect while leaving valid redirects unchanged. _Amended by

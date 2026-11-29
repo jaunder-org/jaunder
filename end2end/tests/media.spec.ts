@@ -195,8 +195,8 @@ test.describe("Media upload and serving", () => {
   });
 
   test("unauthenticated upload is rejected", async ({ page }) => {
-    // No session: `require_auth()` rejects and the server fn returns a serialized
-    // `WebError::Unauthorized` — not necessarily a bare 401 status.
+    // No session: `require_auth()` rejects and the server fn returns a 401 with a
+    // serialized `WebError::Unauthorized`.
     const response = await page.request.post(BASE_URL + "/api/media/upload", {
       multipart: {
         file: {

@@ -1461,7 +1461,8 @@ Leptos server functions obtain the same identity via `require_auth()`
 (`web/src/auth/server.rs`), which pulls request `Parts` from context and runs
 the `auth::User` extractor; failures map to unauthorized/internal errors through
 `auth::Rejection` ([ADR-0007](adr/0007-auth-mechanisms.md)). The operator-only
-variant `require_operator()` layers the `is_operator` check on top.
+variant `require_operator()` layers the `is_operator` check on top and denies a
+signed-in non-operator as `Forbidden`, not `Unauthorized`.
 
 ### Registration and invitations
 
@@ -2227,11 +2228,17 @@ the user path. Framework `Args`, `MissingArg`, and input-side `Deserialization`
 failures carry an internal structured classification to the `/api`
 server-function response normalizer, which returns HTTP 400 and strips that
 classification before the public boundary. The public `WebError::ServerFunction`
-payload and message stay unchanged; function-body, output-serialization, and
-other internal failures remain HTTP 500. For progressive-enhancement forms the
-normalizer also removes the malformed request's framework-added redirect, while
-valid redirects remain unchanged
+payload and message stay unchanged
 ([ADR-0065](adr/0065-client-side-domain-validation.md)).
+
+The same normalizer gives every caller-caused function-body error its 4xx, so
+the HTTP trace layer logs only server failures at ERROR: `Validation` 400,
+`Unauthorized` 401, `Forbidden` 403, `NotFound` 404, `Conflict` 409.
+`Unavailable` is 503; storage, internal, external, and output-serialization
+failures remain HTTP 500. `Unauthorized` carries no `WWW-Authenticate`
+challenge. For form posts the normalizer also removes the framework-added
+redirect from a classified error, while valid redirects remain unchanged
+([ADR-0017](adr/0017-error-handling-and-the-public-boundary.md)).
 
 [Cohesive request aggregates](adr/0129-request-aggregate-server-function-inputs.md)
 are the server-fn boundary rule: multiple caller-supplied values forming one

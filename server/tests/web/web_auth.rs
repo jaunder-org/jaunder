@@ -684,7 +684,7 @@ async fn register_duplicate_username_returns_error(#[case] backend: Backend) {
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::CONFLICT);
 }
 
 // M2.9.9: `register` with OperatorInvites + valid code creates a user, marks the invite
@@ -1171,7 +1171,7 @@ async fn login_unknown_user_returns_error(#[case] backend: Backend) {
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[apply(backends)]
@@ -1769,7 +1769,7 @@ async fn optional_auth_endpoints_reject_explicit_auth_failure(#[case] backend: B
         )
         .await;
 
-        assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{path}");
         assert!(response.set_cookies.is_empty(), "{path}");
     }
 }
@@ -1856,7 +1856,7 @@ async fn get_registration_policy_returns_correct_value(#[case] backend: Backend)
 }
 
 // Shape B — `get_profile()` requires `auth::User`; both an invalid token and a
-// missing token must fail extraction with INTERNAL_SERVER_ERROR. Identical
+// missing token must fail extraction with UNAUTHORIZED. Identical
 // setup + assertion; only the supplied cookie varies.
 #[apply(backends_matrix)]
 #[case::invalid_token(Some("session=invalidtoken"))]
@@ -1875,8 +1875,7 @@ async fn auth_user_extraction_fails(backend: Backend, #[case] cookie: Option<&st
     )
     .await;
 
-    // Leptos server functions return 500 for ServerFnError.
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[apply(backends)]

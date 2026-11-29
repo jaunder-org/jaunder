@@ -163,3 +163,32 @@ failure through the same path would recurse.
 The PII rule remains unchanged. A native typed source is rendered only after its
 source chain is reviewed as PII-safe; the client intake cannot carry arbitrary
 source text at all.
+
+## Addendum (2026-11-29): client errors return 4xx (issue #2203)
+
+The framework encodes every server-function error as HTTP 500, and the HTTP
+trace layer logs every 5xx at ERROR. The `/api` response adapter therefore maps
+the public error to a status, so that a caller's mistake does not look like a
+server failure:
+
+| `WebError`                            | Status |
+| ------------------------------------- | ------ |
+| rejected arguments, `Validation`      | 400    |
+| `Unauthorized`                        | 401    |
+| `Forbidden`                           | 403    |
+| `NotFound`                            | 404    |
+| `Conflict`                            | 409    |
+| `Unavailable`                         | 503    |
+| `Storage`, `Server`, `ServerFunction` | 500    |
+
+- Status follows the kind that the raising site chose, so a server-side fault
+  must not be raised as a client kind: it would lose its ERROR log.
+- `Unauthorized` means that no acceptable identity was presented, including a
+  wrong password. It carries no `WWW-Authenticate`, because a Basic challenge
+  makes browsers show their own password prompt.
+- A known caller without the required authority is `Forbidden`, with a message.
+  A separate kind that kept the `"unauthorized"` body under a 403 was rejected:
+  more machinery for a body that contradicts its status.
+- A hidden resource stays `NotFound`, the same as a missing one.
+- A classified error on a plain HTML form post gets its status, without the
+  redirect that the framework adds.

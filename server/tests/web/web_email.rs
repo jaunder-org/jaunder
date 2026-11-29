@@ -319,8 +319,7 @@ async fn request_email_verification_unauthorized_returns_error(#[case] backend: 
     )
     .await;
 
-    // Leptos server functions return 500 for ServerFnError (which require_auth returns).
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[apply(backends)]

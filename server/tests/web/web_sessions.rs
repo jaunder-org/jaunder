@@ -250,7 +250,7 @@ async fn list_sessions_requires_authentication(#[case] backend: Backend) {
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[apply(backends)]
@@ -374,7 +374,7 @@ async fn revoke_session_rejects_session_belonging_to_another_user(#[case] backen
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     // Bob's session should still exist.
     let bob_sessions = env.sessions().list_sessions(bob.user_id).await.unwrap();
@@ -398,7 +398,7 @@ async fn revoke_session_requires_authentication(#[case] backend: Backend) {
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[apply(backends)]
@@ -568,5 +568,5 @@ async fn create_app_password_requires_authentication(#[case] backend: Backend) {
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

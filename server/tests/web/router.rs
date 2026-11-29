@@ -21,7 +21,9 @@ use tower::ServiceExt;
 use rstest::*;
 use rstest_reuse::*;
 
-use crate::helpers::{body_string, ensure_server_fns_registered, make_app};
+use crate::helpers::{
+    body_string, create_user_and_session, ensure_server_fns_registered, make_app, post_form,
+};
 use storage::test_support::{Backend, backends, noop_mailer};
 
 const INSTANCE_HEADER: &str = "x-jaunder-instance";
@@ -237,4 +239,76 @@ async fn instance_header_covers_not_found_method_not_allowed_and_handler_error(
         .unwrap();
     assert_eq!(handler_error.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_instance_header(&handler_error, &instance_id);
+}
+
+/// Targets of the ERROR events seen while it is the default subscriber.
+#[derive(Clone, Default)]
+struct ErrorTargets(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorTargets {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if *event.metadata().level() == tracing::Level::ERROR {
+            self.0
+                .lock()
+                .expect("error targets mutex")
+                .push(event.metadata().target().to_owned());
+        }
+    }
+}
+
+// The trace layer logs every 5xx at ERROR, so only the HTTP status keeps a caller's
+// mistake out of the operator's error log. The closed pool proves that the layer's own
+// event is observable here; the error boundary logs that failure separately.
+// guard:low-level-db — closes one pool to make a server function fail internally.
+#[tokio::test]
+async fn only_internal_server_function_failures_log_an_error() {
+    use tracing_subscriber::prelude::*;
+
+    let errors = ErrorTargets::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(errors.clone()));
+    let env = Backend::Sqlite.setup().await;
+    let app = make_app!(&env, &env.base);
+    let cookie = create_user_and_session(env.users(), env.sessions(), env.write_scope())
+        .await
+        .cookie();
+
+    for (cookie, expected) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some(cookie.as_str()), StatusCode::FORBIDDEN),
+    ] {
+        let (status, body) = post_form(
+            app.clone(),
+            <web::site::GetIdentity as ServerFn>::PATH,
+            "",
+            cookie,
+        )
+        .await;
+        assert_eq!(status, expected, "{body}");
+    }
+    assert_eq!(
+        *errors.0.lock().expect("error targets mutex"),
+        Vec::<String>::new()
+    );
+
+    env.base.close_pool().await;
+    let (status, body) = post_form(
+        app,
+        <web::site::GetIdentity as ServerFn>::PATH,
+        "",
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let targets = errors.0.lock().expect("error targets mutex");
+    assert!(
+        targets
+            .iter()
+            .any(|target| target.starts_with("tower_http::trace")),
+        "{targets:?}"
+    );
 }

@@ -89,7 +89,10 @@ async fn invalid_highlight_query_rejects_web_creation_without_persisting_a_post(
     ] {
         let (status, body) = host::test_faults::with_invalid_highlight_query(create_post_json(
             app.clone(),
-            PostInputs::new(parse_post_body(source), format),
+            PostInputs {
+                publish: Some(false),
+                ..PostInputs::new(parse_post_body(source), format)
+            },
             Some(&cookie),
         ))
         .await;
@@ -585,7 +588,7 @@ async fn invalid_post_title_create_reports_validation_without_a_saved_post(
         Some(&cookie),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
     let error: serde_json::Value = serde_json::from_str(&body).expect("validation JSON");
     assert_eq!(
         error
@@ -1138,7 +1141,7 @@ async fn create_non_org_requires_publish_presence(#[case] backend: Backend) {
         Some(&cookie),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
 }
 
 #[apply(backends)]
@@ -1207,12 +1210,12 @@ async fn create_org_header_named_audience_is_author_scoped_and_opaque(#[case] ba
     .await;
     assert_eq!(
         foreign_status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::BAD_REQUEST,
         "body: {foreign_body}"
     );
     assert_eq!(
         unknown_status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::BAD_REQUEST,
         "body: {unknown_body}"
     );
     assert_eq!(
@@ -1315,7 +1318,7 @@ async fn create_org_metadata_failures_do_not_create_rows(#[case] backend: Backen
             ..PostInputs::new(parse_post_body(org_body), PostFormat::Org)
         };
         let (status, body) = create_post_json(app.clone(), post, Some(&cookie)).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
     }
     let drafts = env
         .posts()
@@ -1388,7 +1391,7 @@ async fn create_post_rejects_over_limit_tags(#[case] backend: Backend) {
         Some(&cookie),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
     assert!(body.contains("too many tags"), "body: {body}");
 
     let posts = env

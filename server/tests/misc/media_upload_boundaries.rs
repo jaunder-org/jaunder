@@ -122,9 +122,9 @@ async fn unpublished(
 }
 
 fn web_size_error(status: StatusCode, body: &str) {
-    // Validation retains the existing server-function HTTP status; the typed
-    // payload distinguishes the actual size policy from a native/editor failure.
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    // The typed payload distinguishes the actual size policy from a
+    // native/editor failure, which the status alone does not.
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(body).unwrap(),
         serde_json::json!({"validation":{"message":"payload too large"}})

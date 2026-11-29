@@ -674,9 +674,7 @@ fn canonical_copy_draft(
     assets: &[storage::ThemePackageAsset],
 ) -> Result<(String, ThemeDraft), InternalError> {
     let package = theme_package::validate_theme_package(archive, ThemePackageLimits::default())
-        .map_err(|error| {
-            InternalError::validation_source("invalid canonical theme package", error)
-        })?;
+        .map_err(InternalError::server)?;
     let name = package.name().to_owned();
     let draft = draft_from_validated_archive(ThemeId::from(0), package)?;
     if manifest != draft.manifest
@@ -1729,10 +1727,9 @@ mod tests {
             super::canonical_copy_draft(&archive, &draft.manifest, &assets).unwrap();
         assert_eq!(name, "Ocean");
         assert_eq!(copied, draft);
-        assert_validation(
-            &super::canonical_copy_draft(b"invalid archive", &draft.manifest, &assets).unwrap_err(),
-            "invalid canonical theme package",
-        );
+        let error =
+            super::canonical_copy_draft(b"invalid archive", &draft.manifest, &assets).unwrap_err();
+        assert_eq!(error.public_message(), "server operation failed");
         for mismatch in ["manifest", "count", "path", "mime", "digest"] {
             let mut manifest = draft.manifest.clone();
             let mut assets = assets.clone();

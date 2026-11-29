@@ -177,7 +177,7 @@ async fn user_default_audience_requires_authentication_and_round_trips(#[case] b
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     let session = create_user_and_session(
         Arc::clone(&env.users()),
@@ -236,7 +236,7 @@ async fn content_license_endpoint_requires_authentication_and_persists(#[case] b
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     let session = create_user_and_session(
         Arc::clone(&env.users()),
@@ -605,7 +605,7 @@ async fn create_invite_unauthorized_returns_error(#[case] backend: Backend) {
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 /// Invitation issuance and ledger access follow the policy's role predicates at
@@ -646,19 +646,26 @@ async fn invitation_policy_role_matrix_enforces_authority_without_side_effects(
         };
 
         let (anonymous_status, _) = post_server_fn(app.clone(), &request(), None).await;
-        assert_ne!(
+        assert_eq!(
             anonymous_status,
-            StatusCode::OK,
+            StatusCode::UNAUTHORIZED,
             "{policy:?} anonymous invitation issuance"
         );
 
-        let (member_status, _) =
+        let (member_status, member_body) =
             post_server_fn(app.clone(), &request(), Some(&member_cookie)).await;
         assert_eq!(
             member_status == StatusCode::OK,
             member_may_create,
             "{policy:?} member invitation issuance status: {member_status}"
         );
+        if operator_may_create && !member_may_create {
+            assert_eq!(member_status, StatusCode::FORBIDDEN, "{policy:?}");
+            assert!(
+                member_body.contains("invitation authority required"),
+                "{policy:?}: {member_body}"
+            );
+        }
 
         let (operator_status, _) =
             post_server_fn(app.clone(), &request(), Some(&operator_cookie)).await;
@@ -1021,7 +1028,7 @@ async fn revoke_session_other_user_hash_returns_error(#[case] backend: Backend) 
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 // list_invites returns error when no invitation policy is active.
@@ -1061,7 +1068,7 @@ async fn get_profile_unauthorized_returns_error(#[case] backend: Backend) {
     let app = make_app!(&env, &env.base);
 
     let (status, _) = post_form(app.clone(), <web::profile::Get as ServerFn>::PATH, "", None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[apply(backends)]
@@ -1077,7 +1084,7 @@ async fn update_profile_unauthorized_returns_error(#[case] backend: Backend) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[apply(backends)]
