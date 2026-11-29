@@ -554,9 +554,14 @@ pub async fn open_existing_database_with_observer_authorizing_drain(
     }
 }
 
-/// Tables initialized by migrations or identity bootstrap hold no user data,
-/// even in a pristine database, so an emptiness check must ignore them.
-pub(crate) const MIGRATION_SEEDED_TABLES: &[&str] = &[
+/// Tables Jaunder fills for itself, through migrations, identity bootstrap or the
+/// system styling installation at every `serve` start. An emptiness check ignores
+/// them, whatever rows they hold.
+///
+/// `theme_content_eligibility` also covers custom theme content. That content
+/// still makes a database non-empty: publishing charges it to its owner in
+/// `theme_retained_content_charges`, until collection.
+pub(crate) const EMPTINESS_EXEMPT_TABLES: &[&str] = &[
     "channels",
     "subscription_statuses",
     "target_kinds",
@@ -565,10 +570,16 @@ pub(crate) const MIGRATION_SEEDED_TABLES: &[&str] = &[
     "theme_site_quota",
     "post_projection_refresh_progress",
     "post_id_allocator",
+    "theme_content_eligibility",
+    "system_theme_revisions",
+    "system_theme_revision_assets",
+    "system_theme_current",
+    "system_theme_content_references",
+    "system_application_current",
 ];
 
-/// Returns `true` if the database holds no user data — every table except the
-/// migration/identity bootstrap tables ([`MIGRATION_SEEDED_TABLES`]) is empty.
+/// Returns `true` if the database holds no user data — every table except those
+/// Jaunder fills for itself ([`EMPTINESS_EXEMPT_TABLES`]) is empty.
 ///
 /// Used as a restore preflight: refusing to overwrite a database that is already
 /// in use. This is stricter than checking for users alone — it also catches data

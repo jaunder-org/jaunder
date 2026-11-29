@@ -91,7 +91,7 @@ pub(crate) async fn publication_timezone_fallback_rows(pool: &SqlitePool) -> sql
 }
 
 /// Returns `true` if the `SQLite` database holds no user data — every table
-/// except the migration/identity bootstrap tables is empty.
+/// except those Jaunder fills for itself is empty.
 pub(crate) async fn database_is_empty(
     options: &SqliteConnectOptions,
     runtime: &StorageRuntimeConfig,
@@ -104,7 +104,7 @@ pub(crate) async fn database_is_empty(
     .fetch_all(&pool)
     .await?;
     for table in tables {
-        if crate::db::MIGRATION_SEEDED_TABLES.contains(&table.as_str()) {
+        if crate::db::EMPTINESS_EXEMPT_TABLES.contains(&table.as_str()) {
             continue;
         }
         // Catalog names are quoted as SQLite identifiers, so the constructed

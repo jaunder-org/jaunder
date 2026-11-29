@@ -66,12 +66,12 @@ Use the canonical `jaunder backup` / `jaunder restore` commands. Backups include
 retained styling bytes, eligibility and system metadata; do not copy only the
 active CSS or edit the archive to replace digests.
 
-Restore into a fresh, initialized, **never-served** target using the configured
+Restore into an initialized target that holds no user data, using the configured
 service environment and service user. Keep the application stopped throughout
-restore. Stopping a previously served target is insufficient: it is non-empty
-and the importer correctly refuses it. The startup lock and empty-target guards
-must not be weakened. Preserve PostgreSQL's canonical database bootstrap when
-applicable.
+restore. The target may have been served before: the empty-target guard ignores
+the system styling that startup installs, and restore replaces it. The startup
+lock and empty-target guards must not be weakened. Preserve PostgreSQL's
+canonical database bootstrap when applicable.
 
 After successful import, start the exact selected package, verify runtime
 identity and actual restored schema, and configure the canonical base URL before
