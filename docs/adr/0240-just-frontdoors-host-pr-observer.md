@@ -3,6 +3,10 @@
 - Status: accepted
 - Date: 2026-11-07
 - Issue: [#1896](https://github.com/jaunder-org/jaunder/issues/1896)
+- Amended: 2026-11-29 — the observer's ruleset and cleanup's guards came to use
+  the pull request's base, `main` or `next` for cleanup
+  ([integration branches decision](drafts/main-and-next-integration-branches.md),
+  [#2204](https://github.com/jaunder-org/jaunder/issues/2204))
 
 ## Context
 

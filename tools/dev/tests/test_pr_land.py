@@ -434,21 +434,28 @@ def test_a_next_pull_request_lands_on_next(lands: Any) -> None:
 
 @pytest.mark.parametrize(("base", "other"), [("main", "next"), ("next", "main")])
 @pytest.mark.parametrize(
-    ("moved", "arms"),
+    ("moved", "arms", "stopped"),
     # The preflight observation, the read before the action, its readback and
     # the post-action observation, which finds the pull request merged.
-    [(1, 0), (2, 0), (3, 1), (4, 1)],
+    [
+        (1, 0, "not ready to land: stale"),
+        (2, 0, "land requires PR head"),
+        (3, 1, "land requires PR head"),
+        (4, 1, "[terminal] stale"),
+    ],
 )
 def test_a_retarget_is_never_landed(
-    lands: Any, base: str, other: str, moved: int, arms: int
+    lands: Any, base: str, other: str, moved: int, arms: int, stopped: str
 ) -> None:
     bases = [other if index >= moved else base for index in range(5)]
     replies = [green(base=each) for each in bases[:3]]
     replies += [green(base=bases[3], armed=True), merged(base=bases[4])]
     fake = scripted(*replies, ejections=[None], **NEXT)
-    code, report, _ = lands(fake)
+    code, report, err = lands(fake)
     assert (code, merges(fake)) == (1, arms)
-    assert report is None or report["outcome"] == "stale"
+    # Only the last case reaches the observer's report; the others are refusals.
+    assert (report and report["outcome"]) == ("stale" if moved == 4 else None)
+    assert stopped in err
 
 
 def test_a_retarget_before_a_re_enqueue_is_never_armed_again(lands: Any) -> None:

@@ -46,6 +46,6 @@ alone.
 - Issues landed on `next` are closed explicitly, and upgrade tests of `next` are
   dispatched by hand.
 - Dependencies that exist only on `next` get no daily advisory scan.
-- A pull request onto any other branch is a `watcher-error`, because that branch
-  requires no checks. It used to be judged by `main`'s rules.
+- A pull request onto a branch that requires no checks, such as another feature
+  branch, is never `ready-to-land`. It used to be judged by `main`'s rules.
 - Another long-lived branch needs a code change in the two commands that act.

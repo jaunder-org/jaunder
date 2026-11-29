@@ -2,11 +2,11 @@
 
 Running it is merge approval for that exact PR and head on the PR's base, which
 `dev` cannot attest to: the caller must have recorded it. The first live read
-fixes the base; a later retarget is refused, or reported `stale` by the observer. Each arm is one
-`gh pr merge --auto --merge --match-head-commit` call, made only after the
-observer (`pr_watch`, in this process) reports `ready-to-land` for the head,
-and verified by a live readback. Nothing is retried on a failed, silent or
-uncertain action.
+fixes the base; a later retarget is refused, or reported `stale` by the
+observer. Each arm is one `gh pr merge --auto --merge --match-head-commit` call,
+made only after the observer (`pr_watch`, in this process) reports
+`ready-to-land` for the head, and verified by a live readback. Nothing is
+retried on a failed, silent or uncertain action.
 
 An ejection is terminal unless this invocation re-enqueues, which it does at
 most once: when the ejection's classification names a known infrastructure

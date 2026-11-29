@@ -393,8 +393,8 @@ line has its own release branch
 - **Automation.** Scheduled workflows run only on `main`. Test an upgrade to
   `next` with `dev upgrade-dispatch --from <commit> --ref next`, where the
   commit is the newest release already merged into `next`. Dependencies that
-  exist only on `next` get no daily advisory scan; pull requests that change
-  dependencies are still checked.
+  exist only on `next` get no daily advisory scan, which is accepted; pull
+  requests that change dependencies are still checked.
 
 ### Artifact lifecycle
 

@@ -133,9 +133,9 @@ one re-enqueue per invocation
   `watcher-error`, not hidden.
 - **Trade-off:** ejection detection relies on GitHub's
   `gh-readonly-queue/main/pr-<N>-…` branch convention, which we do not control.
-  _Amended by #2204:_ the `main` segment became the pull request's base.
   Guarded: a PR observed queued and then not queued with no matching run emits a
-  loud warning rather than concluding "not ejected".
+  loud warning rather than concluding "not ejected". _Amended by #2204:_ the
+  `main` segment became the pull request's base.
 - **Ruled out:** a Rust GitHub client for this surface, and any future
   temptation to give `watch` the ability to merge. Adding actions to `watch`
   would collapse the structural approval gate that decision 4 exists to create.
