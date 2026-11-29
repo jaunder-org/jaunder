@@ -1,6 +1,6 @@
-# ADR-DRAFT: `main` is the release line and `next` carries later work
+# ADR-0281: `main` is the release line and `next` carries later work
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-29
 - Issue: [#2204](https://github.com/jaunder-org/jaunder/issues/2204)
 
@@ -33,10 +33,9 @@ pull request that later targets another is `stale`, before any other verdict,
 retargeted pull request was rejected: rules, check progress and queue history
 would all have to switch mid-watch.
 
-This extends the merge queue of [ADR-0077](../0077-adopt-github-merge-queue.md)
-to `next`, and amends [ADR-0087](../0087-xtask-github-pr-observation.md) and
-[ADR-0171](../0171-explicit-post-land-cleanup-command.md), which name `main`
-alone.
+This extends the merge queue of [ADR-0077](0077-adopt-github-merge-queue.md) to
+`next`, and amends [ADR-0087](0087-xtask-github-pr-observation.md) and
+[ADR-0171](0171-explicit-post-land-cleanup-command.md), which name `main` alone.
 
 ## Consequences
 

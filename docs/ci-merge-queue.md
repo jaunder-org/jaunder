@@ -15,7 +15,7 @@ The target is the ruleset **"Main branch protection"**, id **`18086446`**
 (`gh api /repos/jaunder-org/jaunder/rulesets/18086446`).
 
 The observer reads the rules of each pull request's own base
-([integration branches decision](adr/drafts/main-and-next-integration-branches.md)),
+([integration branches decision](adr/0281-main-and-next-integration-branches.md)),
 so `next` needs the same rules. Until it has them, a `next` pull request is
 never `ready-to-land`. Its ruleset must also forbid deletion, because the
 repository deletes merged head branches and `next` is the head at convergence.

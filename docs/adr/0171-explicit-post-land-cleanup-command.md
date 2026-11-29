@@ -42,7 +42,7 @@ at `origin/main`, safely deletes only the captured local branch
 _Amended by #2204:_ the base became `main` or `next`, ancestry and the detach
 used that base on `origin`, neither local branch could be deleted, and the two
 boundaries were renamed `verify-origin-base` and `detach-origin-base`
-([integration branches decision](drafts/main-and-next-integration-branches.md)).
+([integration branches decision](0281-main-and-next-integration-branches.md)).
 
 `pr land` remains the separate approval-bearing merge command and never invokes
 cleanup. Cleanup does not stash, reset, force-delete, move local `main`, delete
