@@ -115,6 +115,7 @@ def pr(
     merge_state: str = "CLEAN",
     committed: str = "2026-07-30T13:00:00Z",
     cursor: str | None = None,
+    base: str = "main",
 ) -> Any:
     """The PR query's reply; `cursor` marks a page with another after it."""
     merged = state == "MERGED"
@@ -124,7 +125,7 @@ def pr(
                 "pullRequest": {
                     "number": 731,
                     "state": state,
-                    "baseRefName": "main",
+                    "baseRefName": base,
                     "headRefName": "issue-731-example",
                     "mergedAt": "2026-07-30T15:00:00Z" if merged else None,
                     "mergeCommit": {"oid": MERGE} if merged else None,
@@ -161,8 +162,14 @@ def pending() -> Any:
     return pr(*PENDING_CHECKS)
 
 
-def merged(head: str = HEAD) -> Any:
-    return green(state="MERGED", head=head, mergeable="UNKNOWN", merge_state="UNKNOWN")
+def merged(head: str = HEAD, base: str = "main") -> Any:
+    return green(
+        state="MERGED",
+        head=head,
+        base=base,
+        mergeable="UNKNOWN",
+        merge_state="UNKNOWN",
+    )
 
 
 def queued(position: int) -> Any:
@@ -187,13 +194,14 @@ def run(
     run_id: int = 9,
     number: int = 731,
     workflow: str | None = None,
+    base: str = "main",
 ) -> Any:
     """A merge-group run; only one naming its `workflow` can be classified."""
     found = {
         "id": run_id,
         "html_url": f"https://github.com/o/r/actions/runs/{run_id}",
         "created_at": created,
-        "head_branch": f"gh-readonly-queue/main/pr-{number}-base",
+        "head_branch": f"gh-readonly-queue/{base}/pr-{number}-base",
         "conclusion": conclusion,
     }
     return found if workflow is None else found | {"path": workflow}
@@ -245,8 +253,10 @@ def route(argv: Sequence[str]) -> str:
         return argv[2]
     if argv[2] == "graphql":
         return "annotations" if any(a.startswith("oid=") for a in argv) else "pr"
-    if argv[2].endswith("/rules/branches/main"):
-        return "rules"
+    if "/rules/branches/" in argv[2]:
+        # Each base but `main` is its own route.
+        base = argv[2].partition("/rules/branches/")[2]
+        return "rules" if base == "main" else f"rules:{base}"
     if "/contents/" in argv[2]:
         # Each workflow file is its own route.
         return "contents:" + argv[2].partition("/contents/")[2].partition("?")[0]
@@ -738,16 +748,16 @@ LIVE_RUNS = runs(
 
 
 def test_the_ejection_run_matches_on_the_branch_prefix_and_ignores_other_prs() -> None:
-    found = pr_watch.parse_runs(LIVE_RUNS, 727)
+    found = pr_watch.parse_runs(LIVE_RUNS, 727, "main")
     assert found is not None and found.id == 30581543928
-    assert pr_watch.parse_runs(LIVE_RUNS, 999) is None
-    assert pr_watch.parse_runs(LIVE_RUNS, 72) is None
+    assert pr_watch.parse_runs(LIVE_RUNS, 999, "main") is None
+    assert pr_watch.parse_runs(LIVE_RUNS, 72, "main") is None
 
 
 def test_the_ejection_run_is_the_newest_and_its_conclusion_is_verbatim() -> None:
     # PR 646's newest run succeeded though two older ones failed; judging
     # them belongs to the decision rules.
-    found = pr_watch.parse_runs(LIVE_RUNS, 646)
+    found = pr_watch.parse_runs(LIVE_RUNS, 646, "main")
     assert found is not None
     assert (found.id, found.conclusion) == (30120914770, "success")
     assert "/actions/runs/" in found.url
@@ -763,11 +773,11 @@ def test_a_malformed_merge_group_run_fails_instead_of_reading_as_no_ejection(
 ) -> None:
     for value in [runs(run() | fault), {"total_count": 0}]:
         with pytest.raises(GhError):
-            pr_watch.parse_runs(value, 731)
+            pr_watch.parse_runs(value, 731, "main")
     absent = run()
     del absent["conclusion"]
     with pytest.raises(GhError):
-        pr_watch.parse_runs(runs(absent), 731)
+        pr_watch.parse_runs(runs(absent), 731, "main")
 
 
 def github(**routes: Any) -> tuple[pr_watch.GitHub, Native]:
@@ -777,7 +787,7 @@ def github(**routes: Any) -> tuple[pr_watch.GitHub, Native]:
 
 def test_a_completed_merge_group_run_needs_no_jobs_call() -> None:
     reader, fake = github(runs=[runs(run())])
-    found = reader.ejection()
+    found = reader.ejection("main")
     assert found is not None and found.conclusion == "failure"
     assert fake.calls == [
         ["gh", "api", "repos/o/r/actions/runs?event=merge_group&per_page=100"]
@@ -796,7 +806,7 @@ def test_an_in_progress_merge_group_run_reports_its_first_ejecting_job(
         runs=[runs(run(conclusion=None))],
         jobs=[jobs(("Chromium E2E", None), ("Validation host", conclusion))],
     )
-    found = reader.ejection()
+    found = reader.ejection("main")
     assert found is not None
     assert found.failed_job == ("Validation host" if ejecting else None)
     assert fake.asked("jobs") == [
@@ -809,7 +819,7 @@ def test_in_progress_jobs_are_read_across_pages() -> None:
         runs=[runs(run(conclusion=None))],
         jobs=[jobs(*[("pending", None)] * 100), jobs(("late", "failure"))],
     )
-    found = reader.ejection()
+    found = reader.ejection("main")
     assert found is not None and found.failed_job == "late"
     assert fake.asked("jobs")[1][2].endswith("&page=2")
 
@@ -825,7 +835,7 @@ def test_in_progress_job_failures_propagate_instead_of_reading_as_no_ejection(
 ) -> None:
     reader, _ = github(runs=[runs(run(conclusion=None))], jobs=[page])
     with pytest.raises(GhError):
-        reader.ejection()
+        reader.ejection("main")
 
 
 @pytest.mark.parametrize(
@@ -1058,7 +1068,7 @@ def ejection(
     conclusion: str | None = "failure",
     failed_job: str | None = None,
 ) -> pr_watch.Run:
-    found = pr_watch.parse_runs(runs(run(created, conclusion)), 731)
+    found = pr_watch.parse_runs(runs(run(created, conclusion)), 731, "main")
     assert found is not None
     return pr_watch.Run(
         found.id, found.url, found.created, found.conclusion, failed_job
@@ -2004,7 +2014,7 @@ def classified(**routes: Any) -> pr_watch.Ejection:
         "log:7": [(0, NIX_LOG, "")],
     }
     reader, _ = github(**(scripted | routes))
-    found = pr_watch.parse_runs(runs(run(workflow=WORKFLOW)), 731)
+    found = pr_watch.parse_runs(runs(run(workflow=WORKFLOW)), 731, "main")
     assert found is not None
     return reader.classify_ejection(found, HEAD)
 
@@ -2142,7 +2152,7 @@ def test_anything_but_known_infrastructure_is_unclassified(
 
 def test_a_run_naming_no_workflow_is_unclassified_without_reading() -> None:
     reader, fake = github()
-    found = pr_watch.parse_runs(runs(run()), 731)
+    found = pr_watch.parse_runs(runs(run()), 731, "main")
     assert found is not None
     ejection = reader.classify_ejection(found, HEAD)
     assert ejection.unclassified == "the run names no workflow file"
@@ -2199,3 +2209,65 @@ def test_a_failed_log_read_never_changes_the_outcome(observe: Any, once: bool) -
     assert (result.code, result.outcome) == (1, "ejected")
     assert result.report["ejection"]["signature"] is None
     assert result.events("poll-error") == []
+
+
+# A pull request is judged by its own base, which a watch fixes.
+
+
+def test_a_next_pull_request_is_judged_by_nexts_rules(observe: Any) -> None:
+    # `main`'s contexts would leave this pull request awaiting checks.
+    fake = native(pr(status("Alpha"), base="next"), **{"rules:next": [rules("Alpha")]})
+    result = observe(fake)
+    assert (result.code, result.outcome) == (0, "ready-to-land")
+    assert len(fake.asked("rules")) == 1
+
+
+@pytest.mark.parametrize(
+    ("base", "queue", "outcome"),
+    [
+        ("next", "next", "ejected"),
+        ("next", "main", "ready-to-land"),
+        ("main", "next", "ready-to-land"),
+    ],
+)
+def test_only_the_bases_own_queue_ejects(
+    observe: Any, base: str, queue: str, outcome: str
+) -> None:
+    fake = native(
+        green(base=base),
+        runs=[runs(run(base=queue))],
+        **{"rules:next": [rules(V, E)]},
+    )
+    assert observe(fake).outcome == outcome
+
+
+@pytest.mark.parametrize("later", [green(base="next"), merged(base="next")])
+def test_a_base_change_during_a_watch_is_stale(observe: Any, later: Any) -> None:
+    fake = native(pending(), later)
+    result = observe(fake, until="merged")
+    assert (result.code, result.outcome) == (1, "stale")
+    assert result.report["detail"] == pr_watch.base_drift_detail("main", "next")
+    assert len(fake.asked("rules")) == 1
+
+
+def test_a_base_change_at_the_dequeue_confirmation_is_stale(observe: Any) -> None:
+    fake = native(queued(1), green(), green(base="next"))
+    assert observe(fake).outcome == "stale"
+
+
+def test_a_callers_expected_base_binds_the_first_snapshot(observe: Any) -> None:
+    fake = native(merged(base="next"))
+    assert observe(fake, expected_base="main").outcome == "stale"
+
+
+def test_a_base_changing_between_status_pages_is_retried(observe: Any) -> None:
+    fake = native(pr(status(V), cursor="x"), pr(status(E), base="next"), green())
+    result = observe(fake)
+    assert result.outcome == "ready-to-land"
+    assert len(result.events("poll-error")) == 1
+
+
+def test_the_base_name_is_encoded_in_its_rules_path(observe: Any) -> None:
+    # Unencoded, `main#x` would read `main`'s rules; it has none of its own.
+    fake = native(green(base="main#x"), **{"rules:main%23x": [[{"type": "deletion"}]]})
+    assert observe(fake).outcome == "watcher-error"

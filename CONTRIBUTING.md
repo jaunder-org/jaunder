@@ -364,6 +364,38 @@ local fail-fast behavior does not weaken their verdicts.
   recorded human approval for that exact PR/head). Ask for review before you
   merge, not before every commit.
 
+### Integration branches
+
+`main` is the current release line (1.x) and keeps all the automation. `next`
+carries later work and is not tied to a version number. Changes flow from `main`
+to `next` by merge; `next` reaches `main` only at convergence, after `main`'s
+line has its own release branch
+([integration branches decision](docs/adr/drafts/main-and-next-integration-branches.md)).
+
+- **Base.** Each open milestone's description has one `Base: main` or
+  `Base: next` line, and an issue takes its milestone's base. This takes effect
+  once every open milestone has its line; after that, a missing line means stop
+  and ask. Until then the base is `main`.
+- **Sync.** About weekly, and after any migration or large refactor on `main`,
+  make `sync-main-<YYYY-MM-DD>` from `origin/next`, merge `origin/main` and open
+  a pull request to `next`. It needs no issue, but does need the usual checks
+  and its own merge approval, and it lands as a merge commit. If it conflicts,
+  merge `origin/next` into it. Never rebase or force-push it or `next`: `main`
+  would stop being an ancestor of `next`.
+- **Migrations.** Only numbers on `main` are final. A sync renumbers `next`'s
+  own migrations after them, on both backends and in the version literals that
+  tests and code use. Databases created on `next` are disposable: never deploy
+  it to a site whose data matters.
+- **ADRs.** Drafts merged to `next` stay `proposed` until they reach `main`. A
+  sync also updates `next`'s citations of drafts that `main` has promoted.
+- **Issues.** GitHub closes linked issues only for the default branch, so close
+  an issue landed on `next` explicitly.
+- **Automation.** Scheduled workflows run only on `main`. Test an upgrade to
+  `next` with `dev upgrade-dispatch --from <commit> --ref next`, where the
+  commit is the newest release already merged into `next`. Dependencies that
+  exist only on `next` get no daily advisory scan; pull requests that change
+  dependencies are still checked.
+
 ### Artifact lifecycle
 
 Commit what defines, implements, explains, or continuously checks the system.
@@ -458,8 +490,9 @@ numbered-ADR enumeration used by `identifier-collisions`, `adr-format`, and
 `adr-readme-parity`; `doc-links` does check them because they are tracked. The
 collision gate still makes duplicate numbered ADR or migration prefixes loud,
 but serialized post-merge allocation removes the feature-branch ADR collision
-class. Migrations keep their sequential convention and are renumbered by hand on
-the rare occasion it is needed.
+class. Migrations keep their sequential convention and are renumbered by hand:
+rarely on `main`, and at each sync on `next`
+([Integration branches](#integration-branches)).
 
 ## Testing
 
@@ -1832,15 +1865,19 @@ baseline.
   for the exact PR/head/scope, use `dev pr-land <PR> <approved-head-SHA>`. Both
   identity arguments are required; the SHA must be full lowercase 40-hex. `dev`
   cannot attest to human approval. `dev pr-land` (`tools/dev/dev/pr_land.py`)
-  requires origin `jaunder-org/jaunder`, live base `main`, matching PR/head, no
-  divergent local PR branch, and a one-snapshot `ready-to-land` verdict from the
-  same observer, run in process, before each
+  requires origin `jaunder-org/jaunder`, live base `main` or `next`, matching
+  PR/head, no divergent local PR branch, and a one-snapshot `ready-to-land`
+  verdict from the same observer, run in process, before each
   `gh pr merge --auto --merge --match-head-commit` action.
 
-  The branch ruleset remains authoritative for direct required contexts and
-  readiness. For an early failure, `pr-watch` uses workflow membership: a failed
-  GitHub Actions check whose workflow file (read at the PR head) defines a job
-  named after a ruleset context is immediately `checks-failed`, as if that
+  The first snapshot fixes the PR's base; `pr-land`'s first live read does. A PR
+  that later targets another base is `stale` in the observer, even if it merged
+  there, and is refused by `pr-land`: approval is for one base.
+
+  The base branch's ruleset remains authoritative for direct required contexts
+  and readiness. For an early failure, `pr-watch` uses workflow membership: a
+  failed GitHub Actions check whose workflow file (read at the PR head) defines
+  a job named after a ruleset context is immediately `checks-failed`, as if that
   context had failed. Any other failed check emits one explicitly optional
   warning with its log URL and remains non-terminal; an unusable workflow file
   also means optional, with its own warning naming the file and the reason (a
@@ -1960,17 +1997,17 @@ baseline.
     values are refused as an additional guard.
 
     Cleanup is explicit and local-only. It independently verifies complete
-    merged PR evidence, target `main`, exact checked-out non-`main` branch/head
-    matching the supplied PR/head, and a clean tree before fetching. It then
-    proves the captured head is an ancestor of `origin/main`, detaches there,
-    safely deletes only the captured branch with `git branch -d --`, and runs
-    root `cargo clean`. Ordered stderr boundaries identify the first failure; no
-    later step runs. Exit 0 and direct JSON `outcome: cleaned` establish
-    completed cleanup and retain the captured head/merge commit/time. A refusal
-    or failure is nonzero, never successful no-op. Preserve evidence, without
-    force/reset/stash or bypass. Cleanup does not change the merge outcome,
-    project Status, remote branches or local `main`, and does not authorize
-    checkout deletion.
+    merged PR evidence, base `main` or `next`, exact checked-out branch/head
+    (never local `main` or `next`) matching the supplied PR/head, and a clean
+    tree before fetching. It then proves the captured head is an ancestor of
+    that base on `origin`, detaches there, safely deletes only the captured
+    branch with `git branch -d --`, and runs root `cargo clean`. Ordered stderr
+    boundaries identify the first failure; no later step runs. Exit 0 and direct
+    JSON `outcome: cleaned` establish completed cleanup and retain the captured
+    head/merge commit/time. A refusal or failure is nonzero, never successful
+    no-op. Preserve evidence, without force/reset/stash or bypass. Cleanup does
+    not change the merge outcome, project Status, remote branches or local
+    `main`/`next`, and does not authorize checkout deletion.
 
   Physical checkout removal is separate: it requires an explicit removal request
   and the runtime's interactive confirmation. Use the supported runtime route,
@@ -2785,8 +2822,8 @@ nix build .#checks.x86_64-linux.elisp-coverage-producer
   `ci`, `chore` (optional scope, e.g. `fix(storage): …`). Reference the GitHub
   issue the commit addresses inline in the subject or body, e.g.
   `docs(adr): promote the role-tagged site URLs ADR to 0112 (#875)`; the issue
-  carries milestone/epic context, so the subject needs no `M`/`§` prefix. **No
-  commit trailers.**
+  carries milestone/epic context, so the subject needs no `M`/`§` prefix. A sync
+  of `main` into `next` needs no issue. **No commit trailers.**
 - Every commit that changes behavior must include appropriate tests, unless the
   user explicitly waives this requirement. (Docs/build/chore commits with no
   behavior change are out of scope, not waivers.)

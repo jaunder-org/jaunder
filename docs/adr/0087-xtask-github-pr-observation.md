@@ -5,6 +5,8 @@
 - Issue: [#729](https://github.com/jaunder-org/jaunder/issues/729)
 - Amended: 2026-11-26 — automatic one-shot re-enqueue after an infrastructure
   ejection ([#2139](https://github.com/jaunder-org/jaunder/issues/2139))
+- Amended: 2026-11-29 — the pull request's own base, not always `main`
+  ([#2204](https://github.com/jaunder-org/jaunder/issues/2204))
 
 ## Context
 
@@ -93,6 +95,10 @@ rollback documented in `docs/ci-merge-queue.md` — restoring strict and removin
 the queue if #629's OOM ejections thrash it — needs **no code change**, and a
 newly-required check is picked up without one either.
 
+_Amended by #2204:_ the rules read, and the queue branches matched, became those
+of the pull request's base, which the first snapshot fixes
+([integration branches decision](drafts/main-and-next-integration-branches.md)).
+
 ### 4. Observing and acting are separate commands; running `land` is the approval
 
 `pr watch` observes and can merge nothing. `pr land` arms auto-merge and drives
@@ -127,6 +133,7 @@ one re-enqueue per invocation
   `watcher-error`, not hidden.
 - **Trade-off:** ejection detection relies on GitHub's
   `gh-readonly-queue/main/pr-<N>-…` branch convention, which we do not control.
+  _Amended by #2204:_ the `main` segment became the pull request's base.
   Guarded: a PR observed queued and then not queued with no matching run emits a
   loud warning rather than concluding "not ejected".
 - **Ruled out:** a Rust GitHub client for this surface, and any future

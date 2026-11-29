@@ -5768,15 +5768,22 @@ Both the resolver and the formatting style are pinned rather than inferred:
 future edition move changes the language and not the formatting
 ([ADR-0104](adr/0104-edition-2024-unsafe-env-and-precise-capturing.md)).
 
-**Landing changes: the merge queue and its observer.** `main` is behind a GitHub
-merge queue ([ADR-0077](adr/0077-adopt-github-merge-queue.md)): GitHub builds
-each PR combined with the current `main` in a temporary `merge_group` branch and
-merges only if that build is green, so the up-to-date-before-merge treadmill is
-gone while the semantic-conflict guarantee is kept.
-`.github/workflows/ci.yml:11` carries the `merge_group:` trigger that makes the
-required checks run in that context. That queue run is the coverage and e2e
-verdict for the commit it lands; a Markdown-only queue entry runs only the
-documentation checks, as its pull request did
+**Integration branches.** `main` is the current release line and keeps all the
+automation: ADR promotion, the compile cache, performance baselines and
+scheduled workflows. `next` carries later work and is not tied to a version.
+`main` merges into `next` through pull requests, and `next` reaches `main` only
+at convergence. A milestone's `Base:` line decides where its issues land
+([integration branches decision](adr/drafts/main-and-next-integration-branches.md)).
+
+**Landing changes: the merge queue and its observer.** An integration branch is
+behind a GitHub merge queue ([ADR-0077](adr/0077-adopt-github-merge-queue.md)):
+GitHub builds each PR combined with its current base in a temporary
+`merge_group` branch and merges only if that build is green, so the
+up-to-date-before-merge treadmill is gone while the semantic-conflict guarantee
+is kept. `.github/workflows/ci.yml:11` carries the `merge_group:` trigger that
+makes the required checks run in that context. That queue run is the coverage
+and e2e verdict for the commit it lands; a Markdown-only queue entry runs only
+the documentation checks, as its pull request did
 ([documentation-only CI scope](adr/0266-ci-documentation-only-scope.md)). The
 `push` run for a queue-tested SHA runs only `Validation host`, which writes
 `main`'s kache store, and skips the other lanes. A push without a passing
@@ -5792,10 +5799,12 @@ unarmed PR returns `ready-to-land`, while an already armed or queued PR
 continues through the queue. `--until merged` explicitly requests passive
 waiting across the ready handoff
 ([the actionable-handoff decision](adr/0135-pr-watch-actionable-handoff.md)).
+The first snapshot fixes the PR's base, whose live rules and merge-queue runs
+decide; a later base change is `stale`, even when the PR merged there.
 `dev pr-land <PR> <approved-head-SHA> [--reenqueue]` requires previously
 obtained and recorded exact PR/head human approval. `tools/dev/dev/pr_land.py`
-validates repository/base/head/local divergence and readiness from the same
-observer, run in process, before each
+validates repository/base (`main` or `next`, fixed by its first read)/head/local
+divergence and readiness from the same observer, run in process, before each
 `gh pr merge --auto --merge --match-head-commit` call. It verifies actual
 arm/queue/complete merged readback and observes the same head until merged.
 No-op or uncertain evidence never permits retry/rearming. `dev` cannot attest

@@ -12,22 +12,23 @@ trap 'code=$?; if (( code != 0 )); then printf "pr-cleanup failed at %s; preserv
 printf '%s\n' "$step" >&2
 gh pr view "$number" --repo jaunder-org/jaunder --json number,state,baseRefName,headRefName,headRefOid,mergedAt,mergeCommit > "$work/pr.json"
 jq -e --argjson number "$number" --arg head "$expected_head" '
-    .number == $number and .state == "MERGED" and .baseRefName == "main" and .headRefOid == $head
+    .number == $number and .state == "MERGED" and (.baseRefName == "main" or .baseRefName == "next") and .headRefOid == $head
     and (.headRefName | type == "string" and length > 0)
     and (.mergedAt | type == "string" and length > 0)
     and (.mergeCommit.oid | type == "string" and test("^[0-9a-f]{40}$"))
-    or error("cleanup requires exact merged PR/head, base main and complete merge evidence")' "$work/pr.json" > /dev/null
+    or error("cleanup requires exact merged PR/head, base main or next, and complete merge evidence")' "$work/pr.json" > /dev/null
+base=$(jq -r '.baseRefName' "$work/pr.json")
 branch=$(git branch --show-current)
 head=$(git rev-parse --verify HEAD)
 status=$(git status --porcelain=v1 --untracked-files=all)
 remote_branch=$(jq -r '.headRefName' "$work/pr.json")
-[[ -n "$branch" && "$branch" != main && "$branch" == "$remote_branch" && "$head" == "$expected_head" && -z "$status" ]] || { echo 'Cleanup refuses protected local main, detached/wrong branch, divergent head or dirty tree' >&2; exit 1; }
+[[ -n "$branch" && "$branch" != main && "$branch" != next && "$branch" == "$remote_branch" && "$head" == "$expected_head" && -z "$status" ]] || { echo 'Cleanup refuses protected local main or next, detached/wrong branch, divergent head or dirty tree' >&2; exit 1; }
 step=fetch-origin; printf '%s\n' "$step" >&2
 git fetch origin
-step=verify-origin-main; printf '%s\n' "$step" >&2
-git merge-base --is-ancestor "$expected_head" origin/main
-step=detach-origin-main; printf '%s\n' "$step" >&2
-git checkout --detach origin/main
+step=verify-origin-base; printf '%s\n' "$step" >&2
+git merge-base --is-ancestor "$expected_head" "origin/$base"
+step=detach-origin-base; printf '%s\n' "$step" >&2
+git checkout --detach "origin/$base"
 step=delete-local-branch; printf '%s\n' "$step" >&2
 git branch -d -- "$branch" >&2
 step=cargo-clean; printf '%s\n' "$step" >&2

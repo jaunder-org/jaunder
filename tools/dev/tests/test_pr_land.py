@@ -24,12 +24,15 @@ from test_pr_watch import (
     TRANSPORT,
     WORKFLOW,
     Clock,
+    E,
     Native,
+    V,
     contents,
     failed_jobs,
     green,
     merged,
     native,
+    rules,
     run,
     runs,
 )
@@ -287,8 +290,11 @@ def missing_pr(fake: Native) -> None:
     [
         (wrong_origin, "requires the jaunder-org/jaunder origin"),
         (no_origin, "requires the jaunder-org/jaunder origin"),
-        (other_head, f"requires PR head {HEAD} on main; observed {MERGE} on main"),
-        (other_base, "on main; observed"),
+        (
+            other_head,
+            f"requires PR head {HEAD} on main or next; observed {MERGE} on main",
+        ),
+        (other_base, "on main or next; observed"),
         (closed, "the PR is closed"),
         (unreadable, "the live PR read failed: transport"),
         (diverged, "local PR branch head diverges"),
@@ -406,3 +412,51 @@ def test_merged_without_a_commit_is_not_merge_evidence(lands: Any) -> None:
     code, report, err = lands(fake)
     assert (code, report["outcome"]) == (1, "merged")
     assert "incomplete merged evidence" in err
+
+
+NEXT = {"rules:next": [rules(V, E)]}
+
+
+def test_a_next_pull_request_lands_on_next(lands: Any) -> None:
+    fake = scripted(
+        green(base="next"),
+        green(base="next"),
+        green(base="next"),
+        green(base="next", armed=True),
+        merged(base="next"),
+        ejections=[None],
+        **NEXT,
+    )
+    code, report, err = lands(fake)
+    assert (code, report["outcome"], merges(fake)) == (0, "merged", 1), err
+    assert not [call for call in fake.calls if call[-1].endswith("/branches/main")]
+
+
+@pytest.mark.parametrize(("base", "other"), [("main", "next"), ("next", "main")])
+@pytest.mark.parametrize(
+    ("moved", "arms"),
+    # The preflight observation, the read before the action, its readback and
+    # the post-action observation, which finds the pull request merged.
+    [(1, 0), (2, 0), (3, 1), (4, 1)],
+)
+def test_a_retarget_is_never_landed(
+    lands: Any, base: str, other: str, moved: int, arms: int
+) -> None:
+    bases = [other if index >= moved else base for index in range(5)]
+    replies = [green(base=each) for each in bases[:3]]
+    replies += [green(base=bases[3], armed=True), merged(base=bases[4])]
+    fake = scripted(*replies, ejections=[None], **NEXT)
+    code, report, _ = lands(fake)
+    assert (code, merges(fake)) == (1, arms)
+    assert report is None or report["outcome"] == "stale"
+
+
+def test_a_retarget_before_a_re_enqueue_is_never_armed_again(lands: Any) -> None:
+    fake = scripted(
+        *(green(), green(), green(), armed(), green()),
+        green(base="next"),
+        ejections=[None, INFRASTRUCTURE],
+        **NEXT,
+    )
+    code, report, _ = lands(fake)
+    assert (code, report["outcome"], merges(fake)) == (1, "stale", 1)
