@@ -97,16 +97,14 @@ async fn serve(
         }
     };
 
-    let Ok(last_modified) = SystemTime::try_from(row.representation_modified_at.value()) else {
-        unreachable!("SystemTime represents every instant within UtcInstant's bounds")
-    };
+    let last_modified = last_modified(&row);
     let status =
         if conditional::is_not_modified(&headers, row.etag.as_ref().as_bytes(), last_modified) {
             StatusCode::NOT_MODIFIED
         } else {
             StatusCode::OK
         };
-    finish_cached_response(cached_response(row, status, last_modified))
+    finish_cached_response(cached_response(row, status))
 }
 
 fn finish_cached_response(result: Result<Response, InternalError>) -> Response {
@@ -119,12 +117,8 @@ fn finish_cached_response(result: Result<Response, InternalError>) -> Response {
     }
 }
 
-fn cached_response(
-    row: FeedCacheRow,
-    status: StatusCode,
-    last_modified: SystemTime,
-) -> Result<Response, InternalError> {
-    let mut headers = cache_headers(&row, last_modified)?;
+fn cached_response(row: FeedCacheRow, status: StatusCode) -> Result<Response, InternalError> {
+    let mut headers = cache_headers(&row)?;
     if status == StatusCode::OK {
         let content_type = HeaderValue::from_str(&row.representation().content_type())
             .map_err(map_feed_response_metadata_failure)?;
@@ -135,15 +129,12 @@ fn cached_response(
     Ok((status, headers).into_response())
 }
 
-fn cache_headers(
-    row: &FeedCacheRow,
-    last_modified: SystemTime,
-) -> Result<HeaderMap, InternalError> {
+fn cache_headers(row: &FeedCacheRow) -> Result<HeaderMap, InternalError> {
     let mut headers = HeaderMap::new();
     let etag = HeaderValue::from_bytes(row.etag.as_ref().as_bytes())
         .map_err(map_feed_response_metadata_failure)?;
     headers.insert(header::ETAG, etag);
-    let last_modified = HeaderValue::from_str(&httpdate::fmt_http_date(last_modified))
+    let last_modified = HeaderValue::from_str(&httpdate::fmt_http_date(last_modified(row)))
         .map_err(map_feed_response_metadata_failure)?;
     headers.insert(header::LAST_MODIFIED, last_modified);
     headers.insert(
@@ -151,6 +142,13 @@ fn cache_headers(
         HeaderValue::from_static("public, max-age=300"),
     );
     Ok(headers)
+}
+
+fn last_modified(row: &FeedCacheRow) -> SystemTime {
+    let Ok(last_modified) = SystemTime::try_from(row.representation_modified_at.value()) else {
+        unreachable!("supported platforms' SystemTime spans UtcInstant's bounds")
+    };
+    last_modified
 }
 
 fn map_feed_response_metadata_failure(
