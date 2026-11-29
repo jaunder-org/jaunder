@@ -215,33 +215,48 @@ def test_it_keeps_to_the_slim_images_grammar() -> None:
     ast.parse(source, feature_version=(3, 12))
 
 
+def test_an_ended_shard_without_a_baseline_is_incomplete(tmp_path: Path) -> None:
+    out = shard(tmp_path, 0)
+    lab = json.loads((out / "outcomes.json").read_text())
+    lab["outcomes"] = lab["outcomes"][1:]
+    (out / "outcomes.json").write_text(json.dumps(lab))
+    shard(tmp_path, 1)
+    assert "`host` 0/2: no single baseline" in judge(tmp_path)[1]
+
+
+@pytest.mark.parametrize(
+    "isolated", [False, True], ids=["inherited-environment", "standard-library"]
+)
 @pytest.mark.parametrize("complete", [True, False])
-def test_the_report_job_runs_it_with_the_standard_library_alone(
-    tmp_path: Path, complete: bool
+def test_the_report_job_runs_it_as_a_module(
+    tmp_path: Path, complete: bool, isolated: bool
 ) -> None:
-    """As on ubuntu-slim: no site-packages, and only this module checked out."""
+    """Isolated, as on ubuntu-slim: no site-packages, and only this module
+    checked out. Otherwise this package runs, for its coverage."""
     results = tmp_path / "results"
     shard(results, 0)
     if complete:
         shard(results, 1)
-    package = tmp_path / "tools" / "dev"
-    package.mkdir(parents=True)
-    source = Path(mutants_report.__file__).parent
-    for module in ("__init__.py", "mutants_report.py"):
-        (package / module).write_text((source / module).read_text())
-    environment = {
-        "PATH": os.environ["PATH"],
-        "PYTHONPATH": str(package.parent),
-        "MATRIX": json.dumps(MATRIX),
-        "PLAN": "success",
-        "PREFLIGHT": "success",
-    }
+    package = Path(mutants_report.__file__).parent
+    flags, environment = [], dict(os.environ)
+    if isolated:
+        sparse = tmp_path / "tools" / "dev"
+        sparse.mkdir(parents=True)
+        for module in ("__init__.py", "mutants_report.py"):
+            (sparse / module).write_text((package / module).read_text())
+        package, flags, environment = sparse, ["-S"], {"PATH": os.environ["PATH"]}
     result = subprocess.run(
-        [sys.executable, "-S", "-m", "dev.mutants_report", str(results)],
+        [sys.executable, *flags, "-m", "dev.mutants_report", str(results)],
         capture_output=True,
         text=True,
         check=False,
-        env=environment,
+        env=environment
+        | {
+            "PYTHONPATH": str(package.parent),
+            "MATRIX": json.dumps(MATRIX),
+            "PLAN": "success",
+            "PREFLIGHT": "success",
+        },
     )
     assert result.returncode == (0 if complete else 1), result
     assert "### mutants" in result.stdout
