@@ -71,7 +71,7 @@ jobs:
           #   storage     2318  165, up to 237 (75)            48    135-194
           #   host        1451  114 (131)                      16        173
           #   jaunder     1154  69, up to 95 (136)             12    111-153
-          #   macros       122  145 (32)                        4         75
+          #   macros       122  165 (122)                       4         84
           #
           #   min/shard = mutants / shards * s/mutant / 60
           #
