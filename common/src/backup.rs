@@ -321,8 +321,8 @@ mod tests {
 
     #[test]
     fn backup_schedule_parse_rejects_patterns_that_would_be_misread() {
-        // A name outside its own field was once read as its number, and a bare weekday
-        // `L` was dropped, leaving a schedule that never ran.
+        // A name means something only in its own field, and a weekday `L` only with the
+        // weekday it is the last of.
         for bad in ["0 0 0 * * JAN", "0 0 0 * MON *", "0 0 0 * * L"] {
             assert!(
                 bad.parse::<BackupSchedule>().is_err(),
