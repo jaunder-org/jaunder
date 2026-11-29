@@ -4004,7 +4004,7 @@ DATE/zone semantics intact. Public-read APIs likewise take an explicit
 `UtcInstant` `now`, preserving ADR-0027's visibility behavior. Direct
 first-party Chrono and chrono-tz dependencies and uses are removed. Chrono may
 remain transitively through unavoidable third-party implementation dependencies,
-including the current non-protocol roots `croner` and `tokio-cron-scheduler`
+including the current non-protocol root `tokio-cron-scheduler`
 ([Jiff time model](adr/0182-jiff-time-model.md)).
 
 **URLs.** The `url` crate is the sanctioned absolute-URL parser and normalizer,

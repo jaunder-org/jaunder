@@ -320,6 +320,25 @@ mod tests {
     }
 
     #[test]
+    fn backup_schedule_parse_rejects_patterns_that_would_be_misread() {
+        // A name outside its own field was once read as its number, and a bare weekday
+        // `L` was dropped, leaving a schedule that never ran.
+        for bad in ["0 0 0 * * JAN", "0 0 0 * MON *", "0 0 0 * * L"] {
+            assert!(
+                bad.parse::<BackupSchedule>().is_err(),
+                "{bad} should be rejected"
+            );
+        }
+        // The same tokens stay valid where they mean something.
+        for good in ["0 0 0 * JAN MON", "0 0 0 L * *"] {
+            assert!(
+                good.parse::<BackupSchedule>().is_ok(),
+                "{good} should be accepted"
+            );
+        }
+    }
+
+    #[test]
     fn backup_schedule_error_separates_detailed_user_and_redacted_telemetry_surfaces() {
         let error = "not a cron".parse::<BackupSchedule>().unwrap_err();
         let user_message = error.user_message();
