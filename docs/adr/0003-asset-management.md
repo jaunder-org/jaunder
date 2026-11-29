@@ -27,12 +27,12 @@ into the server binary.
 - Dedicated Axum handlers serve these files from the binary, including ETag and
   conditional-request support (via `axum-embed`).
 
-  > **Annotation (2026-11-29).** The `axum-embed` detail is retired. #1695
-  > ([ADR-0235](0235-unified-theme-and-application-assets.md)) replaced these
-  > handlers with shared digest-addressed delivery, which kept ETag and
-  > conditional-request support, and #2202 removed the then-unused dependency.
-  > The embedding decision is unchanged. Current behavior:
-  > [ARCHITECTURE.md](../ARCHITECTURE.md).
+  > **Annotation (2026-11-29).** As of #2202, the `axum-embed` detail had been
+  > retired. #1695 ([ADR-0235](0235-unified-theme-and-application-assets.md))
+  > had replaced these handlers with shared digest-addressed delivery, which
+  > kept ETag and conditional-request support, and #2202 removed the then-unused
+  > dependency. The embedding decision remained unchanged. Current behavior:
+  > [ARCHITECTURE.md](../ARCHITECTURE.md#shared-styling-asset-lifecycle).
 
 - Theme switching is handled via a `data-theme` attribute on the HTML shell.
 - User-uploadable stylesheets remain architecturally distinct and are served
