@@ -5773,7 +5773,7 @@ automation: ADR promotion, the compile cache, performance baselines and
 scheduled workflows. `next` carries later work and is not tied to a version.
 `main` merges into `next` through pull requests, and `next` reaches `main` only
 at convergence. A milestone's `Base:` line decides where its issues land
-([integration branches decision](adr/drafts/main-and-next-integration-branches.md)).
+([integration branches decision](adr/0281-main-and-next-integration-branches.md)).
 
 **Landing changes: the merge queue and its observer.** `main` is behind a GitHub
 merge queue ([ADR-0077](adr/0077-adopt-github-merge-queue.md)), and `next` needs

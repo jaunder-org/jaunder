@@ -370,7 +370,7 @@ local fail-fast behavior does not weaken their verdicts.
 carries later work and is not tied to a version number. Changes flow from `main`
 to `next` by merge; `next` reaches `main` only at convergence, after `main`'s
 line has its own release branch
-([integration branches decision](docs/adr/drafts/main-and-next-integration-branches.md)).
+([integration branches decision](docs/adr/0281-main-and-next-integration-branches.md)).
 
 - **Base.** Each open milestone's description has one `Base: main` or
   `Base: next` line, and an issue takes its milestone's base. This takes effect

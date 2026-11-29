@@ -97,7 +97,7 @@ newly-required check is picked up without one either.
 
 _Amended by #2204:_ the rules read, and the queue branches matched, became those
 of the pull request's base, which the first snapshot fixes
-([integration branches decision](drafts/main-and-next-integration-branches.md)).
+([integration branches decision](0281-main-and-next-integration-branches.md)).
 
 ### 4. Observing and acting are separate commands; running `land` is the approval
 
