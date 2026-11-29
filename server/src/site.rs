@@ -6,7 +6,7 @@
 //! This replaces the disk `ServeDir::new(&site_root)` fallback, so a released
 //! binary serves its own client with no external files.
 //!
-//! `axum-embed`'s `ServeEmbed` does no `Accept-Encoding` negotiation, so
+//! `rust-embed` embeds files and looks them up but serves no HTTP, so
 //! [`serve_site`] is a small custom handler: it negotiates br/gzip/identity
 //! against the embedded precompressed variants, sets `Content-Type` from the
 //! *logical* path, emits a per-representation `ETag`, and honors
