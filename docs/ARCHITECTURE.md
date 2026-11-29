@@ -2975,7 +2975,7 @@ timeout. No administration secret or network control channel exists
 provisioning. System and custom styling share persistent content eligibility;
 custom Theme Packages remain scoped rather than arbitrary global stylesheets.
 
-`ServeEmbed` does no `Accept-Encoding` negotiation, so `site::serve_site` is a
+`rust-embed` only looks embedded files up, so `site::serve_site` is a
 hand-written handler: it picks Brotli, gzip, or identity bytes against the
 embedded variants and derives `Content-Type` from the logical runtime asset.
 Every manifest-backed `/pkg/` response, including `304`, carries
@@ -4004,8 +4004,8 @@ DATE/zone semantics intact. Public-read APIs likewise take an explicit
 `UtcInstant` `now`, preserving ADR-0027's visibility behavior. Direct
 first-party Chrono and chrono-tz dependencies and uses are removed. Chrono may
 remain transitively through unavoidable third-party implementation dependencies,
-including the current non-protocol roots `axum-embed`, `croner`, and
-`tokio-cron-scheduler` ([Jiff time model](adr/0182-jiff-time-model.md)).
+including the current non-protocol roots `croner` and `tokio-cron-scheduler`
+([Jiff time model](adr/0182-jiff-time-model.md)).
 
 **URLs.** The `url` crate is the sanctioned absolute-URL parser and normalizer,
 and it is a direct dependency of `common` (`common/Cargo.toml:24`) — which means
