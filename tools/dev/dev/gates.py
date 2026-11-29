@@ -292,20 +292,33 @@ def _bundle_environment(bundle: str) -> dict[str, str]:
     }
 
 
+def test_environment(bundle: str) -> dict[str, str]:
+    """What the workspace's tests need: the CSR bundle and the image worker."""
+    return {
+        **_bundle_environment(bundle),
+        "JAUNDER_TEST_EXECUTABLE": str(Path.cwd() / "target/debug/jaunder"),
+    }
+
+
 def _cargo_step(name: str, argv: list[str], bundle: str) -> Step:
     """A Cargo step of test-local, against the CSR bundle at `bundle`."""
 
     def step() -> None:
-        environment = {
-            **_bundle_environment(bundle),
-            "JAUNDER_TEST_EXECUTABLE": str(Path.cwd() / "target/debug/jaunder"),
-        }
-        steps.run(name, argv, environment=environment, compiles=True)
+        steps.run(name, argv, environment=test_environment(bundle), compiles=True)
 
     return step
 
 
-def _against_csr_bundle(body: Callable[[str], Declaration]) -> Declaration:
+def image_worker(bundle: str) -> Step:
+    """Builds the application worker that storage and seeding tests start."""
+    return _cargo_step(
+        "image-worker",
+        ["cargo", "build", "--locked", "-p", "jaunder", "--bin", "jaunder"],
+        bundle,
+    )
+
+
+def against_csr_bundle(body: Callable[[str], Declaration]) -> Declaration:
     """`body`'s steps against a verified CSR bundle, under the host-artifacts lock.
 
     JAUNDER_CSR_BUNDLE_DIR names a bundle to use instead of building one;
@@ -345,20 +358,15 @@ def test_local(nextest_args: tuple[str, ...] = ()) -> Declaration:
         )
         selection = nextest_args or ("--workspace",)
         return (
-            # Storage and seeding tests start the application worker, so it
-            # is built even when nextest selects only storage.
-            _cargo_step(
-                "image-worker",
-                ["cargo", "build", "--locked", "-p", "jaunder", "--bin", "jaunder"],
-                root,
-            ),
+            # Built even when nextest selects only storage.
+            image_worker(root),
             *nextest_build,
             _cargo_step(
                 "nextest", ["pg-run", "cargo", "nextest", "run", *selection], root
             ),
         )
 
-    return _against_csr_bundle(body)
+    return against_csr_bundle(body)
 
 
 # Where the host coverage producer writes, as Nix's producer writes `$out`.
@@ -422,7 +430,7 @@ def coverage_local() -> Declaration:
             ),
         )
 
-    return _against_csr_bundle(body)
+    return against_csr_bundle(body)
 
 
 def platform_contract() -> Declaration:

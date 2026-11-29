@@ -15,8 +15,8 @@
 # it still listed host/src/metrics.rs as 21 survivors months after commit
 # ee9a34d5 killed all of them. Anything derived from a fixed point in history
 # rots the same way. This re-derives from the newest scan every time it runs,
-# and callers are expected to confirm each file with verify.sh before working
-# it — a file fixed since the scan comes back missed=0 and drops out by itself.
+# and callers are expected to confirm each file with `dev mutants-verify` before
+# working it — a file fixed since the scan comes back missed=0 and drops out by itself.
 set -euo pipefail
 
 REPO="jaunder-org/jaunder"

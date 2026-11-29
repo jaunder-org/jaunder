@@ -184,7 +184,7 @@ in
   # The scheduled mutation-testing job, and nothing else. `cargo-mutants`
   # stays out of `ciInputs` on purpose: the jobs that enter `.#ci` never
   # run mutants. This shell is `ciInputs` plus that one
-  # tool, so the weekly job gets it without the pull-request path paying
+  # tool, so the monthly job gets it without the pull-request path paying
   # for it. See .github/workflows/mutants.yml.
   mutants = pkgs.mkShell (shellEnv // { buildInputs = ciInputs ++ [ pkgs.cargo-mutants ]; });
   # Full interactive shell for local development.

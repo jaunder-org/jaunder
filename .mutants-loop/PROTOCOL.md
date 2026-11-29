@@ -3,9 +3,9 @@
 Two halves, and they are now separated.
 
 **Finding** survivors is CI's job: `.github/workflows/mutants.yml` scans all
-five packages weekly (incremental) and monthly (full audit), with a real
-PostgreSQL cluster, and fails the run on any survivor or timeout. Nothing local
-needs to discover anything.
+five packages monthly, every mutant, with a real PostgreSQL cluster, and fails
+the run on any survivor, timeout or incomplete shard. Nothing local needs to
+discover anything.
 
 **Killing** them is the grind, one file at a time, driven by the
 `jaunder-mutants` skill. This file is the reference behind it: why the flags are
@@ -51,7 +51,7 @@ Then **confirm against the working tree before touching anything**, because the
 scan is by definition older than your checkout:
 
 ```bash
-traced-run -- .mutants-loop/verify.sh <package> <file>
+traced-run -- dev mutants-verify <package> <file>
 ```
 
 A completed, applicable verification of a file fixed since the scan returns
@@ -60,35 +60,37 @@ incomplete evidence fails verification before counts are published; zero
 applicable mutants is not proof that the file is fixed. Do not add a cache to
 speed it up.
 
-`verify.sh` keeps the shared shell producer and delegates evidence validation
-and reporting once, after producer termination, to:
+`dev mutants-verify` runs the producer, then delegates evidence validation and
+reporting once, after producer termination, to:
 
 ```bash
 coverage-check mutants-verify --package <package> --file <file> --output <artifact-directory> --producer-status <status>
 ```
 
 The output root contains `mutants.out/`. Native validation errors and launcher
-failures propagate as nonzero caller exits. `.mutants-loop/verify.sh` runs it
-through `dev coverage-check`, which builds it with locked Cargo from the
-checkout and renders its single JSON report; cold builds are real costs, while
-warm invocations reuse existing Cargo build artifacts.
+failures propagate as nonzero exits. The command holds the checkout's
+host-artifacts lock for the whole scan, so a `dev check` or `dev test-local` in
+the same checkout waits for it.
 
 ## Files here
 
-| File           | Holds                                                  |
-| -------------- | ------------------------------------------------------ |
-| `common.sh`    | the mandatory flags, filter, and TMPDIR — the one copy |
-| `next-work.sh` | what is left, ranked, from the last scheduled CI run   |
-| `verify.sh`    | `verify.sh <pkg> <file>` — did they die?               |
-| `ci-shard.sh`  | one shard of one package, for the CI workflow          |
-| `journal.md`   | append-only record, newest last                        |
+| File           | Holds                                                |
+| -------------- | ---------------------------------------------------- |
+| `next-work.sh` | what is left, ranked, from the last scheduled CI run |
+| `journal.md`   | append-only record, newest last                      |
+
+cargo-mutants itself runs one way, in `tools/dev/dev/mutants.py`:
+
+- `dev mutants-verify <package> <file>`: did they die?
+- `dev mutants-shard <package> <k> <n> <output>`: one shard, for the workflow.
 
 There is deliberately no local whole-package scan any more. `discover.sh`,
 `start-discovery.sh` and `reconcile.sh` are gone: discovery is what the
 scheduled workflow does, on better hardware, against every package, with a real
-PostgreSQL cluster, and with its own completeness check (the report job requires
-`outcomes.json` from every shard and fails on a count mismatch). Running a
-second, weaker copy locally only created a second answer that could disagree.
+PostgreSQL cluster, and with its own completeness check
+(`tools/dev/dev/mutants_report.py`: every planned shard must have a passing
+baseline, a finished run and one result per listed mutant). Running a second,
+weaker copy locally only created a second answer that could disagree.
 
 ## The unit of work is one FILE
 
@@ -124,42 +126,24 @@ production, skip it.
 
 ## How to invoke cargo-mutants here
 
-**Use `verify.sh`.** It shares `common.sh` with `ci-shard.sh`, so a local answer
-and a CI answer cannot disagree. This section is why those settings exist, so
-you do not "simplify" one away. Every one was learned by getting a wrong answer,
-not an error.
+**Use `dev mutants-verify`.** It shares its invocation with `dev mutants-shard`,
+so a local answer and a CI answer cannot disagree. This section is why those
+settings exist, so you do not "simplify" one away. Every one was learned by
+getting a wrong answer, not an error.
+
+- **test-local's environment.** The CSR bundle, the image worker and a throwaway
+  PostgreSQL cluster. The baseline tests only the mutated package, but each
+  mutant is tested against the whole workspace, so a test that fails for want of
+  its environment makes **every** mutant look caught. That hid every survivor in
+  `common`, `host` and `macros` until #2183; "killed" records from before it are
+  suspect. The workflow's preflight job runs `dev test-local` first for this
+  reason. The worker is the unmutated checkout's binary, so a mutation that
+  matters only inside it is never seen.
 
 - `--test-tool nextest`. Under plain `cargo test` the `host` crate's metrics
   tests share one process and a global recorder, so the **unmutated baseline
   fails** and cargo-mutants skips the entire package. nextest gives each test
   its own process, which is what the repo's own gate uses.
-
-- `-- -E "$MUTANTS_FILTER"`, whose value depends on whether a PostgreSQL cluster
-  is running. `MUTANTS_WITH_POSTGRES` is the one switch, and it moves **two**
-  things together:
-
-  | `MUTANTS_WITH_POSTGRES`     | test filter                                | `storage/src/postgres` |
-  | --------------------------- | ------------------------------------------ | ---------------------- |
-  | unset / `0` (a workstation) | `not test(/(?i)postgres\|backup_interop/)` | excluded from mutation |
-  | `1` (CI, under `pg-run`)    | `all()`                                    | mutated                |
-
-  They move together because they are one decision. Filtering the postgres tests
-  away while still mutating the code they cover reports every one of those
-  mutants as MISSED — noise wearing a survivor's name.
-
-  **Consequence for the grind:** survivors in `storage/src/postgres/**` were
-  found by CI with a real cluster and **cannot be reproduced by a bare
-  `verify.sh`** — it fails verification with no applicable mutants, rather than
-  proving that the file is fixed. Work them under a cluster:
-
-  ```bash
-  pg-run env MUTANTS_WITH_POSTGRES=1 .mutants-loop/verify.sh storage <file>
-  ```
-
-  - **Keep the `(?i)`.** A plain `test(postgres)` matches `case_2_postgres` but
-    not `backend_2_Backend__Postgres`.
-  - **Keep `backup_interop`.** `backup_round_trips_full_cycle_across_backends`
-    calls `unique_postgres_url()` directly, so its name never says postgres.
 
 - `--test-workspace true`. **Without this the tool reports mutants as surviving
   in code that was never compiled.** Several crates gate real functionality
@@ -174,11 +158,20 @@ not an error.
   about this at the doctests derivation: "`--workspace` is load-bearing, not
   incidental".
 
-- **`TMPDIR` on the big disk**, which `common.sh` exports. cargo-mutants copies
-  the tree per job and builds it there; the default `/tmp` is a 16 GB tmpfs, and
-  a workspace build killed a 51-minute run at mutant 70 of 71 with `ENOSPC`.
-  This is the flag most easily lost by typing a command by hand — which is the
-  main reason not to.
+- `--timeout 900`. A hosted runner needs about 300 s for a whole-workspace pass,
+  so a tighter limit reports survivors as timeouts.
+
+- `--sharding round-robin` (shards only). Neighbouring mutants are similarly
+  slow, so consecutive slices give one shard all of a slow file.
+
+- **No `--iterate`.** It drops the mutants a shard's own history caught before
+  slicing, so shards with different histories stop partitioning the package.
+
+- **`TMPDIR` on the big disk** (`TMPDIR_MUTANTS` overrides it). cargo-mutants
+  copies the tree per job and builds it there; the default `/tmp` is a 16 GB
+  tmpfs, and a workspace build killed a 51-minute run at mutant 70 of 71 with
+  `ENOSPC`. This is the flag most easily lost by typing a command by hand —
+  which is the main reason not to.
 
 **A baseline failure is silent-looking.** cargo-mutants prints
 `ERROR cargo test failed in an unmutated tree` and exits 4, having tested
@@ -187,7 +180,7 @@ tests.
 
 **A timeout is a hole, not a result.** Neither caught nor missed — never
 examined, while the summary still reads "0 missed". That is how `storage` looked
-fine at 159 timeouts. CI and local `verify.sh` fail on any timeout for this
+fine at 159 timeouts. CI and `dev mutants-verify` fail on any timeout for this
 reason. Resolve the incomplete measurement before reading authoritative counts.
 
 **Exit codes and artifacts must agree.** In cargo-mutants 27.1.0, 0 means

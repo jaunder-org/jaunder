@@ -20,6 +20,7 @@ from dev import (
     gates,
     issues,
     keep,
+    mutants,
     perf,
     pr_land,
     pr_watch,
@@ -254,6 +255,27 @@ _forwarding(
     _one_step(forwarding.coverage_check),
     "Manual coverage evidence tools: probe-source | wasm-probe | wasm-measure.",
 )
+
+
+@cli.command("mutants-shard")
+@click.argument("package")
+@click.argument("shard", type=int)
+@click.argument("shards", type=int)
+@click.argument("output")
+def mutants_shard(package: str, shard: int, shards: int, output: str) -> None:
+    """Scan slice SHARD (from 0) of SHARDS of PACKAGE's mutants into OUTPUT.
+
+    Fails on incomplete evidence; the workflow's report judges survivors.
+    """
+    _gate(lambda: mutants.shard(package, shard, shards, output))
+
+
+@cli.command("mutants-verify")
+@click.argument("package")
+@click.argument("file")
+def mutants_verify(package: str, file: str) -> None:
+    """Scan the mutants of FILE in PACKAGE and report which still survive."""
+    _gate(lambda: mutants.verify(package, file))
 
 
 @cli.group("wasm-audit")
