@@ -2,6 +2,7 @@
 //! one run at a time, drained on shutdown (`docs/adr/drafts/scheduled-worker-loop.md`).
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use host::error::{self, ErrorClass, ErrorKind, SwallowedSource};
@@ -59,14 +60,15 @@ pub(crate) struct ScheduledWorkerGuard {
 impl ScheduledWorkerGuard {
     /// Runs `work` whenever `timing` is due, until stopped. A panicking run is
     /// reported under `context` and does not end the worker.
-    pub(crate) fn spawn<T, W, F>(context: &'static str, mut timing: T, mut work: W) -> Self
+    pub(crate) fn spawn<T, W, F>(context: &'static str, mut timing: T, work: W) -> Self
     where
         T: Timing,
-        W: FnMut() -> F + Send + 'static,
+        W: Fn() -> F + Send + Sync + 'static,
         F: Future<Output = ()> + Send + 'static,
     {
         let stop = CancellationToken::new();
         let stopped = stop.clone();
+        let work = Arc::new(work);
         let task = tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -76,7 +78,8 @@ impl ScheduledWorkerGuard {
                 }
                 // Outside the select: an admitted run finishes before stop is
                 // observed. Its own task contains a panic.
-                report_panic(context, tokio::spawn(work())).await;
+                let work = Arc::clone(&work);
+                report_panic(context, tokio::spawn(async move { work().await })).await;
             }
         });
         Self {
@@ -106,8 +109,8 @@ impl Drop for ScheduledWorkerGuard {
     }
 }
 
-/// Awaits a task whose only failure is a panic. The panic text is arbitrary, so
-/// it is not exported.
+/// Awaits a task that nothing aborts, so its only failure is a panic. The panic
+/// text is arbitrary, so it is not exported.
 async fn report_panic(
     context: &'static str,
     task: impl Future<Output = Result<(), tokio::task::JoinError>>,
@@ -125,7 +128,7 @@ async fn report_panic(
 #[cfg(test)]
 mod tests {
     use std::sync::{
-        Arc, Mutex,
+        Mutex,
         atomic::{AtomicUsize, Ordering},
     };
 
@@ -173,11 +176,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn stop_wins_over_a_time_already_due() {
-        let (guard, runs) = recording(Duration::ZERO, Duration::ZERO);
-        guard.stop();
-        time::sleep(PERIOD * 3).await;
-        guard.shutdown().await;
-        assert!(runs.lock().unwrap().is_empty());
+        // Repeated, because without the bias a tie would go either way.
+        for _ in 0..64 {
+            let (guard, runs) = recording(Duration::ZERO, Duration::ZERO);
+            guard.stop();
+            time::sleep(PERIOD * 3).await;
+            guard.shutdown().await;
+            assert!(runs.lock().unwrap().is_empty());
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -191,6 +197,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn shutdown_of_an_idle_worker_does_not_wait_for_its_next_time() {
         let (guard, _runs) = recording(PERIOD, Duration::ZERO);
+        // Let the worker begin its wait.
+        time::sleep(Duration::from_secs(1)).await;
         let before = Instant::now();
         guard.shutdown().await;
         assert!(before.elapsed() < Duration::from_secs(1));
@@ -271,19 +279,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_with_no_further_run_stays_idle_until_shutdown() {
-        let guard = ScheduledWorkerGuard::spawn("server.test.run", Never, || async {
-            unreachable!("nothing is due")
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let guard = ScheduledWorkerGuard::spawn("server.test.run", Never, move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(())
         });
         tokio::task::yield_now().await;
         guard.shutdown().await;
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn a_panic_in_the_loop_is_reported_at_shutdown() {
         let (trace, output) = trace_capture();
-        let guard = ScheduledWorkerGuard::spawn("server.test.run", Panics, || async {
-            unreachable!("nothing is due")
-        });
+        let guard =
+            ScheduledWorkerGuard::spawn("server.test.run", Panics, || std::future::ready(()));
         tokio::task::yield_now().await;
         guard.shutdown().await;
         drop(trace);

@@ -100,7 +100,7 @@ impl BackupRunner {
 
     /// Runs one backup for a trigger nobody awaits: waits its turn behind any
     /// backup in progress, skips when no destination is saved, and reports and
-    /// swallows a failure so it never tears down the scheduler or the stop.
+    /// swallows a failure so it never tears down the worker or the stop.
     pub(crate) async fn run_unattended(&self, trigger: BackupTrigger) {
         let _slot = self.wait_for_run_slot().await;
         match self.run_once(trigger).await {
@@ -205,24 +205,32 @@ struct BackupTimes<C> {
     last: Option<UtcInstant>,
 }
 
+impl<C> BackupTimes<C>
+where
+    C: Fn() -> UtcInstant,
+{
+    fn next_run(&self) -> Option<UtcInstant> {
+        let now = (self.clock)();
+        let Some(last) = self.last else {
+            return self.schedule.next_after(now);
+        };
+        if let Some(missed) = self.schedule.next_after(last)
+            && missed <= now
+        {
+            tracing::warn!(%missed, "scheduled backup times skipped");
+        }
+        self.schedule.next_after(last.max(now))
+    }
+}
+
 impl<C> Timing for BackupTimes<C>
 where
     C: Fn() -> UtcInstant + Send + 'static,
 {
     async fn due(&mut self) -> bool {
-        let now = (self.clock)();
-        if let Some(Ok(missed)) = self.last.map(|last| self.schedule.next_after(last))
-            && missed <= now
-        {
-            tracing::warn!(%missed, "scheduled backup times skipped");
-        }
-        let after = self.last.map_or(now, |last| last.max(now));
-        let next = match self.schedule.next_after(after) {
-            Ok(next) => next,
-            Err(error) => {
-                tracing::warn!(%error, "scheduled backups are idle");
-                return false;
-            }
+        let Some(next) = self.next_run() else {
+            tracing::warn!("scheduled backups are idle: the schedule has no future run");
+            return false;
         };
         // A forward clock change ends the wait at the next recheck; a backward
         // one only lengthens it.
@@ -762,11 +770,11 @@ mod tests {
     #[tokio::test]
     async fn backup_worker_disabled_without_destination_path() {
         let fixture = RunnerFixture::new().await;
-        let scheduler = start_backup_worker(fixture.runner.clone())
+        let worker = start_backup_worker(fixture.runner.clone())
             .await
             .expect("worker start");
 
-        assert!(scheduler.is_none());
+        assert!(worker.is_none());
     }
 
     #[tokio::test]
@@ -779,11 +787,11 @@ mod tests {
             .save(SiteConfigKey::BackupSchedule, "0 0 0 1 1 *")
             .await;
 
-        let scheduler = start_backup_worker(fixture.runner.clone())
+        let worker = start_backup_worker(fixture.runner.clone())
             .await
             .expect("worker start");
 
-        assert!(scheduler.is_some());
+        assert!(worker.is_some());
     }
 
     #[tokio::test]
@@ -795,10 +803,10 @@ mod tests {
             .save(SiteConfigKey::BackupSchedule, "*/1 * * * * *")
             .await;
 
-        let scheduler = start_backup_worker(fixture.runner.clone())
+        let worker = start_backup_worker(fixture.runner.clone())
             .await
             .expect("worker start")
-            .expect("scheduler enabled");
+            .expect("worker enabled");
 
         let mut found_manifest = false;
         for _ in 0..30 {
@@ -813,7 +821,7 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        scheduler.shutdown().await;
+        worker.shutdown().await;
 
         assert!(found_manifest, "scheduled backup did not run");
     }
@@ -934,7 +942,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn backup_worker_starts_with_schedules_that_once_stopped_it_or_never_run() {
+    async fn backup_worker_starts_with_a_last_weekday_schedule_and_with_one_that_never_runs() {
         for (schedule, idle) in [("0 0 0 LW * *", false), ("0 0 0 30 2 *", true)] {
             let fixture = RunnerFixture::new().await;
             fixture

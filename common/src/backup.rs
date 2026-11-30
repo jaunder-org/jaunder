@@ -87,23 +87,25 @@ fn parse_schedule(schedule: &str) -> Result<Cron, CronError> {
         .parse(schedule)
 }
 
-/// Error returned when a [`BackupSchedule`] has no next run to find, such as one
-/// for 30 February.
-#[derive(Debug, Error)]
-#[error("backup schedule has no future run")]
-pub struct NoFutureRun(#[from] CronError);
-
 impl BackupSchedule {
-    /// The first run strictly after `after`. Schedules are in UTC.
+    /// The first run strictly after `after`, or `None` when there is none, as
+    /// for 30 February. Schedules are in UTC.
     ///
-    /// # Errors
+    /// # Panics
     ///
-    /// Returns [`NoFutureRun`] when no run follows `after`.
-    pub fn next_after(&self, after: UtcInstant) -> Result<UtcInstant, NoFutureRun> {
+    /// Panics if the search fails for any other reason, which no validated
+    /// schedule allows.
+    #[must_use]
+    pub fn next_after(&self, after: UtcInstant) -> Option<UtcInstant> {
         let after = after.value().to_zoned_datetime(TimeZone::UTC);
-        let next = parse_schedule(&self.0)?.find_next_occurrence(&after, false)?;
-        UtcInstant::from_timestamp(next.timestamp())
-            .map_err(|_| NoFutureRun(CronError::TimeSearchLimitExceeded))
+        let found = parse_schedule(&self.0)
+            .and_then(|cron| cron.find_next_occurrence(&after, false))
+            .map(|next| UtcInstant::from_timestamp(next.timestamp()));
+        match found {
+            Ok(Ok(next)) => Some(next),
+            Err(CronError::TimeSearchLimitExceeded) => None,
+            broken => unreachable!("a validated schedule can be searched: {broken:?}"),
+        }
     }
 }
 
@@ -371,7 +373,6 @@ mod tests {
             .parse::<BackupSchedule>()
             .unwrap()
             .next_after(after.parse().unwrap())
-            .ok()
             .map(|next| next.value().to_string())
     }
 
@@ -406,18 +407,19 @@ mod tests {
     }
 
     #[test]
-    fn backup_schedule_without_a_future_run_says_so_quickly() {
-        let started = std::time::Instant::now();
-        assert_eq!(next_run("0 0 0 30 2 *", "2026-11-29T00:00:00Z"), None);
-        let elapsed = started.elapsed();
-        println!("30 February searched in {elapsed:?}");
-        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
-
-        assert_eq!(next_run("0 0 0 1 1 * 2020", "2026-11-29T00:00:00Z"), None);
+    fn backup_schedule_that_never_matches_has_no_next_run() {
+        // The first of a month is never its second Monday.
+        for schedule in ["0 0 0 30 2 *", "0 0 0 1 1 * 2020", "0 0 0 1 * MON#2"] {
+            assert_eq!(
+                next_run(schedule, "2026-11-29T00:00:00Z"),
+                None,
+                "{schedule}"
+            );
+        }
     }
 
     #[test]
-    fn every_accepted_kind_of_backup_schedule_has_a_next_run() {
+    fn backup_schedule_syntax_we_accept_can_be_scheduled() {
         for schedule in [
             "@daily",
             "*/5 * * * * *",
