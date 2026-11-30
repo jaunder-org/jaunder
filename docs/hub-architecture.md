@@ -1,21 +1,20 @@
 # Inbound Data Handling & the User-Centered Hub — Design Notes
 
 > **Status: living / durable / high-level.** This is a long-lived design
-> reference — a high-level companion to `ARCHITECTURE.md` / `DESIGN.md` /
-> `ROADMAP.md`, distinct from a short-lived per-issue spec. Edit it as the
-> thinking matures; it is not yet a set of accepted decisions. Discrete
-> implementation slices use committed specs and necessary outlines, deleted
-> after conformance review. Their enduring decisions become ADRs; this living
-> reference remains maintained. Tracked by issue #172.
+> reference — a high-level companion to `ARCHITECTURE.md` / `DESIGN.md`,
+> distinct from a short-lived per-issue spec. Edit it as the thinking matures;
+> it is exploratory, not a set of accepted decisions or a delivery plan (GitHub
+> holds that). Discrete implementation slices use committed specs and necessary
+> outlines, deleted after conformance review. Their enduring decisions become
+> ADRs; this living reference remains maintained. Tracked by issue #172.
 >
 > Started 2026-06-29; web-surface architecture resolved-direction added
 > 2026-06-30 (§4); the web leg's core decision locked 2026-07-01 as **ADR-0040**
 > (leptos-CSR, spike-confirmed — narrows ADR-0002), with the projector/PageSeed
-> implementation in flight (#178/#179, ADR-0041 pending merge). Reconcile with:
-> ADR-0002 (Frontend Framework), ADR-0005 (Unified Content Model), ADR-0010
-> (Multi-Protocol Integration), ADR-0015/0023 (AtomPub serialization / wire
-> extensions), ADR-0020 (Content Visibility and Subscription Model), and
-> `CONTEXT.md` (glossary).
+> design recorded as ADR-0041. Reconcile with: ADR-0002 (Frontend Framework),
+> ADR-0005 (Unified Content Model), ADR-0010 (Multi-Protocol Integration),
+> ADR-0015/0023 (AtomPub serialization / wire extensions), ADR-0020 (Content
+> Visibility and Subscription Model), and `CONTEXT.md` (glossary).
 
 ## 1. Product framing — what Jaunder actually is
 
@@ -104,9 +103,8 @@ What the survey established, in brief:
 > spike-confirmed, narrows ADR-0002). The forcing function — the #173
 > concurrent-SSR reactive-disposal instability — plus the root-cause analysis,
 > the spike evidence, and the rejected alternatives live in that ADR, not here.
-> The projector/PageSeed slice is in flight (#178/#179, ADR-0041 pending merge).
-> The mobile/bindings direction below remains direction-not-ADR until those
-> slices are built.
+> The projector/PageSeed slice is recorded as ADR-0041. The mobile/bindings
+> direction below remains direction-not-ADR until those slices are built.
 
 ### The shape: "SSR the data, not the components"
 

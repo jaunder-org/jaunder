@@ -15,7 +15,7 @@ definitive working hub for humans and agents.
 | [deployment](deployment.md)                                   | Operator guide: deploy, secrets, upgrade, backup, recovery, and limits.               |
 | [TESTING](TESTING.md)                                         | How the testing layers fit together: what each runs and costs, who owns each verdict. |
 | [codebase-audits](codebase-audits.md)                         | Method for finding and remediating accumulated design and maintenance cruft.          |
-| [ROADMAP](ROADMAP.md)                                         | Completed-milestone ledger and direction.                                             |
+| [ROADMAP](ROADMAP.md)                                         | Where the delivery plan lives, and the retired roadmap.                               |
 | [invocation-traces](invocation-traces.md)                     | Capture and inspect local `test-local` Perfetto traces.                               |
 | [observability](observability.md)                             | OpenTelemetry tracing for backend + e2e.                                              |
 | [web-style-guide](web-style-guide.md)                         | Conventions for the `web/` Leptos components and widgets.                             |

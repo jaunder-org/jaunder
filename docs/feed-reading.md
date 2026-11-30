@@ -341,46 +341,15 @@ credentials attach to the **fetch unit**, and fetch-unit identity becomes
 units; same token, one. Secret storage, and redaction in fetch logs/health
 surfaces, are part of the slice.
 
-## 9. Decomposition & sequencing
+## 9. Planned work
 
-Filed 2026-08-11, with native blocked-by links; #282's title and body were
-amended to match (it ends at the archive, and its non-goals now point at the
-issues that own them):
-
-| Issue                                                                                                                              | Blocked by                                          |
-| ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| #282 RSS/Atom ingestion v1 _(ends at the archive, proven by server fns + a minimal add/unfollow UI)_                               | —                                                   |
-| #919 archive → Item derivation _(hub-side: Item shape, adapter home, actors entity, sanitization-at-derivation, re-run machinery)_ | #282; blocks #283's Item-upserts, summaries, search |
-| #920 adaptive polling (§2.2)                                                                                                       | #282                                                |
-| #921 WebSub subscriber (§2.2)                                                                                                      | #282                                                |
-| #922 feed auto-discovery (§3.1)                                                                                                    | #282                                                |
-| #923 interaction-surface discovery (§3.2)                                                                                          | #282                                                |
-| #924 lifecycle & health (§2.7)                                                                                                     | #282                                                |
-| #925 webmention interactions (§6)                                                                                                  | #923                                                |
-
-Milestones: #282 and #919 sit in **Inbound v1** — they are the producer→hub arc
-that epic exists for. The other five are feed machinery **past** that arc, so
-they have an epic of their own, **Web-feed reading (post-v1)**, created
-2026-08-11 for exactly this section's contents.
-
-Doc-only until real (file from the section when picked up): JSON Feed (§2.4),
-full-text scraping / LLM summarization / image proxy / enclosures (§4), search
-(§5), AP interactions / comment-feed display (§6), OPML (§7), authenticated
-feeds (§8).
-
-```
-#282 ──┬── #919 derivation ─┬── #283 Item-upserts ── #285 reader
-       │                    ├── LLM summaries
-       │                    └── search
-       ├── #920 adaptive polling      ├── JSON Feed
-       ├── #921 WebSub                ├── full-text scraping
-       ├── #922 auto-discovery        ├── OPML
-       ├── #924 lifecycle & health    ├── authenticated feeds
-       ├── #923 interaction disc. ─┬── #925 webmention
-       │                           ├── AP interactions (+#286/#287)
-       │                           └── comment-feed display
-       └── image proxy                └── enclosures/media
-```
+The planned slices, their state and their dependencies are in GitHub:
+[First local-first reader](https://github.com/jaunder-org/jaunder/milestone/10),
+[Reliable everyday web-feed reading](https://github.com/jaunder-org/jaunder/milestone/16)
+and
+[Federated publishing and interactions](https://github.com/jaunder-org/jaunder/milestone/26).
+Ideas in §§4–8 that have no issue are exploratory; file one from its section
+when it is picked up.
 
 ## 10. Open questions
 
