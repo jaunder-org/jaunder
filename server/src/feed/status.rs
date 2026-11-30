@@ -122,7 +122,11 @@ fn terminal_outcome(status: &Status) -> Option<Terminal> {
         Status::Pinged(_) => Some(("publication", "completed")),
         Status::DeadLetterRegeneration { .. } => Some(("regeneration", "exhausted")),
         Status::DeadLetterPublication { .. } => Some(("publication", "exhausted")),
-        _ => None,
+        Status::Regenerated(_)
+        | Status::RetryRegeneration { .. }
+        | Status::RetryPublication { .. }
+        | Status::RestartRegeneration(_)
+        | Status::ResetRegeneration(_) => None,
     }
 }
 

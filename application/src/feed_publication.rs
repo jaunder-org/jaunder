@@ -861,6 +861,23 @@ mod tests {
     }
 
     #[test]
+    fn mixed_regeneration_attempts_dead_letter_only_the_spent_rows() {
+        let mut spent = regenerating(2);
+        spent.regeneration_attempts = 6;
+        let mut workflow = Workflow::start(&[regenerating(1), spent]);
+        answer!(workflow, ReadPublisher, ReadPublisher, Err(Failed));
+        recorded!(workflow, Metric::RegenerationExhausted);
+        written!(
+            workflow,
+            Status::DeadLetterRegeneration {
+                ids: vec![id(2)],
+                diagnostic: "publisher snapshot read failed".to_owned(),
+            }
+        );
+        assert_regeneration_retried(workflow, &[1], "publisher snapshot read failed");
+    }
+
+    #[test]
     fn mixed_attempts_dead_letter_first_then_retry_in_attempt_order() {
         let mut rows = [publishing(1), publishing(2), publishing(3), publishing(4)];
         for (row, attempts) in rows.iter_mut().zip([8, 9, 0, 7]) {

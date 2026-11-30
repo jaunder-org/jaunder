@@ -297,19 +297,25 @@ fn record(metric: Metric) {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, sync::Arc, time::Duration};
+    use std::{
+        collections::BTreeMap,
+        pin::pin,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     use super::*;
     use crate::{
-        feed::test_support::{
-            FailingWebSubClient, TerminalWebSubClient, UnexpectedWebSubClient, assert_context_once,
-            cache_row, trace_capture, trace_text,
-        },
+        feed::test_support::{assert_context_once, cache_row, trace_capture, trace_text},
+        feed::worker::FeedWorker,
         websub::NoopWebSubClient,
     };
     use application::{
         Command,
-        feed_publication::{CommitCache, Phase, Row},
+        feed_publication::{CommitCache, Phase, Row, Status, WriteStatus},
     };
     use common::{ids::FeedEventId, tagged_url::HubUrl};
     use opentelemetry_sdk::metrics::{
@@ -326,7 +332,7 @@ mod tests {
             write_scope_with_commit_acknowledgement_loss,
         },
     };
-    use tokio::{sync::Notify, time};
+    use tokio::{runtime::Handle, sync::Notify, task, time};
 
     /// What a session borrows, with every dependency replaceable.
     struct Fixture {
@@ -389,6 +395,65 @@ mod tests {
                 publication_attempts: 0,
             }],
         }
+    }
+
+    struct FailingWebSubClient;
+
+    #[async_trait::async_trait]
+    impl WebSubClient for FailingWebSubClient {
+        async fn send_publish(
+            &self,
+            _hub_url: &HubUrl,
+            _feed_url: &FeedUrl,
+        ) -> Result<(), WebSubError> {
+            Err(WebSubError::Retryable {
+                reason: crate::websub::RetryableWebSubError::Transport(Box::new(
+                    std::io::Error::other("worker WebSub transport failure"),
+                )),
+                retry_after: None,
+            })
+        }
+    }
+
+    struct TerminalWebSubClient;
+
+    #[async_trait::async_trait]
+    impl WebSubClient for TerminalWebSubClient {
+        async fn send_publish(
+            &self,
+            _hub_url: &HubUrl,
+            _feed_url: &FeedUrl,
+        ) -> Result<(), WebSubError> {
+            Err(WebSubError::Terminal {
+                reason: crate::websub::TerminalWebSubError::Http { status: 410 },
+            })
+        }
+    }
+    struct UnexpectedWebSubClient;
+
+    #[async_trait::async_trait]
+    impl WebSubClient for UnexpectedWebSubClient {
+        async fn send_publish(
+            &self,
+            _hub_url: &HubUrl,
+            _feed_url: &FeedUrl,
+        ) -> Result<(), WebSubError> {
+            unreachable!("stale finalization must stop before WebSub publication");
+        }
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "stale finalization must stop before WebSub publication")]
+    async fn unexpected_websub_client_panics_when_called() {
+        UnexpectedWebSubClient
+            .send_publish(
+                &"https://hub.example.test/".parse().expect("valid hub URL"),
+                &"https://example.test/feed.rss"
+                    .parse()
+                    .expect("valid feed URL"),
+            )
+            .await
+            .expect("unexpected client must panic before returning");
     }
 
     /// Holds each ping open until released.
@@ -457,6 +522,281 @@ mod tests {
         assert!(snapshot.feeds.websub_hub_url.is_none());
     }
 
+    /// A real worker's dependencies around one claimed feed event.
+    struct Claimed {
+        env: Arc<TestEnv>,
+        publisher: Arc<PublisherService>,
+        posts: Arc<dyn PostStorage>,
+        feed_cache: Arc<dyn FeedCacheStorage>,
+        websub: Arc<dyn WebSubClient>,
+        statuses: FeedStatusWriter,
+        id: FeedEventId,
+    }
+
+    impl Claimed {
+        async fn new(backend: Backend) -> Self {
+            let env = Arc::new(backend.setup().await);
+            let publisher = publisher(&env);
+            publisher.mutate_hub(Some(&hub())).await.expect("set hub");
+            let events = env.feed_events();
+            let id = run_confirmed(&env.write_scope(), "claim", move |tx| {
+                Box::pin(async move {
+                    events.enqueue(tx, &fp("/feed.rss")).await?;
+                    let claimed = events
+                        .claim_pending_batch(tx, 1, Duration::from_mins(5))
+                        .await?;
+                    Ok::<_, storage::FeedEventError>(claimed[0].id)
+                })
+            })
+            .await;
+            Self {
+                posts: env.posts(),
+                feed_cache: env.feed_cache(),
+                statuses: FeedStatusWriter::new(env.feed_events(), Arc::new(env.write_scope())),
+                websub: Arc::new(UnexpectedWebSubClient),
+                publisher,
+                env,
+                id,
+            }
+        }
+
+        fn session(&self) -> PublicationSession<'_> {
+            PublicationSession::new(
+                fp("/feed.rss"),
+                self.posts.as_ref(),
+                self.feed_cache.as_ref(),
+                &self.publisher,
+                self.websub.as_ref(),
+                &self.statuses,
+            )
+        }
+
+        /// Runs the group until `stop` matches the next effect, unperformed.
+        async fn until(
+            &self,
+            core: &Core<Application>,
+            session: &mut PublicationSession<'_>,
+            stop: fn(&Effect) -> bool,
+        ) -> Effect {
+            let group = group_of(self.id, Phase::Regeneration);
+            let mut effects = VecDeque::from(core.process_event(Event::PublishFeedGroup(group)));
+            loop {
+                let effect = effects.pop_front().expect("the group reaches this effect");
+                if stop(&effect) {
+                    return effect;
+                }
+                effects.extend(session.perform(core, effect).await.expect("no fault"));
+            }
+        }
+
+        /// Touches what a group writes, which any transaction it left open holds.
+        async fn assert_writable(env: &TestEnv) {
+            time::timeout(Duration::from_secs(10), async {
+                env.execute_raw_sql("UPDATE feed_events SET next_attempt_at = next_attempt_at")
+                    .await;
+                env.execute_raw_sql("UPDATE feed_cache SET generated_at = generated_at")
+                    .await;
+            })
+            .await
+            .expect("another connection can write");
+        }
+
+        async fn assert_gate_free(&self) {
+            time::timeout(Duration::from_secs(5), self.publisher.finalization_guard())
+                .await
+                .expect("the gate is free")
+                .expect("gate");
+        }
+
+        /// A worker leaves the row alone until its lease has passed, then pings once.
+        async fn assert_reclaimed_and_pinged_after_the_lease(&self) {
+            let websub = Arc::new(CountingWebSubClient::default());
+            let worker = FeedWorker::new(
+                self.env.posts(),
+                self.env.feed_cache(),
+                Arc::new(self.env.write_scope()),
+                Arc::clone(&self.publisher),
+                self.env.feed_events(),
+                Arc::clone(&websub) as Arc<dyn WebSubClient>,
+            );
+            worker.tick().await;
+            assert_eq!(websub.0.load(Ordering::SeqCst), 0, "the lease still runs");
+            self.env
+                .execute_raw_sql(
+                    "UPDATE feed_events SET claimed_at = '2000-01-01T00:00:00.000000000Z'",
+                )
+                .await;
+            worker.tick().await;
+            assert_eq!(websub.0.load(Ordering::SeqCst), 1, "pinged once");
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingWebSubClient(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl WebSubClient for CountingWebSubClient {
+        async fn send_publish(&self, _hub: &HubUrl, _feed: &FeedUrl) -> Result<(), WebSubError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_hub_change_before_the_commit_makes_the_group_stale(#[case] backend: Backend) {
+        let claimed = Claimed::new(backend).await;
+        let core = Core::new();
+        let mut session = claimed.session();
+        let acquire = claimed
+            .until(&core, &mut session, |effect| {
+                matches!(effect, Effect::AcquireGate(_))
+            })
+            .await;
+        claimed
+            .publisher
+            .mutate_hub(None)
+            .await
+            .expect("remove hub");
+        let mut effects = VecDeque::from([acquire]);
+        while let Some(effect) = effects.pop_front() {
+            effects.extend(session.perform(&core, effect).await.expect("no fault"));
+        }
+        assert_eq!(core.view(), Progress::Finished);
+        drop(session);
+
+        claimed.assert_gate_free().await;
+        let cached = claimed.feed_cache.get(&fp("/feed.rss")).await;
+        assert!(cached.expect("read").is_none(), "nothing was committed");
+        let claimable = claimed
+            .env
+            .feed_events()
+            .claimable_count(Duration::from_mins(5))
+            .await;
+        assert_eq!(claimable.expect("count"), 1, "the row is pending again");
+    }
+
+    #[apply(backends)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_connection_writes_during_a_render(#[case] backend: Backend) {
+        let mut claimed = Claimed::new(backend).await;
+        let env = Arc::clone(&claimed.env);
+        let mut posts = MockPostStorage::new();
+        posts
+            .expect_list_published_in_window()
+            .times(1)
+            .returning(move |_, _, _, _| {
+                task::block_in_place(|| {
+                    Handle::current().block_on(Claimed::assert_writable(&env));
+                });
+                Ok(vec![])
+            });
+        claimed.posts = Arc::new(posts);
+        let core = Core::new();
+        let mut session = claimed.session();
+        claimed
+            .until(&core, &mut session, |effect| {
+                matches!(effect, Effect::AcquireGate(_))
+            })
+            .await;
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn another_connection_writes_during_a_gate_wait(#[case] backend: Backend) {
+        let claimed = Claimed::new(backend).await;
+        let holder = claimed.publisher.finalization_guard().await.expect("gate");
+        let core = Core::new();
+        let mut session = claimed.session();
+        let acquire = claimed
+            .until(&core, &mut session, |effect| {
+                matches!(effect, Effect::AcquireGate(_))
+            })
+            .await;
+        {
+            let mut waiting = pin!(session.perform(&core, acquire));
+            let waited = time::timeout(Duration::from_millis(100), &mut waiting).await;
+            assert!(waited.is_err(), "the group waits for the gate");
+            Claimed::assert_writable(&claimed.env).await;
+            drop(holder);
+            let effects = waiting.await.expect("no fault");
+            assert!(matches!(effects[..], [Effect::CommitCache(_)]));
+        }
+        drop(session);
+        claimed.assert_gate_free().await;
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn another_connection_writes_during_a_ping(#[case] backend: Backend) {
+        let mut claimed = Claimed::new(backend).await;
+        let held = Arc::new(HeldWebSubClient::default());
+        claimed.websub = held.clone();
+        let during_ping = async {
+            held.started.notified().await;
+            Claimed::assert_writable(&claimed.env).await;
+            held.release.notify_one();
+        };
+        tokio::join!(
+            claimed
+                .session()
+                .run(group_of(claimed.id, Phase::Regeneration)),
+            during_ping
+        );
+        claimed.assert_gate_free().await;
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_group_abandoned_before_it_is_marked_regenerated_is_reclaimed(
+        #[case] backend: Backend,
+    ) {
+        let claimed = Claimed::new(backend).await;
+        let core = Core::new();
+        let mut session = claimed.session();
+        claimed
+            .until(&core, &mut session, |effect| {
+                matches!(effect, Effect::WriteStatus(_))
+            })
+            .await;
+        drop((session, core));
+        claimed.assert_gate_free().await;
+        claimed.assert_reclaimed_and_pinged_after_the_lease().await;
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_group_abandoned_before_its_ping_is_reclaimed(#[case] backend: Backend) {
+        let claimed = Claimed::new(backend).await;
+        let core = Core::new();
+        let mut session = claimed.session();
+        claimed
+            .until(&core, &mut session, |effect| {
+                matches!(effect, Effect::Ping(_))
+            })
+            .await;
+        drop((session, core));
+        claimed.assert_gate_free().await;
+        claimed.assert_reclaimed_and_pinged_after_the_lease().await;
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_group_cancelled_during_its_ping_frees_the_gate(#[case] backend: Backend) {
+        let mut claimed = Claimed::new(backend).await;
+        let held = Arc::new(HeldWebSubClient::default());
+        claimed.websub = held.clone();
+        tokio::select! {
+            () = claimed
+                .session()
+                .run(group_of(claimed.id, Phase::Regeneration)) => {
+                unreachable!("the ping is never released")
+            }
+            () = held.started.notified() => {}
+        }
+        claimed.assert_gate_free().await;
+    }
+
     #[apply(backends)]
     #[tokio::test]
     async fn a_generation_changed_after_the_snapshot_is_stale(#[case] backend: Backend) {
@@ -478,10 +818,10 @@ mod tests {
         assert!(matches!(session.commit_cache().await, Ok(Ok(Fence::Stale))));
     }
 
-    // guard:no-backend — mock publisher supplies a stale generation.
+    #[apply(backends)]
     #[tokio::test]
-    async fn a_stale_group_restarts_without_a_ping() {
-        let env = Backend::Sqlite.setup().await;
+    async fn a_stale_group_restarts_without_a_ping(#[case] backend: Backend) {
+        let env = backend.setup().await;
         let snapshot = publisher(&env).snapshot().await.expect("snapshot");
         let mut publisher_storage = MockPublisherStorage::new();
         publisher_storage
@@ -740,8 +1080,11 @@ mod tests {
         type ViewModel = Progress;
         type Effect = Effect;
 
-        fn update(&self, _event: Event, _model: &mut ()) -> Command<Effect, Event> {
-            (self.0)()
+        fn update(&self, event: Event, _model: &mut ()) -> Command<Effect, Event> {
+            match event {
+                Event::PublishFeedGroup(_) => (self.0)(),
+                Event::Finished => Command::done(),
+            }
         }
 
         fn view(&self, _model: &()) -> Progress {
@@ -781,6 +1124,50 @@ mod tests {
         }
     }
 
+    // guard:no-backend — mock storage.
+    #[tokio::test]
+    async fn effects_are_performed_in_the_order_they_were_emitted() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let mut events = MockFeedEventStorage::new();
+        let log = Arc::clone(&written);
+        events
+            .expect_mark_regenerated()
+            .times(1)
+            .returning(move |_, _| {
+                log.lock().expect("log").push("regenerated");
+                Ok(())
+            });
+        let log = Arc::clone(&written);
+        events
+            .expect_mark_pinged()
+            .times(1)
+            .returning(move |_, _, _| {
+                log.lock().expect("log").push("pinged");
+                Ok(())
+            });
+        let directory = tempfile::tempdir().expect("publisher gate directory");
+        let mut fixture = Fixture::new(Arc::new(PublisherService::new(
+            directory.path().to_owned(),
+            Arc::new(MockPublisherStorage::new()),
+            mock_write_scope(),
+        )));
+        fixture.statuses = statuses(events);
+        let core = Core::new_with(
+            Misbehaving(|| {
+                let write = |status| {
+                    Command::request_from_shell(WriteStatus(status)).then_send(|_| Event::Finished)
+                };
+                write(Status::Regenerated(vec![])).and(write(Status::Pinged(vec![])))
+            }),
+            (),
+        );
+        fixture
+            .session()
+            .drive(&core, group(Phase::Regeneration))
+            .await;
+        assert_eq!(*written.lock().expect("log"), ["regenerated", "pinged"]);
+    }
+
     /// Counts by instrument and attribute value.
     fn counts(exporter: &InMemoryMetricExporter) -> BTreeMap<(String, String), u64> {
         let finished = exporter.get_finished_metrics().expect("metrics");
@@ -803,7 +1190,8 @@ mod tests {
         counts
     }
 
-    // guard:no-backend — the one test in this binary that installs a meter provider here.
+    // guard:no-backend — no storage. Nextest gives each test its own process, so
+    // the global meter provider is this test's alone.
     #[tokio::test]
     async fn each_decision_is_counted_under_its_instrument_and_outcome() {
         let exporter = InMemoryMetricExporter::default();

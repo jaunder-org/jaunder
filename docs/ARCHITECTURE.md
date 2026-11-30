@@ -57,8 +57,8 @@ core library, Crux, is on trial under
 ([application core crate](adr/drafts/application-core-crate.md)). The feed
 worker claims and groups the events, then hands each group to one short-lived
 core. A session in `server/src/feed/publication_session.rs` performs its effects
-and holds the publisher snapshot, rendered row and gate until the group ends
-([ADR-0173](adr/0173-publisher-generation-gate.md)).
+and holds the publisher snapshot, the rendered row until its commit, and the
+gate until the group ends ([ADR-0173](adr/0173-publisher-generation-gate.md)).
 
 | Crate          | Target      | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
