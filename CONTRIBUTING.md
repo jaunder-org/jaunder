@@ -935,6 +935,25 @@ browser's one project with that positional filter; an unrelated spec does not
 schedule all visual tests. Update mode selects `@visual` tests and intentionally
 rejects a positional filter.
 
+#### Theme thumbnail fixture
+
+`testdata/theme-repository/minimal/preview.png` is the canonical thumbnail of
+the public site timeline, compared exactly by the
+[theme repository fixture](.github/workflows/theme-repository-fixture.yml)
+workflow. A change that alters the rendered public page regenerates it in the
+same pull request; review the new image before committing it:
+
+```bash
+jaunder="$(nix build .#jaunder --accept-flake-config --no-link --print-out-paths)/bin/jaunder"
+TMPDIR=/tmp nix develop .#theme-thumbnail --accept-flake-config -c sh -c '
+  "$1" theme thumbnail "$2" \
+    --browser "$JAUNDER_THEME_THUMBNAIL_BROWSER" --output "$2/preview.png"
+' sh "$jaunder" testdata/theme-repository/minimal
+```
+
+`TMPDIR=/tmp` is needed because Chromium fails to start under the checkout's own
+temporary directory when that path is long.
+
 #### Accessibility workflow
 
 Accessibility coverage runs axe against the same four stable states as visual

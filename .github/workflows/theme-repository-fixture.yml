@@ -14,15 +14,19 @@ on:
       - common/src/theme.rs
       - flake.lock
       - flake.nix
+      - host/src/system_theme.rs
       - host/src/theme_package.rs
       - host/src/theme_repository.rs
       - nix/**
       - server/assets/**
+      - server/build.rs
+      - server/src/build_staging.rs
       - server/src/cli.rs
       - server/src/commands/theme*.rs
-      - storage/src/public_theme.rs
+      - server/src/system_artifacts.rs
       - web/src/**
       - testdata/theme-repository/minimal/**
+      - tools/system-artifacts/**
   workflow_dispatch:
 
 jobs:
@@ -32,7 +36,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/theme-repository.yml
     with:
-      jaunder-revision: 2c0264492882bf3338394397d70475cbf4023350
+      jaunder-revision: ${{ github.sha }}
       theme-directory: testdata/theme-repository/minimal
 
   release:
@@ -41,5 +45,5 @@ jobs:
       contents: write
     uses: ./.github/workflows/theme-repository.yml
     with:
-      jaunder-revision: 2c0264492882bf3338394397d70475cbf4023350
+      jaunder-revision: ${{ github.sha }}
       theme-directory: testdata/theme-repository/minimal

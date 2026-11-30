@@ -52,8 +52,11 @@ each one costs a build and a test run;
 opts in by label; [upgrade](../.github/workflows/upgrade.yml) runs weekly and on
 `v*` tags; and the
 [theme repository fixture](../.github/workflows/theme-repository-fixture.yml)
-runs on PRs that touch its paths and on its fixture tags. All five can also be
-started by hand.
+runs on PRs that touch its paths and on its fixture tags. It builds the PR's own
+Jaunder and runs the theme commands end to end, comparing the thumbnail with the
+committed `preview.png`. A change outside its paths that alters them goes
+unnoticed until the next PR that triggers it, an accepted gap. All five can also
+be started by hand.
 
 The local broad gates sit beside the layers rather than in them. `dev check` is
 pre-commit's broad surface plus pre-push's instrumented product tests and

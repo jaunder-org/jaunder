@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import load_workflow
+from conftest import REPOSITORY, load_workflow
 
 pytestmark = pytest.mark.repository
 
@@ -75,6 +75,24 @@ def test_the_fixture_workflow_triggers_on_the_semver_fixture_namespace() -> None
     # YAML 1.1 reads the bare `on` key as true.
     triggers = load_workflow("theme-repository-fixture.yml")[True]
     assert "v0.0.0-theme-repository-fixture.[1-9]*" in triggers["push"]["tags"]
+
+
+def test_the_fixture_workflow_builds_the_commit_that_triggered_it() -> None:
+    jobs = load_workflow("theme-repository-fixture.yml")["jobs"]
+    assert {name: job["with"]["jaunder-revision"] for name, job in jobs.items()} == {
+        "package": "${{ github.sha }}",
+        "release": "${{ github.sha }}",
+    }
+
+
+def test_every_fixture_workflow_path_matches_a_file() -> None:
+    triggers = load_workflow("theme-repository-fixture.yml")[True]
+    unmatched = [
+        path
+        for path in triggers["pull_request"]["paths"]
+        if not any(match.is_file() for match in REPOSITORY.glob(path))
+    ]
+    assert unmatched == []
 
 
 @pytest.mark.parametrize(
