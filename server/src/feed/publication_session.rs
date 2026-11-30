@@ -429,6 +429,7 @@ mod tests {
             })
         }
     }
+
     struct UnexpectedWebSubClient;
 
     #[async_trait::async_trait]
@@ -442,6 +443,7 @@ mod tests {
         }
     }
 
+    // guard:no-backend — fixture only.
     #[tokio::test]
     #[should_panic(expected = "stale finalization must stop before WebSub publication")]
     async fn unexpected_websub_client_panics_when_called() {
@@ -470,56 +472,6 @@ mod tests {
             self.release.notified().await;
             Ok(())
         }
-    }
-
-    #[apply(backends)]
-    #[tokio::test]
-    async fn a_hub_change_waits_for_an_open_ping(#[case] backend: Backend) {
-        let env = backend.setup().await;
-        let publisher = publisher(&env);
-        publisher.mutate_hub(Some(&hub())).await.expect("set hub");
-        let path = fp("/feed.rss");
-        let (events, queued) = (env.feed_events(), path.clone());
-        let id = run_confirmed(&env.write_scope(), "enqueue", move |tx| {
-            Box::pin(async move { events.enqueue(tx, &queued).await })
-        })
-        .await;
-        let websub = Arc::new(HeldWebSubClient::default());
-        let posts = env.posts();
-        let feed_cache = env.feed_cache();
-        let statuses = FeedStatusWriter::new(env.feed_events(), Arc::new(env.write_scope()));
-        let session = PublicationSession::new(
-            path.clone(),
-            posts.as_ref(),
-            feed_cache.as_ref(),
-            &publisher,
-            websub.as_ref(),
-            &statuses,
-        );
-
-        let during_ping = async {
-            websub.started.notified().await;
-            assert!(
-                env.feed_cache().get(&path).await.expect("read").is_some(),
-                "the cache is committed before the ping"
-            );
-            let changer = Arc::clone(&publisher);
-            let mut change = tokio::spawn(async move { changer.mutate_hub(None).await });
-            assert!(
-                time::timeout(Duration::from_millis(200), &mut change)
-                    .await
-                    .is_err(),
-                "the hub change waits while the ping is open"
-            );
-            websub.release.notify_one();
-            change
-                .await
-                .expect("join")
-                .expect("the hub change succeeds after the ping");
-        };
-        tokio::join!(session.run(group_of(id, Phase::Regeneration)), during_ping);
-        let snapshot = publisher.snapshot().await.expect("snapshot");
-        assert!(snapshot.feeds.websub_hub_url.is_none());
     }
 
     /// A real worker's dependencies around one claimed feed event.
@@ -589,12 +541,12 @@ mod tests {
             }
         }
 
-        /// Touches what a group writes, which any transaction it left open holds.
+        /// Touches a row each of a group's transactions locks, so an open one blocks.
         async fn assert_writable(env: &TestEnv) {
             time::timeout(Duration::from_secs(10), async {
                 env.execute_raw_sql("UPDATE feed_events SET next_attempt_at = next_attempt_at")
                     .await;
-                env.execute_raw_sql("UPDATE feed_cache SET generated_at = generated_at")
+                env.execute_raw_sql("UPDATE publisher_state SET generation = generation")
                     .await;
             })
             .await
@@ -608,11 +560,12 @@ mod tests {
                 .expect("gate");
         }
 
-        /// A worker leaves the row alone until its lease has passed, then pings once.
-        async fn assert_reclaimed_and_pinged_after_the_lease(&self) {
+        /// A worker leaves the row alone until its lease has passed, then pings
+        /// once and finishes with it.
+        async fn assert_reclaimed_and_pinged_after_the_lease(&self, posts: Arc<dyn PostStorage>) {
             let websub = Arc::new(CountingWebSubClient::default());
             let worker = FeedWorker::new(
-                self.env.posts(),
+                posts,
                 self.env.feed_cache(),
                 Arc::new(self.env.write_scope()),
                 Arc::clone(&self.publisher),
@@ -621,13 +574,15 @@ mod tests {
             );
             worker.tick().await;
             assert_eq!(websub.0.load(Ordering::SeqCst), 0, "the lease still runs");
-            self.env
-                .execute_raw_sql(
-                    "UPDATE feed_events SET claimed_at = '2000-01-01T00:00:00.000000000Z'",
-                )
-                .await;
-            worker.tick().await;
-            assert_eq!(websub.0.load(Ordering::SeqCst), 1, "pinged once");
+            for _ in 0..2 {
+                self.env
+                    .execute_raw_sql(
+                        "UPDATE feed_events SET claimed_at = '2000-01-01T00:00:00.000000000Z'",
+                    )
+                    .await;
+                worker.tick().await;
+                assert_eq!(websub.0.load(Ordering::SeqCst), 1, "pinged once");
+            }
         }
     }
 
@@ -640,6 +595,43 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_hub_change_waits_for_an_open_ping(#[case] backend: Backend) {
+        let mut claimed = Claimed::new(backend).await;
+        let held = Arc::new(HeldWebSubClient::default());
+        claimed.websub = held.clone();
+        let during_ping = async {
+            held.started.notified().await;
+            let cached = claimed.feed_cache.get(&fp("/feed.rss")).await;
+            assert!(
+                cached.expect("read").is_some(),
+                "the cache is committed before the ping"
+            );
+            let changer = Arc::clone(&claimed.publisher);
+            let mut change = tokio::spawn(async move { changer.mutate_hub(None).await });
+            assert!(
+                time::timeout(Duration::from_millis(200), &mut change)
+                    .await
+                    .is_err(),
+                "the hub change waits while the ping is open"
+            );
+            held.release.notify_one();
+            change
+                .await
+                .expect("join")
+                .expect("the hub change succeeds after the ping");
+        };
+        tokio::join!(
+            claimed
+                .session()
+                .run(group_of(claimed.id, Phase::Regeneration)),
+            during_ping
+        );
+        let snapshot = claimed.publisher.snapshot().await.expect("snapshot");
+        assert!(snapshot.feeds.websub_hub_url.is_none());
     }
 
     #[apply(backends)]
@@ -756,12 +748,18 @@ mod tests {
         let mut session = claimed.session();
         claimed
             .until(&core, &mut session, |effect| {
-                matches!(effect, Effect::WriteStatus(_))
+                matches!(
+                    effect,
+                    Effect::WriteStatus(request)
+                        if matches!(request.operation.0, Status::Regenerated(_))
+                )
             })
             .await;
         drop((session, core));
         claimed.assert_gate_free().await;
-        claimed.assert_reclaimed_and_pinged_after_the_lease().await;
+        claimed
+            .assert_reclaimed_and_pinged_after_the_lease(claimed.env.posts())
+            .await;
     }
 
     #[apply(backends)]
@@ -777,7 +775,17 @@ mod tests {
             .await;
         drop((session, core));
         claimed.assert_gate_free().await;
-        claimed.assert_reclaimed_and_pinged_after_the_lease().await;
+        // Reading published posts would panic: the cached feed is not rendered again.
+        let mut posts = MockPostStorage::new();
+        posts
+            .expect_feed_urls_needing_catchup()
+            .returning(|_| Ok(vec![]));
+        posts
+            .expect_list_posts_gone_live_between()
+            .returning(|_, _| Ok(vec![]));
+        claimed
+            .assert_reclaimed_and_pinged_after_the_lease(Arc::new(posts))
+            .await;
     }
 
     #[apply(backends)]

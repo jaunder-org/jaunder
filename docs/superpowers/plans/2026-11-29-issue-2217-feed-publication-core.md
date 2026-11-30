@@ -52,7 +52,7 @@ table.
     before any deletion, lists each assertion on a message, row set, terminal
     event or report context in `worker.rs`'s tests and where it now lives; it
     goes in the PR, not the tree.
-- [ ] Task 4: Concurrency and recovery proofs
+- [x] Task 4: Concurrency and recovery proofs
   - Contract: none.
   - Verification: acceptance 5 on both backends; the WebSub ping test in
     `end2end/tests/feeds.spec.ts`, scoped.
