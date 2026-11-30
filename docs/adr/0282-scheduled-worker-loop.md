@@ -1,6 +1,6 @@
-# ADR-DRAFT: Scheduled workers run one at a time on our own loop
+# ADR-0282: Scheduled workers run one at a time on our own loop
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-29
 - Issue: [#2201](https://github.com/jaunder-org/jaunder/issues/2201)
 

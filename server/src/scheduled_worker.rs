@@ -1,5 +1,5 @@
 //! The loop behind every scheduled server worker: one task per worker, at most
-//! one run at a time, drained on shutdown (`docs/adr/drafts/scheduled-worker-loop.md`).
+//! one run at a time, drained on shutdown (`docs/adr/0282-scheduled-worker-loop.md`).
 
 use std::future::Future;
 use std::sync::Arc;
