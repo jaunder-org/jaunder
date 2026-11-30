@@ -423,7 +423,7 @@ client-validation mapping
   (`storage/src/feed_events.rs:260`) is the reference implementation: one
   batched insert in its caller-owned transaction. Post mutation services call it
   inside the mutation's existing `WriteScope`; the feed worker calls it in
-  `ENQUEUE_CHUNK`-bounded transactions (`server/src/feed/worker.rs:108`), so
+  `ENQUEUE_CHUNK`-bounded transactions (`server/src/feed/worker.rs:141`), so
   batch size is capped by construction
   ([ADR-0092](adr/0092-sqlite-bounded-write-lock-occupancy.md)). Exact Manage
   Posts mutations are the narrow product-driven exception: the confirmed logical
@@ -1231,7 +1231,7 @@ grammar is exactly `FeedFormat`, `FeedSurface`, and `canonicalize`; the
 remaining Syndication Feed types and qualified rendering operations live in
 `host`. `server/src/feed/handlers.rs` serves the cached bytes, and
 `regenerate::feed` rebuilds them. Scheduled posts reach feeds through
-`FeedWorker::go_live_pass` (`server/src/feed/worker.rs:84`): both the
+`FeedWorker::go_live_pass` (`server/src/feed/worker.rs:117`): both the
 steady-state `(last_tick, now]` pass and feed-relative restart catch-up enqueue
 only non-deleted Public Posts after their publication time becomes due
 ([ADR-0027](adr/0027-scheduled-publishing-time-gated-visibility.md)).

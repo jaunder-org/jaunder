@@ -1,8 +1,7 @@
 //! Application decisions, with every effect performed by a shell.
 //!
 //! Each module decides one workflow. [`Application`] composes them behind one
-//! event and one effect type, so a shell drives any module the same way. See
-//! docs/adr/drafts/application-core-crate.md.
+//! event and one effect type. See docs/adr/drafts/application-core-crate.md.
 
 pub mod feed_publication;
 
