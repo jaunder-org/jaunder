@@ -128,10 +128,10 @@ gives the full split between pre-push and validation.
   [ADR-0258](adr/0258-dev-runs-nix-built-host-tools.md)).
 - **kache.** Host Cargo builds share one compile cache across worktrees, except
   the instrumented build of pre-push and `dev check`, which `cargo llvm-cov`
-  keeps out of kache in its own `target/llvm-cov-target`; the first push from a
-  new worktree compiles it from scratch. In CI, only `Validation host` on `main`
-  saves it; pull requests and the queue restore it
-  ([ADR-0256](adr/0256-kache-compile-cache.md),
+  keeps out of kache in its own `target/llvm-cov-target`; each run recompiles
+  the workspace crates, and the first in a new worktree also compiles the
+  dependencies. In CI, only `Validation host` on `main` saves it; pull requests
+  and the queue restore it ([ADR-0256](adr/0256-kache-compile-cache.md),
   [Git hooks](../CONTRIBUTING.md#git-hooks)).
 
 ## Choosing what to run locally
