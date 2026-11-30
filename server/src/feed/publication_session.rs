@@ -5,7 +5,10 @@
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
-use application::{Application, Core, Effect, Event, Progress, feed_publication::Group};
+use application::{
+    Application, Core, Effect, Event, Progress,
+    feed_publication::{Fence, Group, Phase, Publisher, Row, Status},
+};
 use common::{
     tagged_url::{self, FeedUrl, HubUrl},
     time::UtcInstant,
@@ -55,8 +58,13 @@ impl Session<'_> {
     async fn perform(&mut self, core: &Core<Application>, effect: Effect) -> Vec<Effect> {
         let answered = match effect {
             Effect::ReadPublisher(mut request) => {
-                self.snapshot = Some(self.publisher.snapshot().await.expect("snapshot"));
-                core.resolve(&mut request, Ok(()))
+                let snapshot = self.publisher.snapshot().await.expect("snapshot");
+                let publisher = Publisher {
+                    has_hub: snapshot.feeds.websub_hub_url.is_some(),
+                    has_base_url: snapshot.identity.base_url.is_some(),
+                };
+                self.snapshot = Some(snapshot);
+                core.resolve(&mut request, Ok(publisher))
             }
             Effect::RenderFeed(mut request) => {
                 let posts = self.env.posts();
@@ -75,15 +83,7 @@ impl Session<'_> {
                 let guard = self.guard.as_ref().expect("gate is held for the commit");
                 let outcome = guard.commit_cache(generation, row).await.expect("commit");
                 assert!(matches!(outcome, CacheCommitOutcome::Committed(_)));
-                core.resolve(&mut request, Ok(()))
-            }
-            Effect::MarkRegenerated(mut request) => {
-                let (events, ids) = (self.env.feed_events(), request.operation.0.clone());
-                run_confirmed(&self.env.write_scope(), "mark regenerated", move |tx| {
-                    Box::pin(async move { events.mark_regenerated(tx, &ids).await })
-                })
-                .await;
-                core.resolve(&mut request, Ok(()))
+                core.resolve(&mut request, Ok(Fence::Current))
             }
             Effect::Ping(mut request) => {
                 let snapshot = self.snapshot();
@@ -93,15 +93,31 @@ impl Session<'_> {
                 self.websub.send_publish(hub, &feed).await.expect("ping");
                 core.resolve(&mut request, Ok(()))
             }
-            Effect::RecordPing(_) => return Vec::new(),
-            Effect::MarkPinged(mut request) => {
-                let (events, ids) = (self.env.feed_events(), request.operation.0.clone());
-                let now = UtcInstant::now();
-                run_confirmed(&self.env.write_scope(), "mark pinged", move |tx| {
-                    Box::pin(async move { events.mark_pinged(tx, &ids, now).await })
-                })
-                .await;
+            Effect::Record(_) => return Vec::new(),
+            Effect::WriteStatus(mut request) => {
+                let events = self.env.feed_events();
+                let scope = self.env.write_scope();
+                match &request.operation.0 {
+                    Status::Regenerated(ids) => {
+                        let ids = ids.clone();
+                        run_confirmed(&scope, "mark regenerated", move |tx| {
+                            Box::pin(async move { events.mark_regenerated(tx, &ids).await })
+                        })
+                        .await;
+                    }
+                    Status::Pinged(ids) => {
+                        let (ids, now) = (ids.clone(), UtcInstant::now());
+                        run_confirmed(&scope, "mark pinged", move |tx| {
+                            Box::pin(async move { events.mark_pinged(tx, &ids, now).await })
+                        })
+                        .await;
+                    }
+                    _ => unreachable!("a successful group is regenerated, then pinged"),
+                }
                 core.resolve(&mut request, Ok(()))
+            }
+            Effect::ReadCachedFeed(_) | Effect::CheckGeneration(_) => {
+                unreachable!("a regenerating group renders and commits")
             }
         };
         answered.expect("answered once").into_iter().collect()
@@ -152,6 +168,14 @@ async fn hub_change_waits_for_the_ping_of_a_core_driven_group(#[case] backend: B
         guard: None,
     };
 
+    let group = Group {
+        rows: vec![Row {
+            id,
+            phase: Phase::Regeneration,
+            regeneration_attempts: 0,
+            publication_attempts: 0,
+        }],
+    };
     let during_ping = async {
         websub.started.notified().await;
         assert!(
@@ -172,7 +196,7 @@ async fn hub_change_waits_for_the_ping_of_a_core_driven_group(#[case] backend: B
             .expect("join")
             .expect("hub change succeeds after the ping");
     };
-    let (progress, ()) = tokio::join!(session.run(Group { rows: vec![id] }), during_ping);
+    let (progress, ()) = tokio::join!(session.run(group), during_ping);
     assert_eq!(progress, Progress::Finished);
     assert!(
         publisher

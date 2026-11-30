@@ -31,7 +31,7 @@ table.
     while the ping is held open and succeeds after it. Clippy, coverage, doctest
     ownership, `cargo deny` and the Nix builds accept the crate with no new
     `#[allow]`, `#[expect]` or `cov:ignore`. If one is needed, stop and ask.
-- [ ] Task 2: Every decision in the core
+- [x] Task 2: Every decision in the core
   - Contract: effects carry row ids, retry delays and diagnostic text as the
     spec states; fixed messages and both backoff schedules move here. Retries
     are emitted in attempt order, where today's map order is arbitrary. The body
