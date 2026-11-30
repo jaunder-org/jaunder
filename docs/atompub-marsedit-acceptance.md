@@ -84,6 +84,6 @@ covers real-client behaviour that the suite cannot.
 - Authentication is app-password-over-HTTP-Basic, validated through the existing
   session-token path (ADR-0014). Revoking the app password in **Sessions**
   immediately disconnects MarsEdit.
-- The public syndication feed (M8) and the AtomPub collection are deliberately
+- The public syndication feed and the AtomPub collection are deliberately
   separate serializers (ADR-0015): the feed is rendered HTML for readers; the
   collection is native source for editing.

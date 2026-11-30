@@ -751,7 +751,7 @@ async fn reconciling_to_a_smaller_set_preserves_the_surviving_tags(#[case] backe
     assert!(!tag_slugs.contains(&"tag2"));
 }
 
-// ====== tags.2: list_tags + tags on the post record ======
+// ====== list_tags + tags on the post record ======
 
 #[apply(backends)]
 #[tokio::test]

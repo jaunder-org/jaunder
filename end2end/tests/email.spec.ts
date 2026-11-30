@@ -4,7 +4,7 @@ import { allowSecondBoot } from "./bootBudget";
 import { SEL } from "./selectors";
 import { seedConfigViaTool } from "./seed";
 
-// M3.10.11: Full email verification flow.
+// Full email verification flow.
 test("email verification flow completes successfully", async ({
   page,
   user,
@@ -62,7 +62,7 @@ test("email form gates submit until a valid address is entered", async ({
   await expect(page.locator(SEL.submit)).toBeEnabled();
 });
 
-// M3.10.12: Invalid token shows an error.
+// Invalid token shows an error.
 test("visiting verify-email with invalid token shows error", async ({
   page,
 }) => {

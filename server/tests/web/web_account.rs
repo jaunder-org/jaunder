@@ -30,9 +30,9 @@ struct CreateInviteDecodeFixture<'a> {
     recipient_email: &'a str,
 }
 
-// ── Profile tests (M2.10.5, M2.10.6) ─────────────────────────────────────
+// ── Profile tests ─────────────────────────────────────
 
-// M2.10.5: get_profile returns the authenticated user's display name and bio.
+// get_profile returns the authenticated user's display name and bio.
 #[apply(backends)]
 #[tokio::test]
 async fn get_profile_returns_display_name_and_bio(#[case] backend: Backend) {
@@ -127,7 +127,7 @@ async fn get_profile_with_email_returns_email(#[case] backend: Backend) {
     assert!(body.contains("user@example.com"));
 }
 
-// M2.10.6: update_profile persists changes visible in a subsequent get_profile.
+// update_profile persists changes visible in a subsequent get_profile.
 #[apply(backends)]
 #[tokio::test]
 async fn update_profile_persists_changes(#[case] backend: Backend) {
@@ -338,9 +338,9 @@ async fn content_license_endpoint_rejects_invalid_typed_input(#[case] backend: B
     );
 }
 
-// ── Sessions tests (M2.10.7, M2.10.8) ────────────────────────────────────
+// ── Sessions tests ────────────────────────────────────
 
-// M2.10.7: list_sessions returns sessions for the authenticated user only.
+// list_sessions returns sessions for the authenticated user only.
 #[apply(backends)]
 #[tokio::test]
 async fn list_sessions_returns_only_authenticated_users_sessions(#[case] backend: Backend) {
@@ -416,7 +416,7 @@ async fn list_sessions_returns_only_authenticated_users_sessions(#[case] backend
     );
 }
 
-// M2.10.8: revoke_session removes the target session; re-auth with that token fails.
+// revoke_session removes the target session; re-auth with that token fails.
 #[apply(backends)]
 #[tokio::test]
 async fn revoke_session_removes_session_and_reauth_fails(#[case] backend: Backend) {
@@ -500,7 +500,7 @@ async fn revoke_session_removes_session_and_reauth_fails(#[case] backend: Backen
     assert!(result.is_err(), "revoked session should not authenticate");
 }
 
-// ── Invites tests (M2.10.9, #433) ─────────────────────────────────────────
+// ── Invites tests (#433) ─────────────────────────────────────────
 
 // #433: a nested create request preserves its distinct expiry and recipient fields.
 #[apply(backends)]
@@ -962,7 +962,7 @@ async fn create_invite_empty_hours_uses_default(#[case] backend: Backend) {
     );
 }
 
-// M2.10.10: revoke_session returns error when target session does not exist.
+// revoke_session returns error when target session does not exist.
 #[apply(backends)]
 #[tokio::test]
 async fn revoke_session_unknown_hash_returns_error(#[case] backend: Backend) {
@@ -985,7 +985,7 @@ async fn revoke_session_unknown_hash_returns_error(#[case] backend: Backend) {
     .await;
 }
 
-// M2.10.11: revoke_session returns error when target session belongs to another user.
+// revoke_session returns error when target session belongs to another user.
 #[apply(backends)]
 #[tokio::test]
 async fn revoke_session_other_user_hash_returns_error(#[case] backend: Backend) {

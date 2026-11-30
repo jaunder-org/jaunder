@@ -257,7 +257,7 @@ pub fn targets_to_audience_selection(targets: &[AudienceTarget]) -> AudienceSele
 }
 
 /// Admission seam: decides the initial status of a new subscription. Layer A
-/// auto-approves (`Active`); M13 swaps the one impl below for an approval gate.
+/// auto-approves (`Active`); follow approval replaces the one impl below.
 pub trait SubscriptionPolicy: Send + Sync {
     fn initial_status(
         &self,
@@ -271,7 +271,7 @@ pub struct OpenSubscriptionPolicy;
 
 impl SubscriptionPolicy for OpenSubscriptionPolicy {
     fn initial_status(&self, _a: UserId, _s: &SubscriberIdentity) -> SubscriptionStatus {
-        SubscriptionStatus::Active // Layer A NOOP auto-approve; M13 swaps this here.
+        SubscriptionStatus::Active // Layer A NOOP auto-approve.
     }
 }
 
@@ -349,7 +349,7 @@ mod tests {
     #[test]
     fn display_matches_as_str() {
         // Covers the macro-generated `Display` impl for every enum, including
-        // the `SubscriptionStatus` variants reserved for later milestones that
+        // the `SubscriptionStatus` variants that
         // have no lookup row (and thus no bijection-test exposure) yet.
         assert_eq!(Channel::Local.to_string(), Channel::Local.as_ref());
         for s in [

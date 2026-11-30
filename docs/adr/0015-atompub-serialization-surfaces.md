@@ -9,14 +9,15 @@
 
 ## Context and Problem Statement
 
-Jaunder already emits public Atom/RSS/JSON feeds for syndication (M8). The new
+Jaunder already emits public Atom/RSS/JSON feeds for syndication. The new
 AtomPub interface also exposes a per-user Atom **Collection** of the same posts.
-It is tempting to reuse the M8 Atom serializer for both. But the two surfaces
-have different audiences and contracts: the syndication feed is consumed by
-arbitrary feed readers, while the AtomPub Collection is consumed by an editing
-client that must be able to `PUT` back what it `GET`s. A Jaunder Post stores a
-_source_ `body` in a `format` (Markdown/Org/Html) and derives `rendered_html`
-from it — so the question is what content form each surface should carry.
+It is tempting to reuse the syndication Atom serializer for both. But the two
+surfaces have different audiences and contracts: the syndication feed is
+consumed by arbitrary feed readers, while the AtomPub Collection is consumed by
+an editing client that must be able to `PUT` back what it `GET`s. A Jaunder Post
+stores a _source_ `body` in a `format` (Markdown/Org/Html) and derives
+`rendered_html` from it — so the question is what content form each surface
+should carry.
 
 ## Decision Drivers
 
@@ -29,7 +30,7 @@ from it — so the question is what content form each surface should carry.
 
 Chosen option: **Two deliberately separate serializers.**
 
-- The **public Syndication Feed** (M8) always emits `rendered_html` as Atom
+- The **public Syndication Feed** always emits `rendered_html` as Atom
   `type="html"`, because its consumers can only render HTML.
 - The authenticated **AtomPub Collection** serializes each post in its **native
   source form** — Markdown/Org as `type="text"` (carrying the raw `body`), Html

@@ -13,11 +13,11 @@ web" down to "only me" (a private journal), with arbitrary named groups in
 between ("Friends", "Family", "Coworkers").
 
 This control must hold across surfaces that do not all exist yet: today's web
-timelines and post pages, the published feeds (M8), outbound ActivityPub
-delivery (M12), and eventually an email newsletter channel. It must also not
-assume that every recipient is an ActivityPub follower — a long-range goal is to
-treat "subscriber" as protocol-agnostic, so an email subscriber or a local
-community member is as much a subscriber as a remote AP follower.
+timelines and post pages, the published feeds, outbound ActivityPub delivery,
+and eventually an email newsletter channel. It must also not assume that every
+recipient is an ActivityPub follower — a long-range goal is to treat
+"subscriber" as protocol-agnostic, so an email subscriber or a local community
+member is as much a subscriber as a remote AP follower.
 
 We therefore need a single conceptual model for _visibility_ that every present
 and future surface can consume, rather than a per-surface bolt-on.
@@ -113,10 +113,11 @@ more private, never less.
 Subscription creation passes through a single named **admission seam** that
 decides a new subscription's initial status. Today it always returns `active` (a
 no-op auto-approve), so the local channel and every later channel subscribe
-openly; M13 swaps in the per-author "open vs. invite-only (default)" policy that
-returns `pending` for invite-only authors, plus the approval transitions — in
-this one place. Because the resolution rule above admits only `active`
-subscriptions, approval gating is latent and fails closed before M13 is built.
+openly; follow approval swaps in the per-author "open vs. invite-only (default)"
+policy that returns `pending` for invite-only authors, plus the approval
+transitions — in this one place. Because the resolution rule above admits only
+`active` subscriptions, approval gating is latent and fails closed before follow
+approval is built.
 
 ### The three layers
 
@@ -130,17 +131,17 @@ subscriptions, approval gating is latent and fails closed before M13 is built.
 - **Layer B — federation and additional channels.** Maps each audience to AP
   addressing (`to`/`cc` naming the `Public` collection, the `followers`
   collection, or explicit actors) and Authorized Fetch / HTTP Signatures on
-  pull, and adds AP and email _delivery_ transports. Lands with M12 and an email
-  channel. **Caveat:** push is point-in-time — dynamic membership is fully
-  enforceable on pull/browse but only forward-looking on push, because an
-  already-delivered `Create` cannot be recalled from a remote inbox. Newly added
-  members see prior posts by browsing, not by backfill.
+  pull, and adds AP and email _delivery_ transports. Lands with ActivityPub
+  publishing and an email channel. **Caveat:** push is point-in-time — dynamic
+  membership is fully enforceable on pull/browse but only forward-looking on
+  push, because an already-delivered `Create` cannot be recalled from a remote
+  inbox. Newly added members see prior posts by browsing, not by backfill.
 
 - **Layer C — authenticated browsing for non-local visitors.** Lets a visitor
   prove a channel identity in the browser (IndieAuth / "Sign in with Mastodon" /
   email magic-link) so the same resolution rule grants them their permitted
   content. There is no single turnkey standard for this; it is an aspiration
-  sequenced after Layer B, and overlaps with Jaunder-as-OAuth-server (M21).
+  sequenced after Layer B, and overlaps with Jaunder-as-OAuth-server.
 
 ## Consequences
 
@@ -162,5 +163,3 @@ subscriptions, approval gating is latent and fails closed before M13 is built.
 - ADR-0005 (Unified Content Model), ADR-0007 (Auth Mechanisms), ADR-0009
   (Edit/Delete Policy), ADR-0014/0015 (AtomPub), ADR-0019 (Generic Storage
   Backend via Dialect).
-- Roadmap: M8 (Published Feeds), M12 (ActivityPub — publish), M13 (Account
-  management — follow approval), M21 (OAuth 2.0).

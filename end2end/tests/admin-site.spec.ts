@@ -261,7 +261,7 @@ test("site base URL round-trips, clears via omission, and validates inline", asy
   ).toBeDisabled();
 });
 
-// M8.5: Non-operators cannot access the site settings page.
+// Non-operators cannot access the site settings page.
 test("non-operator user is denied access to /admin/site", async ({ page }) => {
   // Log in as non-operator user
   await signInAs(page, "testlogin");

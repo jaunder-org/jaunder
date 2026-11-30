@@ -1058,9 +1058,8 @@ async fn list_user_posts_carries_tags_per_post(#[case] backend: Backend) {
     assert_eq!(status, StatusCode::OK, "create body: {body}");
     let created = confirmed_created_post(&body);
 
-    // Apply two tags via the storage layer (the create_post tags param lands
-    // in tags.5; here we just verify the timeline surface threads them
-    // through).
+    // Apply two tags via the storage layer: this test only verifies that the
+    // timeline surface threads them through.
     // Applied in reverse-slug order so the slug assertion below tests ordering
     // (#772) rather than coinciding with insertion order.
     storage::test_support::set_post_tags_confirmed(
