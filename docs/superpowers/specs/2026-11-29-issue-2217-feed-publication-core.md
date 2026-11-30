@@ -20,7 +20,7 @@ rewrites the slice back.
 FeedWorker::tick  (unchanged: timer, go_live_pass, claim, group by path)
    └─ per group: one session + one short-lived core
         core    ── effect ──▶ session   (snapshot, render, gate, commit, ping, status)
-        core    ◀─ event ──── session   (what happened)
+        core    ◀─ result ─── session   (what happened)
         … until the core has no more effects; the session then drops its resources
 ```
 
@@ -33,15 +33,16 @@ configured; failure categories; diagnostic text for render and ping only), and
 the server maps `FeedEventRecord` and `PublisherSnapshot` into them. Cost: that
 mapping is code we maintain.
 
-**Explicit state machine.** `feed_publication` has a model per group and one
-event for each thing that can come back. Crux also offers `async` commands,
-which are shorter and equally testable without a runtime. The explicit form was
-chosen so the state between effects is ordinary data a reader and a test can
-inspect, where an `async` command hides it in a future. It costs an
-unexpected-event case (below), and it uses less of Crux, which the report's
-tally must not count against Crux. The probe exercised the `async` form with the
-guard inside the core, so the chosen form is first exercised by the
-implementation.
+**Crux `async` commands.** `feed_publication` is one `async` command per group:
+it requests an effect, awaits the result, and branches. The model records only
+that the command finished. This reads in the order the worker runs today and
+uses Crux as intended, so the report's tally is fair to it. Cost: the state
+between effects is inside a future, so tests observe it only through the effects
+asked for. The alternative, an explicit state machine with one event per result,
+keeps that state as plain data but adds an unexpected-event case and leaves Crux
+little to do. A scratch probe passed for this form: guard held by the session,
+effects performed in emission order, and a core whose request is dropped is
+distinguishable from one that finished.
 
 **The session owns what cannot be plain data**: the snapshot, the rendered
 `FeedCacheRow` and the publisher gate's guard. Rendering, the fenced cache
@@ -55,13 +56,13 @@ read the clock and keep saturating at `UtcInstant::MAX`.
 duration, and `feed.event.terminal`. Metrics that record a decision (no hub,
 ping outcome, retry, exhausted) are fire-and-forget effects from the core.
 
-**Faults inside the proof.** If an event arrives in a state that does not expect
-it, the core emits a fault effect and finishes. The core's view says whether it
-has finished, so a session that runs out of effects can tell "done" from
-"stopped early". Either fault is reported and the rows are left to their lease;
-nothing panics. This adds one `report_swallowed` context. #2217 says those
-contexts are unchanged, so the addition is a deviation and needs approval with
-this spec.
+**Faults inside the proof.** The command ends with a finished event, and the
+core's view reports it, so a session that runs out of effects can tell "done"
+from "stopped early". The session also stops if it is asked to use a resource it
+does not hold, such as a commit with no rendered row. Both are reported under
+one new `report_swallowed` context, the rows are left to their lease, and
+nothing panics. The issue says those contexts are unchanged; this one addition
+was approved with the spec.
 
 **Crux.** Pin `crux_core =0.20.0`, the newest version cargo resolves.
 Apache-2.0, MSRV 1.90; `cargo deny` passed in a scratch crate only. A scratch
@@ -76,7 +77,7 @@ daily advisory scan.
 and no Crux. It is the null option in the survey and may well be what the report
 recommends. It is not built here because #2217 asks what Crux supplies, and a
 second implementation would be a parallel path. The report must estimate it
-honestly: the module's types and transitions should need little change without
+honestly: the module's types and decisions should need little change without
 Crux, and the report says what would.
 
 ### Provisional choices
@@ -92,7 +93,7 @@ user.
   supersedes ADR-0173 and is out of scope; the report carries the question to
   #2218.
 - **One short-lived core per group**, judged once the code can be read.
-- **The explicit state machine**, against `async` commands, on the same terms.
+- **`async` commands**, against an explicit state machine, on the same terms.
 
 ### Behavior to preserve
 
@@ -132,8 +133,8 @@ the gate itself to repair a malformed hub.
    ping without a preceding successful commit or generation check.
 4. Each effect handler (storage, gate, HTTP, telemetry) is tested on its own,
    including its failure and commit-indeterminate outcomes. Both faults are
-   tested: the core's unexpected event, and the session's check of a core that
-   has not finished.
+   tested: a core that has not finished, and a resource the session does not
+   hold.
 5. On SQLite and PostgreSQL: a hub change during the ping waits for it; a hub
    change before the commit makes the attempt stale and no ping is sent; a write
    on another connection succeeds while a render, gate wait and ping are each
