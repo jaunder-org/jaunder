@@ -54,9 +54,11 @@ through durable state, never through in-memory events. Its first module,
 `feed_publication`, decides what happens to a claimed group of feed events; the
 core library, Crux, is on trial under
 [#2218](https://github.com/jaunder-org/jaunder/issues/2218)
-([application core crate](adr/drafts/application-core-crate.md)). The production
-feed worker does not run on it yet
-([#2217](https://github.com/jaunder-org/jaunder/issues/2217)).
+([application core crate](adr/drafts/application-core-crate.md)). The feed
+worker claims and groups the events, then hands each group to one short-lived
+core. A session in `server/src/feed/publication_session.rs` performs its effects
+and holds the publisher snapshot, rendered row and gate until the group ends
+([ADR-0173](adr/0173-publisher-generation-gate.md)).
 
 | Crate          | Target      | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

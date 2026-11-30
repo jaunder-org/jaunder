@@ -41,7 +41,7 @@ table.
   - Verification: acceptance 2 and 3, with no database, network or async
     runtime. Every row of the behavior table ends finished, including a failed
     `mark_regenerated`.
-- [ ] Task 3: The worker runs on the core
+- [x] Task 3: The worker runs on the core
   - Contract: depends on tasks 1 and 2. Handlers for storage, gate, HTTP and
     telemetry with constructor parameters; a session per group. The session loop
     takes the core it drives, so fault tests can pass a misbehaving one without

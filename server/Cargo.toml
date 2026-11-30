@@ -20,6 +20,7 @@ path = "tests/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
+application.workspace = true
 common = { workspace = true }
 host = { workspace = true }
 storage.workspace = true
@@ -81,7 +82,6 @@ host = { path = "../host" }
 serde_json.workspace = true
 
 [dev-dependencies]
-application.workspace = true
 brotli = "8.0.4"
 # ZIP is the checked-in fixture container only; restore inputs remain directories or tar/gzip.
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }

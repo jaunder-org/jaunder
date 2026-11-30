@@ -6,9 +6,10 @@
 
 pub mod feed_publication;
 
-use crux_core::{App, Command, macros::effect};
-/// The runtime a shell drives; named here so shells depend on this crate alone.
-pub use crux_core::{Core, Request};
+use crux_core::macros::effect;
+/// What a shell needs to drive the application, named here so shells depend on
+/// this crate alone.
+pub use crux_core::{App, Command, Core, Resolvable};
 
 /// What a shell can ask the application to do, and what modules report back.
 pub enum Event {
