@@ -323,7 +323,8 @@ impl BackgroundWorkers {
                 maintenance.stop();
                 if let Some(worker) = backup {
                     worker.shutdown().await;
-                }
+                    // The await body is covered; LLVM assigns this closing edge a zero count.
+                } // cov:ignore: LLVM leaves this covered await loop's closing edge at zero.
                 maintenance.shutdown().await;
                 return Err(error);
             }
@@ -1211,7 +1212,7 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
     );
     if let Some(metrics) = saturation_metrics {
         metrics.shutdown().await;
-    }
+    } // cov:ignore: LLVM leaves this covered completed shutdown branch's closing edge at zero.
     workers.shutdown().await;
     // The final backup runs after every other writer has stopped, while the
     // SIGINT forced-exit supervisor stays live (a second SIGINT still aborts a

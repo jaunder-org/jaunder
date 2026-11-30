@@ -139,22 +139,26 @@ mod tests {
 
     const PERIOD: Duration = Duration::from_secs(10);
 
-    /// A worker recording when each run starts, in seconds from now.
+    /// A worker on the test grid recording when each run starts.
     fn recording(
         first: Duration,
+        run_for: Duration,
+    ) -> (ScheduledWorkerGuard, Arc<Mutex<Vec<u64>>>) {
+        recording_on(every(Instant::now() + first, PERIOD), run_for)
+    }
+
+    /// A worker recording when each run starts, in seconds from now.
+    fn recording_on(
+        timing: impl Timing,
         run_for: Duration,
     ) -> (ScheduledWorkerGuard, Arc<Mutex<Vec<u64>>>) {
         let start = Instant::now();
         let runs = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&runs);
-        let guard = ScheduledWorkerGuard::spawn(
-            "server.test.run",
-            every(start + first, PERIOD),
-            move || {
-                recorded.lock().unwrap().push(start.elapsed().as_secs());
-                time::sleep(run_for)
-            },
-        );
+        let guard = ScheduledWorkerGuard::spawn("server.test.run", timing, move || {
+            recorded.lock().unwrap().push(start.elapsed().as_secs());
+            time::sleep(run_for)
+        });
         (guard, runs)
     }
 
@@ -279,15 +283,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_with_no_further_run_stays_idle_until_shutdown() {
-        let runs = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&runs);
-        let guard = ScheduledWorkerGuard::spawn("server.test.run", Never, move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-            std::future::ready(())
-        });
+        let (guard, runs) = recording_on(Never, Duration::ZERO);
         tokio::task::yield_now().await;
         guard.shutdown().await;
-        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert!(runs.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
