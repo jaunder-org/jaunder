@@ -52,8 +52,11 @@ each one costs a build and a test run;
 opts in by label; [upgrade](../.github/workflows/upgrade.yml) runs weekly and on
 `v*` tags; and the
 [theme repository fixture](../.github/workflows/theme-repository-fixture.yml)
-runs on PRs that touch its paths and on its fixture tags. All five can also be
-started by hand.
+runs on PRs that touch its paths and on its fixture tags. It builds the PR's own
+Jaunder and runs the theme commands end to end, comparing the thumbnail with the
+committed `preview.png`. A change outside its paths that alters the theme
+commands or the thumbnail goes unnoticed until the next PR that triggers it, an
+accepted gap. All five can also be started by hand.
 
 The local broad gates sit beside the layers rather than in them. `dev check` is
 pre-commit's broad surface plus pre-push's instrumented product tests and
@@ -128,10 +131,10 @@ gives the full split between pre-push and validation.
   [ADR-0258](adr/0258-dev-runs-nix-built-host-tools.md)).
 - **kache.** Host Cargo builds share one compile cache across worktrees, except
   the instrumented build of pre-push and `dev check`, which `cargo llvm-cov`
-  keeps out of kache in its own `target/llvm-cov-target`; the first push from a
-  new worktree compiles it from scratch. In CI, only `Validation host` on `main`
-  saves it; pull requests and the queue restore it
-  ([ADR-0256](adr/0256-kache-compile-cache.md),
+  keeps out of kache in its own `target/llvm-cov-target`; each run recompiles
+  the workspace crates, and the first in a new worktree also compiles the
+  dependencies. In CI, only `Validation host` on `main` saves it; pull requests
+  and the queue restore it ([ADR-0256](adr/0256-kache-compile-cache.md),
   [Git hooks](../CONTRIBUTING.md#git-hooks)).
 
 ## Choosing what to run locally

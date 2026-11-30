@@ -212,7 +212,7 @@ async fn manage_posts_http_is_owner_scoped_bounded_and_snapshots_all_matches(
         },
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
     assert!(body.contains("Selection changed"), "body: {body}");
 }
 
@@ -293,7 +293,7 @@ async fn bulk_management_http_preserves_noops_conflicts_and_atomic_delete(
         },
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
     assert!(body.contains("Selection changed"), "body: {body}");
     let (_, body) = resolve(
         app.clone(),
@@ -352,7 +352,7 @@ async fn bulk_delete_requires_exact_server_side_count_for_ten_or_more(#[case] ba
         },
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
     assert!(body.contains("exact selected Post count"), "body: {body}");
     let (_, body) = list_managed(app.clone(), Some(&cookie), 20).await;
     let page: ManagePostsPage = serde_json::from_str(&body).unwrap();
@@ -381,7 +381,7 @@ async fn manage_posts_http_requires_authentication(#[case] backend: Backend) {
     let app = make_app!(&env, &env.base);
 
     let (status, body) = list_managed(app.clone(), None, 10).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
     assert!(body.contains("unauthorized"), "body: {body}");
 
     let (status, body) = execute(
@@ -396,6 +396,6 @@ async fn manage_posts_http_requires_authentication(#[case] backend: Backend) {
         },
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
     assert!(body.contains("unauthorized"), "body: {body}");
 }

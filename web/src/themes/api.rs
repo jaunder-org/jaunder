@@ -674,11 +674,11 @@ fn canonical_copy_draft(
     assets: &[storage::ThemePackageAsset],
 ) -> Result<(String, ThemeDraft), InternalError> {
     let package = theme_package::validate_theme_package(archive, ThemePackageLimits::default())
-        .map_err(|error| {
-            InternalError::validation_source("invalid canonical theme package", error)
-        })?;
+        .map_err(InternalError::server)?;
     let name = package.name().to_owned();
-    let draft = draft_from_validated_archive(ThemeId::from(0), package)?;
+    // The caller did not supply this package, so even its CSS errors are ours.
+    let draft =
+        draft_from_validated_archive(ThemeId::from(0), package).map_err(InternalError::server)?;
     if manifest != draft.manifest
         || assets.len() != draft.assets.len()
         || assets.iter().any(|asset| {
@@ -731,7 +731,7 @@ pub async fn copy_theme(
                 .system_theme_revision(theme)
                 .await
                 .map_err(InternalError::storage)?
-                .ok_or_else(|| InternalError::not_found("theme"))?;
+                .ok_or_else(|| InternalError::server_message("installed theme missing"))?;
             if installed.source_digest != package.source_digest()
                 || installed.digest != package.revision_digest()
                 || installed.stylesheet_digest != package.stylesheet_digest()
@@ -1507,7 +1507,7 @@ pub async fn preview_installed(
                 .read_system_stylesheet(theme)
                 .await
                 .map_err(InternalError::server)?
-                .ok_or_else(|| InternalError::not_found("theme"))?;
+                .ok_or_else(|| InternalError::server_message("installed theme missing"))?;
             let css = String::from_utf8(css).map_err(InternalError::server)?;
             let (page, route) = preview_page(owner).await?;
             let theme = storage::resolve_system_revision(&revision, &route)
@@ -1729,10 +1729,19 @@ mod tests {
             super::canonical_copy_draft(&archive, &draft.manifest, &assets).unwrap();
         assert_eq!(name, "Ocean");
         assert_eq!(copied, draft);
-        assert_validation(
-            &super::canonical_copy_draft(b"invalid archive", &draft.manifest, &assets).unwrap_err(),
-            "invalid canonical theme package",
-        );
+        let invalid_css = theme_package::export_theme_package(
+            br#"{"schema":1,"name":"Ocean","style_contract":1,"assets":{},"defaults":{}}"#,
+            b"body { background: url(assets/missing.png) }",
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        // A structurally valid package, so only CSS compilation can reject it.
+        theme_package::validate_theme_package(&invalid_css, super::ThemePackageLimits::default())
+            .unwrap();
+        for archive in [b"invalid archive".as_slice(), &invalid_css] {
+            let error = super::canonical_copy_draft(archive, &draft.manifest, &assets).unwrap_err();
+            assert_eq!(error.public_message(), "server operation failed");
+        }
         for mismatch in ["manifest", "count", "path", "mime", "digest"] {
             let mut manifest = draft.manifest.clone();
             let mut assets = assets.clone();

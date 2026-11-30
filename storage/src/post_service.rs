@@ -590,8 +590,9 @@ pub struct PostUpdate<'a> {
     pub publish: PublishUpdate,
     /// Optional summary/excerpt.
     pub summary: Option<PostSummary>,
-    /// Audience targeting for the post (replaces its existing rows). An empty
-    pub audiences: Vec<AudienceTarget>,
+    /// Audiences replacing the current set (`Private` or empty makes the Post
+    /// private), or `None` to preserve the locked state.
+    pub audiences: Option<Vec<AudienceTarget>>,
     /// Tags replacing the current set, or `None` to preserve the locked state.
     pub tags: Option<Vec<common::tag::TagLabel>>,
     /// The request clock reused if this update publishes a draft without a date.
@@ -680,10 +681,8 @@ pub async fn perform_post_update(
                     .update_post(transaction, post_id, editor_user_id, &input)
                     .await?;
                 if mutation.changed {
-                    let current_has_public_audience = input
-                        .audiences
-                        .iter()
-                        .any(|audience| matches!(audience, AudienceTarget::Public));
+                    let current_has_public_audience =
+                        input.has_public_audience(mutation.previous_has_public_audience);
                     let feed_paths = affected_post_feed_paths(
                         Some((&mutation.previous, mutation.previous_has_public_audience)),
                         (&mutation.record, current_has_public_audience),
@@ -778,10 +777,8 @@ pub async fn perform_post_update_with_media_ownership(
                     )
                     .await?;
                 if mutation.changed {
-                    let current_has_public_audience = input
-                        .audiences
-                        .iter()
-                        .any(|audience| matches!(audience, AudienceTarget::Public));
+                    let current_has_public_audience =
+                        input.has_public_audience(mutation.previous_has_public_audience);
                     let feed_paths = affected_post_feed_paths(
                         Some((&mutation.previous, mutation.previous_has_public_audience)),
                         (&mutation.record, current_has_public_audience),
@@ -1490,7 +1487,7 @@ mod tests {
                     slug_override: None,
                     publish: PublishUpdate::Publish { at: None },
                     summary: None,
-                    audiences: vec![AudienceTarget::Public],
+                    audiences: Some(vec![AudienceTarget::Public]),
                     tags: Some(Vec::new()),
                     request_clock: UtcInstant::now(),
                     expectations: PostBookkeepingExpectation::default(),
@@ -2087,7 +2084,7 @@ mod tests {
             slug_override: None,
             publish,
             summary: None,
-            audiences,
+            audiences: Some(audiences),
             tags: Some(vec![parse_tag_label("rust")]),
             request_clock: now,
             expectations: PostBookkeepingExpectation::default(),
@@ -2134,6 +2131,78 @@ mod tests {
         }
     }
 
+    /// Publishing is where the current state alone decides: the prior draft
+    /// earned no feed work, so an omitted audience must resolve correctly.
+    #[cfg(feature = "test-utils")]
+    #[apply(backends)]
+    #[tokio::test]
+    async fn publishing_without_an_audience_enqueues_feeds_only_for_a_public_post(
+        #[case] backend: Backend,
+    ) {
+        let env = backend.setup().await;
+        let user = SeedUser::new()
+            .seed(
+                std::sync::Arc::clone(&env.users()),
+                env.write_scope().clone(),
+            )
+            .await;
+        let ownership = PostMediaOwnership::new(
+            Arc::new(LocalOnlyResolver),
+            env.base.instance_id().clone(),
+            Arc::clone(&env.site_config()),
+        );
+        for (audiences, enqueues_per_update) in [
+            (vec![AudienceTarget::Public], 1),
+            (vec![AudienceTarget::Subscribers], 0),
+        ] {
+            let post = crate::test_support::SeedRawPost::new(user.user_id)
+                .draft()
+                .audiences(audiences.clone())
+                .seed(env.posts().clone(), env.write_scope().clone())
+                .await;
+            let mut feed_events = MockFeedEventStorage::new();
+            // Publishing, then editing the published Post.
+            feed_events
+                .expect_enqueue_many()
+                .times(2 * enqueues_per_update)
+                .withf(|_, paths| !paths.is_empty())
+                .returning(|_, _| Ok(()));
+            let feed_events: Arc<dyn FeedEventStorage> = Arc::new(feed_events);
+            for body in ["Published.", "Edited."] {
+                confirmed(
+                    perform_post_update_with_media_ownership(
+                        &env.write_scope(),
+                        &env.media_content_locks(),
+                        Arc::clone(&env.posts()),
+                        Arc::clone(&feed_events),
+                        &ownership,
+                        PostUpdate {
+                            timezone: None,
+                            post_id: post.post_id,
+                            editor_user_id: user.user_id,
+                            body: parse_post_body(body),
+                            title: None,
+                            format: PostFormat::Markdown,
+                            slug_override: Some(&post.slug),
+                            publish: PublishUpdate::Publish { at: None },
+                            summary: None,
+                            audiences: None,
+                            tags: None,
+                            request_clock: UtcInstant::now(),
+                            expectations: PostBookkeepingExpectation::default(),
+                        },
+                    )
+                    .await
+                    .expect("update without an audience succeeds"),
+                );
+            }
+            assert_eq!(
+                env.posts().get_post_audiences(post.post_id).await.unwrap(),
+                audiences
+            );
+        }
+    }
+
     #[cfg(feature = "test-utils")]
     #[apply(backends)]
     #[tokio::test]
@@ -2169,7 +2238,7 @@ mod tests {
                     slug_override: None,
                     publish: PublishUpdate::Publish { at: None },
                     summary: None,
-                    audiences: vec![AudienceTarget::Public],
+                    audiences: Some(vec![AudienceTarget::Public]),
                     tags: None,
                     request_clock: UtcInstant::now(),
                     expectations: PostBookkeepingExpectation::default(),
@@ -2249,7 +2318,7 @@ mod tests {
                 slug_override: None,
                 publish: PublishUpdate::Publish { at: None },
                 summary: None,
-                audiences: vec![AudienceTarget::Public],
+                audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(vec![parse_tag_label("shared"), parse_tag_label("new")]),
                 request_clock: UtcInstant::now(),
                 expectations: PostBookkeepingExpectation::default(),
@@ -2880,7 +2949,7 @@ mod tests {
             slug_override: Some(&changed_slug),
             publish: PublishUpdate::Publish { at: None },
             summary: None,
-            audiences: vec![AudienceTarget::Public],
+            audiences: Some(vec![AudienceTarget::Public]),
             tags: Some(Vec::new()),
             request_clock: UtcInstant::now(),
             expectations: PostBookkeepingExpectation {
@@ -2950,7 +3019,7 @@ mod tests {
                 slug_override: None,
                 publish: PublishUpdate::Publish { at: None },
                 summary: None,
-                audiences: vec![AudienceTarget::Public],
+                audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(Vec::new()),
                 request_clock: clock,
                 expectations: PostBookkeepingExpectation::default(),
@@ -3005,7 +3074,7 @@ mod tests {
             slug_override: None,
             publish: PublishUpdate::Unpublish,
             summary: None,
-            audiences: vec![AudienceTarget::Public],
+            audiences: Some(vec![AudienceTarget::Public]),
             tags: Some(Vec::new()),
             request_clock: UtcInstant::now(),
             expectations,
@@ -3315,7 +3384,7 @@ mod tests {
                 slug_override: None,
                 publish: PublishUpdate::Publish { at: None },
                 summary: None,
-                audiences: vec![AudienceTarget::Public],
+                audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(Vec::new()),
                 request_clock: UtcInstant::now(),
                 expectations: PostBookkeepingExpectation::default(),
@@ -3453,7 +3522,7 @@ mod tests {
                 slug_override: None,
                 publish: PublishUpdate::Publish { at: None },
                 summary: None,
-                audiences: vec![AudienceTarget::Public],
+                audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(Vec::new()),
                 request_clock: UtcInstant::now(),
                 expectations: PostBookkeepingExpectation::default(),
@@ -3589,7 +3658,7 @@ mod tests {
                 slug_override: None,
                 publish: PublishUpdate::Publish { at: None },
                 summary: None,
-                audiences: vec![AudienceTarget::Public],
+                audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(Vec::new()),
                 request_clock: UtcInstant::now(),
                 expectations: PostBookkeepingExpectation::default(),
@@ -4747,7 +4816,7 @@ mod tests {
                     slug_override: None,
                     publish: PublishUpdate::Unpublish,
                     summary: None,
-                    audiences: vec![AudienceTarget::Private],
+                    audiences: Some(vec![AudienceTarget::Private]),
                     tags: None,
                     request_clock: UtcInstant::now(),
                     expectations: PostBookkeepingExpectation::default(),
@@ -4902,7 +4971,7 @@ mod tests {
                     slug_override: None,
                     publish: PublishUpdate::Unpublish,
                     summary: None,
-                    audiences: vec![AudienceTarget::Private],
+                    audiences: Some(vec![AudienceTarget::Private]),
                     tags: None,
                     request_clock: UtcInstant::now(),
                     expectations: PostBookkeepingExpectation::default(),

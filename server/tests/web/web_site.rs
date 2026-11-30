@@ -51,11 +51,7 @@ async fn get_site_identity_requires_operator(#[case] backend: Backend) {
         anonymous_cookie,
     )
     .await;
-    assert_eq!(
-        anon_status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "body: {anon_body}"
-    );
+    assert_eq!(anon_status, StatusCode::UNAUTHORIZED, "body: {anon_body}");
     assert!(anon_body.contains("unauthorized"), "body: {anon_body}");
 
     let (member_status, member_body) = post_form(
@@ -65,12 +61,11 @@ async fn get_site_identity_requires_operator(#[case] backend: Backend) {
         Some(&member_cookie),
     )
     .await;
-    assert_eq!(
-        member_status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+    assert_eq!(member_status, StatusCode::FORBIDDEN, "body: {member_body}");
+    assert!(
+        member_body.contains("operator access required"),
         "body: {member_body}"
     );
-    assert!(member_body.contains("unauthorized"), "body: {member_body}");
 }
 
 #[apply(backends)]
@@ -506,11 +501,7 @@ async fn update_site_identity_requires_operator(#[case] backend: Backend) {
         anonymous_cookie,
     )
     .await;
-    assert_eq!(
-        anon_status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "body: {anon_body}"
-    );
+    assert_eq!(anon_status, StatusCode::UNAUTHORIZED, "body: {anon_body}");
     assert!(anon_body.contains("unauthorized"), "body: {anon_body}");
 
     let (member_status, member_body) = post_form(
@@ -520,12 +511,11 @@ async fn update_site_identity_requires_operator(#[case] backend: Backend) {
         Some(&member_cookie),
     )
     .await;
-    assert_eq!(
-        member_status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+    assert_eq!(member_status, StatusCode::FORBIDDEN, "body: {member_body}");
+    assert!(
+        member_body.contains("operator access required"),
         "body: {member_body}"
     );
-    assert!(member_body.contains("unauthorized"), "body: {member_body}");
 }
 
 #[apply(backends)]
@@ -549,12 +539,11 @@ async fn site_default_audience_requires_operator(#[case] backend: Backend) {
         ),
     ] {
         let (status, response) = post_form(app.clone(), path, body, Some(&member_cookie)).await;
-        assert_eq!(
-            status,
-            StatusCode::INTERNAL_SERVER_ERROR,
+        assert_eq!(status, StatusCode::FORBIDDEN, "body: {response}");
+        assert!(
+            response.contains("operator access required"),
             "body: {response}"
         );
-        assert!(response.contains("unauthorized"), "body: {response}");
     }
 }
 
@@ -631,12 +620,11 @@ async fn media_upload_capability_requires_operator(#[case] backend: Backend) {
         ),
     ] {
         let (status, response) = post_form(app.clone(), path, body, Some(&member_cookie)).await;
-        assert_eq!(
-            status,
-            StatusCode::INTERNAL_SERVER_ERROR,
+        assert_eq!(status, StatusCode::FORBIDDEN, "body: {response}");
+        assert!(
+            response.contains("operator access required"),
             "body: {response}"
         );
-        assert!(response.contains("unauthorized"), "body: {response}");
     }
 }
 
@@ -917,7 +905,7 @@ async fn update_site_identity_rejects_replacing_or_clearing_enrolled_rp_host(
     .await;
     assert_eq!(
         replacement_status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::CONFLICT,
         "body: {replacement_body}"
     );
     assert!(
@@ -932,11 +920,7 @@ async fn update_site_identity_rejects_replacing_or_clearing_enrolled_rp_host(
         Some(&cookie),
     )
     .await;
-    assert_eq!(
-        clear_status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "body: {clear_body}"
-    );
+    assert_eq!(clear_status, StatusCode::CONFLICT, "body: {clear_body}");
     assert!(
         clear_body.contains("conflict"),
         "RP-host lock must retain its conflict wire error: {clear_body}"

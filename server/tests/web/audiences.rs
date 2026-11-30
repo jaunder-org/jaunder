@@ -649,7 +649,7 @@ async fn audience_endpoints_require_authentication(#[case] backend: Backend) {
         let (status, _body) = post_form(app.clone(), uri, body, None).await;
         assert_eq!(
             status,
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::UNAUTHORIZED,
             "{uri} must require authentication"
         );
     }
@@ -667,7 +667,7 @@ async fn audience_endpoints_require_authentication(#[case] backend: Backend) {
     .await;
     assert_eq!(
         status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::UNAUTHORIZED,
         "rename must require authentication"
     );
 
@@ -685,7 +685,7 @@ async fn audience_endpoints_require_authentication(#[case] backend: Backend) {
     .await;
     assert_eq!(
         status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::UNAUTHORIZED,
         "add subscriber must require authentication"
     );
 
@@ -697,7 +697,7 @@ async fn audience_endpoints_require_authentication(#[case] backend: Backend) {
     .await;
     assert_eq!(
         status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::UNAUTHORIZED,
         "remove subscriber must require authentication"
     );
 }

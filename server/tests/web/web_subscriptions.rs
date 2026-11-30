@@ -107,7 +107,7 @@ async fn subscribe_unauthenticated_is_rejected(#[case] backend: Backend) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 // is_subscribed_to reflects the current subscription state.

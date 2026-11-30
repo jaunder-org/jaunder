@@ -13,12 +13,10 @@ use std::time::Duration;
 
 use host::{error, metrics::SaturationSnapshot};
 use storage::{DbPoolObserver, DbPoolSnapshot, FeedEventStorage, MediaStorage};
-use tokio::{
-    sync::oneshot,
-    task::{JoinError, JoinHandle},
-};
+use tokio::time::Instant;
 
 use crate::backup;
+use crate::scheduled_worker::{self, ScheduledWorkerGuard};
 
 const FEED_CLAIM_LEASE_TIMEOUT: Duration = Duration::from_mins(5);
 const SATURATION_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
@@ -410,69 +408,32 @@ pub async fn sample_saturation_once(
     };
 }
 
-pub(crate) struct SaturationSampler {
-    stop: Option<oneshot::Sender<()>>,
-    task: JoinHandle<()>,
-}
-
-impl SaturationSampler {
-    /// Stops future samples and waits for the current sample, including blocking
-    /// filesystem measurement, to finish.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the sampler task panicked.
-    pub(crate) async fn shutdown(mut self) -> Result<(), JoinError> {
-        self.stop();
-        (&mut self.task).await
-    }
-
-    fn stop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            // A closed receiver means the task already finished.
-            let _ = stop.send(());
-        }
-    }
-}
-impl Drop for SaturationSampler {
-    fn drop(&mut self) {
-        // Drop cannot await an active filesystem measurement, but it must stop
-        // future samples if setup ownership is abandoned.
-        self.stop();
-    }
-}
-
 #[must_use]
 pub(crate) fn spawn_saturation_sampler(
     sources: SaturationSources,
     snapshot: Arc<RwLock<SaturationSnapshot>>,
-) -> SaturationSampler {
+) -> ScheduledWorkerGuard {
     spawn_saturation_sampler_with_interval(sources, snapshot, SATURATION_SAMPLE_INTERVAL)
 }
 
+/// Samples at once and then at every interval. A sample in progress at shutdown
+/// is drained: dropping its `spawn_blocking` handle would not cancel filesystem
+/// work.
 fn spawn_saturation_sampler_with_interval(
     sources: SaturationSources,
     snapshot: Arc<RwLock<SaturationSnapshot>>,
-    interval_duration: Duration,
-) -> SaturationSampler {
-    let (stop, mut stopped) = oneshot::channel();
-    let task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(interval_duration);
-        loop {
-            tokio::select! {
-                biased;
-                _ = &mut stopped => break,
-                _ = interval.tick() => {}
-            }
-            // Once admitted, finish the full sample before observing shutdown:
-            // dropping its spawn_blocking handle would not cancel filesystem work.
-            sample_saturation_once(&sources, &snapshot).await;
-        }
-    });
-    SaturationSampler {
-        stop: Some(stop),
-        task,
-    }
+    interval: Duration,
+) -> ScheduledWorkerGuard {
+    let sources = Arc::new(sources);
+    ScheduledWorkerGuard::spawn(
+        "server.metrics.sample",
+        scheduled_worker::every(Instant::now(), interval),
+        move || {
+            let sources = Arc::clone(&sources);
+            let snapshot = Arc::clone(&snapshot);
+            async move { sample_saturation_once(&sources, &snapshot).await }
+        },
+    )
 }
 
 fn report_source_failure(context: &'static str) {
@@ -487,48 +448,9 @@ fn report_source_failure(context: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{trace_capture, trace_text};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{LazyLock, Mutex, mpsc};
-
-    #[derive(Clone)]
-    struct SharedWriter(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for SharedWriter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("trace lock").extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for SharedWriter {
-        type Writer = Self;
-
-        fn make_writer(&'writer self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    fn trace_capture() -> (
-        tracing::subscriber::DefaultGuard,
-        Arc<std::sync::Mutex<Vec<u8>>>,
-    ) {
-        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_ansi(false)
-            .with_writer(SharedWriter(output.clone()))
-            .finish();
-        (tracing::subscriber::set_default(subscriber), output)
-    }
-
-    fn trace_text(output: &Arc<std::sync::Mutex<Vec<u8>>>) -> String {
-        std::io::Write::flush(&mut SharedWriter(output.clone())).expect("flush trace");
-        String::from_utf8(output.lock().expect("trace lock").clone()).expect("utf8 trace")
-    }
 
     #[test]
     fn media_filesystem_measurement_sums_nested_regular_entries() {
@@ -877,10 +799,7 @@ mod tests {
             "shutdown must wait for active filesystem measurement"
         );
         release_sender.send(()).expect("release measurement");
-        shutdown
-            .await
-            .expect("shutdown task")
-            .expect("sampler shutdown");
+        shutdown.await.expect("shutdown task");
 
         assert_eq!(
             read_snapshot(&snapshot).media_filesystem_bytes,
@@ -954,7 +873,7 @@ mod tests {
         })
         .await
         .expect("multiple filesystem measurements");
-        handle.shutdown().await.expect("sampler shutdown");
+        handle.shutdown().await;
 
         assert_eq!(
             measurement.max_active.load(Ordering::SeqCst),
@@ -1223,6 +1142,6 @@ mod tests {
         .await
         .expect("sampler tick");
 
-        handle.shutdown().await.expect("sampler shutdown");
+        handle.shutdown().await;
     }
 }

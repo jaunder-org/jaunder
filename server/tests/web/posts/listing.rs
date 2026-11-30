@@ -1283,6 +1283,6 @@ async fn list_user_posts_by_tag_unknown_user_returns_not_found(#[case] backend: 
     let app = make_app!(&env, &env.base);
 
     let (status, body) = list_user_posts_by_tag(app.clone(), "nobody", "rust", None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("user"), "body: {body}");
 }

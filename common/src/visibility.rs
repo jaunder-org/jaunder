@@ -237,17 +237,6 @@ pub fn audience_selection_to_targets(selection: &AudienceSelection) -> Vec<Audie
         .collect()
 }
 
-/// Resolves an optional picker selection to the targets to persist. An absent
-/// selection defaults to `[Public]` — the safe default for non-editor callers
-/// that omit the field on the wire.
-#[must_use]
-pub fn audience_targets_or_public(selection: Option<&AudienceSelection>) -> Vec<AudienceTarget> {
-    selection.map_or_else(
-        || vec![AudienceTarget::Public],
-        audience_selection_to_targets,
-    )
-}
-
 /// Translates a post's persisted `Vec<AudienceTarget>` into the picker's
 /// [`AudienceSelection`] (the inverse of [`audience_selection_to_targets`],
 /// for pre-selecting the editor).
@@ -577,15 +566,6 @@ mod tests {
             targets_to_audience_selection(&[AudienceTarget::Private]),
             AudienceSelection::default()
         );
-    }
-
-    #[test]
-    fn absent_web_selection_still_defaults_to_public_but_explicit_empty_is_private() {
-        assert_eq!(
-            audience_targets_or_public(None),
-            vec![AudienceTarget::Public]
-        );
-        assert!(audience_targets_or_public(Some(&AudienceSelection::default())).is_empty());
     }
 
     #[test]

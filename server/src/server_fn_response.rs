@@ -1,17 +1,16 @@
 //! Owns the HTTP policy for Leptos server-function responses.
 //!
-//! `server_fn` encodes every application error as HTTP 500, including typed
-//! argument decode and forbidden-operation errors. This adapter consumes `WebError`'s
-//! classifications at the single `/api` seam, emits the stable public error body with the
-//! matching HTTP status, and removes redirects that Leptos adds to malformed
-//! progressive-enhancement requests. It inspects only exact-sized, already
-//! buffered framework error bodies; successful and streaming responses pass
-//! through untouched.
+//! `server_fn` encodes every application error as HTTP 500. This adapter consumes
+//! `WebError`'s classifications at the single `/api` seam: an error the caller caused,
+//! or a busy service, gets its own HTTP status with the stable public error body, and
+//! loses the redirect that Leptos adds to form posts (ADR-0017). It inspects only
+//! exact-sized, already buffered framework error bodies; successful and streaming
+//! responses pass through untouched.
 
 use axum::{
     body::{self, Body, HttpBody},
     extract::Request,
-    http::{StatusCode, header},
+    http::header,
     response::{IntoResponse, Response},
 };
 use leptos::server_fn::error;
@@ -47,18 +46,8 @@ pub(crate) async fn normalize(response: impl IntoResponse) -> Response {
         return Response::from_parts(parts, Body::from(body));
     };
 
-    let (status, remove_location) = match status {
-        400 => (StatusCode::BAD_REQUEST, true),
-        403 => (StatusCode::FORBIDDEN, false),
-        503 => (StatusCode::SERVICE_UNAVAILABLE, false),
-        // The typed application projection emits only 400, 403 or 503; `None`
-        // has already passed through without changing the framework response.
-        _ => unreachable!("server function error status is limited to 400, 403 or 503"),
-    };
     parts.status = status;
-    if remove_location {
-        parts.headers.remove(header::LOCATION);
-    }
+    parts.headers.remove(header::LOCATION);
     Response::from_parts(parts, Body::from(body))
 }
 
@@ -76,11 +65,7 @@ mod tests {
     use web::error::WebError;
 
     fn error_response(error: ServerFnErrorErr) -> Response {
-        Response::builder()
-            .status(StatusCode::INTERNAL_SERVER_ERROR)
-            .header(SERVER_FN_ERROR_HEADER, "/api/test/error")
-            .body(Body::from(WebError::from_server_fn_error(error).ser()))
-            .unwrap()
+        application_response(&WebError::from_server_fn_error(error))
     }
 
     #[tokio::test]
@@ -105,36 +90,74 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn forbidden_application_error_becomes_forbidden_without_rewriting_body() {
-        let expected = WebError::forbidden("media uploads are disabled");
-        let response = Response::builder()
+    /// A framework response to a form post: the redirect replaces the 500, as
+    /// `leptos_axum` does when the request accepts HTML and names a referrer.
+    fn form_post_response(error: &WebError) -> Response {
+        let mut response = application_response(error);
+        *response.status_mut() = StatusCode::FOUND;
+        response
+            .headers_mut()
+            .insert(LOCATION, "/form".parse().unwrap());
+        response
+    }
+
+    fn application_response(error: &WebError) -> Response {
+        Response::builder()
             .status(StatusCode::INTERNAL_SERVER_ERROR)
             .header(SERVER_FN_ERROR_HEADER, "/api/test/error")
-            .body(Body::from(expected.clone().ser()))
-            .unwrap();
-
-        let response = normalize(response).await;
-
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(WebError::de(body), expected);
+            .body(Body::from(error.ser()))
+            .unwrap()
     }
 
     #[tokio::test]
-    async fn busy_application_error_becomes_unavailable_without_rewriting_body() {
-        let expected = WebError::Unavailable {
-            message: "media preparation is busy".to_owned(),
-        };
-        let response = Response::builder()
-            .status(StatusCode::INTERNAL_SERVER_ERROR)
-            .header(SERVER_FN_ERROR_HEADER, "/api/media/upload")
-            .body(Body::from(expected.clone().ser()))
-            .unwrap();
-        let response = normalize(response).await;
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(WebError::de(body), expected);
+    async fn classified_application_errors_get_their_status_without_rewriting_body() {
+        for (expected, status) in [
+            (WebError::validation("bad value"), StatusCode::BAD_REQUEST),
+            (WebError::Unauthorized, StatusCode::UNAUTHORIZED),
+            (WebError::forbidden("denied"), StatusCode::FORBIDDEN),
+            (WebError::not_found("post"), StatusCode::NOT_FOUND),
+            (WebError::conflict("taken"), StatusCode::CONFLICT),
+            (
+                WebError::Unavailable {
+                    message: "busy".to_owned(),
+                },
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ] {
+            for response in [
+                application_response(&expected),
+                form_post_response(&expected),
+            ] {
+                let response = normalize(response).await;
+
+                assert_eq!(response.status(), status, "{expected:?}");
+                assert!(!response.headers().contains_key(LOCATION), "{expected:?}");
+                let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                assert_eq!(body, expected.ser());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn internal_application_errors_keep_the_framework_response() {
+        for expected in [
+            WebError::Storage {
+                message: "storage operation failed".to_owned(),
+            },
+            WebError::server_message("server operation failed"),
+            WebError::server_function("lost"),
+        ] {
+            let response = normalize(application_response(&expected)).await;
+
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(body, expected.ser());
+
+            let response = normalize(form_post_response(&expected)).await;
+
+            assert_eq!(response.status(), StatusCode::FOUND);
+            assert_eq!(response.headers()[LOCATION], "/form");
+        }
     }
 
     #[tokio::test]

@@ -434,7 +434,7 @@ async fn seed_backup_timezone_snapshot(
             at: prior.published_at,
         },
         summary: prior.summary,
-        audiences: vec![AudienceTarget::Public],
+        audiences: Some(vec![AudienceTarget::Public]),
         tags: None,
         request_clock: fixture_published_at(),
         expectations: storage::PostBookkeepingExpectation::default(),

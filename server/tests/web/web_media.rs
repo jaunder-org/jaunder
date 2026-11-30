@@ -197,7 +197,7 @@ async fn get_uploads_enabled_reports_an_explicitly_disabled_capability(#[case] b
 }
 
 // Shape B — every media server-fn refuses an unauthenticated request the same
-// way (Leptos server fn → INTERNAL_SERVER_ERROR + "unauthorized"). Typed inputs
+// way (UNAUTHORIZED + "unauthorized"). Typed inputs
 // keep this gate test independent of hand-encoded transport syntax.
 #[apply(backends)]
 #[tokio::test]
@@ -246,11 +246,7 @@ async fn media_endpoints_reject_unauthenticated_requests(#[case] backend: Backen
         ("list_mine", list_status, list_body),
         ("delete", delete_status, delete_body),
     ] {
-        assert_eq!(
-            status,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "{endpoint}: {body}"
-        );
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{endpoint}: {body}");
         assert!(body.contains("unauthorized"), "{endpoint}: {body}");
     }
 }
@@ -275,7 +271,7 @@ async fn media_server_function_auth_rejection_does_not_advertise_basic(#[case] b
         .await
         .expect("server-function request");
 
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
 }
 
@@ -1499,9 +1495,7 @@ async fn upload_media_rejects_unauthenticated_request(#[case] backend: Backend) 
     )
     .await;
 
-    // Same shape as the sibling media fns: the Leptos server-fn auth-error path is
-    // a 500 carrying "unauthorized", not a bare 401.
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
     assert!(body.contains("unauthorized"), "body: {body}");
 }
 
@@ -1624,7 +1618,7 @@ async fn upload_media_rejects_oversized_file(#[case] backend: Backend) {
         Some(&session.cookie()),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&body).unwrap(),
         serde_json::json!({"validation":{"message":"payload too large"}})
@@ -1682,7 +1676,7 @@ async fn upload_media_rejects_over_quota_file(#[case] backend: Backend) {
         Some(&session.cookie()),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&body).unwrap(),
         serde_json::json!({"validation":{"message":"insufficient storage"}})
