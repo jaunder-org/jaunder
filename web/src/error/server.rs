@@ -41,7 +41,7 @@ pub(crate) fn from_write_scope_error(
 /// in-body boundary; the predicate here is "this request's arguments were malformed".
 ///
 /// The failing fn is identified by the enclosing request span's `uri`
-/// (`server/src/observability.rs`), not by a span name — ADR-0011's "identity comes free
+/// (`server/src/observability/http.rs`), not by a span name — ADR-0011's "identity comes free
 /// from span context" argument does not hold this early.
 ///
 /// Decode telemetry deliberately keeps the raw deserializer message out of
