@@ -312,6 +312,7 @@ convention). See the Status column below for each ADR's current status.
 | [0280](adr/0280-create-pg-db-password-files.md)                          | `create-pg-db` takes passwords from named files                                                              | accepted   |
 | [0281](adr/0281-main-and-next-integration-branches.md)                   | `main` is the release line and `next` carries later work                                                     | accepted   |
 | [0282](adr/0282-scheduled-worker-loop.md)                                | Scheduled workers run one at a time on our own loop                                                          | accepted   |
+| [0283](adr/0283-github-delivery-authority.md)                            | GitHub is the delivery plan and ROADMAP is navigation                                                        | accepted   |
 
 <!-- adr-table:end -->
 

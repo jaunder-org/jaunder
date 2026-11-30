@@ -1,13 +1,13 @@
-# ADR-DRAFT: GitHub is the delivery plan and ROADMAP is navigation
+# ADR-0283: GitHub is the delivery plan and ROADMAP is navigation
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-30
 - Issue: [#1421](https://github.com/jaunder-org/jaunder/issues/1421)
 
 ## Context
 
-[ADR-0000](../0000-documentation-strategy.md) made `ROADMAP.md` the living
-record of future milestones, the "When". Delivery is planned in GitHub instead:
+[ADR-0000](0000-documentation-strategy.md) made `ROADMAP.md` the living record
+of future milestones, the "When". Delivery is planned in GitHub instead:
 milestones hold outcomes, issues hold work, and native links hold dependencies.
 The roadmap's M0–M21 ladder drifted from that plan, and its numbers were easily
 confused with GitHub milestone numbers. `docs/feed-reading.md` had grown a
@@ -37,12 +37,12 @@ one more list to maintain.
 
 The M0–M21 identifiers are retired. Their uses, and the same plan's `tags.N`
 labels, were removed from code comments, living documents, the visibility Layer
-C working design, and [ADR-0015](../0015-atompub-serialization-surfaces.md) and
-[ADR-0020](../0020-content-visibility-and-subscription-model.md), where the
+C working design, and [ADR-0015](0015-atompub-serialization-surfaces.md) and
+[ADR-0020](0020-content-visibility-and-subscription-model.md), where the
 capability's name replaced the number or the label was dropped. That edited
 accepted Decision text, which
-[ADR-0127](../0127-architecture-view-materialized-from-adrs.md) otherwise
-forbids. It changed no decision, and it is a one-off exception, not a precedent.
+[ADR-0127](0127-architecture-view-materialized-from-adrs.md) otherwise forbids.
+It changed no decision, and it is a one-off exception, not a precedent.
 
 ## Consequences
 
