@@ -306,39 +306,25 @@ impl SaturationMetricsSetup {
 
 impl BackgroundWorkers {
     async fn start(setup: BackgroundWorkerSetup) -> anyhow::Result<Self> {
-        let mut maintenance = setup
+        let maintenance = setup
             .maintenance
             .start(maintenance::DATABASE_MAINTENANCE_INTERVAL)
             .await?;
-        let mut backup = match crate::backup::start_backup_worker(setup.backup).await {
-            Ok(scheduler) => scheduler,
+        let backup = match crate::backup::start_backup_worker(setup.backup).await {
+            Ok(worker) => worker,
             Err(error) => {
-                maintenance.stop();
-                stop_worker_after_start_failure(
-                    &mut maintenance,
-                    "server.maintenance.start_rollback",
-                )
-                .await;
+                maintenance.shutdown().await;
                 return Err(error);
             }
         };
-        let feed = match setup.feed_worker.start(setup.feed_interval).await {
-            Ok(scheduler) => scheduler,
+        let feed = match setup.feed_worker.start(setup.feed_interval) {
+            Ok(worker) => worker,
             Err(error) => {
                 maintenance.stop();
-                if let Some(scheduler) = backup.as_ref() {
-                    scheduler.stop();
+                if let Some(worker) = backup {
+                    worker.shutdown().await;
                 }
-                if let Some(scheduler) = backup.as_mut() {
-                    stop_worker_after_start_failure(scheduler, "server.backup.start_rollback")
-                        .await;
-                    // The await body is covered; LLVM assigns this closing edge a zero count.
-                } // cov:ignore: LLVM leaves this covered await loop's closing edge at zero.
-                stop_worker_after_start_failure(
-                    &mut maintenance,
-                    "server.maintenance.start_rollback",
-                )
-                .await;
+                maintenance.shutdown().await;
                 return Err(error);
             }
         };
@@ -357,27 +343,24 @@ impl BackgroundWorkers {
         }
     }
 
-    async fn shutdown(&mut self) -> (anyhow::Result<()>, anyhow::Result<()>, anyhow::Result<()>) {
+    async fn shutdown(self) {
         self.stop();
-        let feed = self.feed.shutdown().await;
-        let maintenance = self.maintenance.shutdown().await;
-        let backup = match self.backup.as_mut() {
-            Some(worker) => worker.shutdown().await,
-            None => Ok(()),
-        };
-        (feed, maintenance, backup)
+        self.feed.shutdown().await;
+        self.maintenance.shutdown().await;
+        if let Some(worker) = self.backup {
+            worker.shutdown().await;
+        }
     }
 }
 
 pub struct PreparedSaturationMetrics {
     _observables: SaturationObservableGuard,
-    sampler: metrics::SaturationSampler,
+    sampler: ScheduledWorkerGuard,
 }
 
 impl PreparedSaturationMetrics {
-    async fn shutdown(self) -> anyhow::Result<()> {
-        self.sampler.shutdown().await?;
-        Ok(())
+    async fn shutdown(self) {
+        self.sampler.shutdown().await;
     }
 }
 
@@ -411,20 +394,6 @@ async fn prepare_saturation_metrics(
         sources,
         snapshot,
     }))
-}
-
-async fn stop_worker_after_start_failure(worker: &mut ScheduledWorkerGuard, context: &'static str) {
-    worker.stop();
-    if let Err(error) = worker.shutdown().await {
-        // cov:ignore-start: tokio-cron-scheduler 0.13 shutdown always returns Ok, so this retained future-error report has no host path.
-        error::report_swallowed(
-            error::ErrorKind::Internal,
-            error::ErrorClass::Transient,
-            context,
-            error::SwallowedSource::Error(error.root_cause()),
-        );
-        // cov:ignore-stop
-    }
 }
 
 fn merge_worker_shutdown(
@@ -1200,7 +1169,7 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
     let PreparedServer {
         listener,
         router,
-        mut workers,
+        workers,
         upload_manager,
         runtime_guard,
         saturation_metrics,
@@ -1241,21 +1210,9 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
         "server.media.shutdown",
     );
     if let Some(metrics) = saturation_metrics {
-        let saturation_shutdown = metrics.shutdown().await;
-        merge_worker_shutdown(
-            &mut serve_result,
-            saturation_shutdown,
-            "server.metrics.shutdown",
-        );
-    } // cov:ignore: LLVM leaves this covered completed shutdown branch's closing edge at zero.
-    let (feed_shutdown, maintenance_shutdown, backup_shutdown) = workers.shutdown().await;
-    merge_worker_shutdown(&mut serve_result, feed_shutdown, "server.feed.shutdown");
-    merge_worker_shutdown(
-        &mut serve_result,
-        maintenance_shutdown,
-        "server.maintenance.shutdown",
-    );
-    merge_worker_shutdown(&mut serve_result, backup_shutdown, "server.backup.shutdown");
+        metrics.shutdown().await;
+    }
+    workers.shutdown().await;
     // The final backup runs after every other writer has stopped, while the
     // SIGINT forced-exit supervisor stays live (a second SIGINT still aborts a
     // long backup) and the storage lock stays held (no second server can start
@@ -1265,7 +1222,6 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
         .await;
     #[cfg(unix)]
     shutdown_supervisor.abort_and_join().await;
-    drop(workers);
     drop(runtime_guard);
     serve_result
 }
@@ -1661,15 +1617,9 @@ mod tests {
             .await
             .expect("media jobs drained");
         if let Some(metrics) = prepared.saturation_metrics.take() {
-            metrics
-                .shutdown()
-                .await
-                .expect("saturation sampler shutdown");
+            metrics.shutdown().await;
         }
-        let (feed, maintenance, backup) = prepared.workers.shutdown().await;
-        feed.expect("feed worker shutdown");
-        maintenance.expect("maintenance worker shutdown");
-        backup.expect("backup worker shutdown");
+        prepared.workers.shutdown().await;
     }
 
     async fn missing_sqlite_open_error(database: &DbConnectOptions) -> sqlx::Error {

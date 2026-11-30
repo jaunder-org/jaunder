@@ -7,13 +7,17 @@
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
 
+use croner::Cron;
+use croner::errors::CronError;
 use croner::parser::{CronParser, Seconds};
+use jiff::tz::TimeZone;
 use macros::{NumNewtype, StrNewtype};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::UserFacingMessage;
 use crate::text;
+use crate::time::UtcInstant;
 
 /// Archive format emitted by the canonical portable Backup producer.
 /// Historical release admission remains owned by its separate compatibility
@@ -73,6 +77,36 @@ impl BackupMode {
 #[derive(Clone, Debug, Eq, PartialEq, StrNewtype)]
 pub struct BackupSchedule(String);
 
+/// A schedule's grammar and meaning: the one parser that both validates a
+/// schedule and finds its next run, so the two cannot disagree.
+fn parse_schedule(schedule: &str) -> Result<Cron, CronError> {
+    CronParser::builder()
+        .seconds(Seconds::Required)
+        .dom_and_dow(true)
+        .build()
+        .parse(schedule)
+}
+
+/// Error returned when a [`BackupSchedule`] has no next run to find, such as one
+/// for 30 February.
+#[derive(Debug, Error)]
+#[error("backup schedule has no future run")]
+pub struct NoFutureRun(#[from] CronError);
+
+impl BackupSchedule {
+    /// The first run strictly after `after`. Schedules are in UTC.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NoFutureRun`] when no run follows `after`.
+    pub fn next_after(&self, after: UtcInstant) -> Result<UtcInstant, NoFutureRun> {
+        let after = after.value().to_zoned_datetime(TimeZone::UTC);
+        let next = parse_schedule(&self.0)?.find_next_occurrence(&after, false)?;
+        UtcInstant::from_timestamp(next.timestamp())
+            .map_err(|_| NoFutureRun(CronError::TimeSearchLimitExceeded))
+    }
+}
+
 /// Error returned when a string is not a valid six-field cron expression.
 ///
 /// Detailed Croner feedback is retained only in the user-facing wrapper. Debug
@@ -109,18 +143,12 @@ impl FromStr for BackupSchedule {
         let trimmed = s.trim();
         // Parse only to validate; the six-field (seconds-required) source string is what
         // we store, so an admin's expression round-trips verbatim (minus surrounding space).
-        CronParser::builder()
-            .seconds(Seconds::Required)
-            .build()
-            .parse(trimmed)
-            .map_err(|error| {
-                InvalidBackupSchedule(
-                    // server-fn-wire-arg-error:allow Croner detail is useful only to the submitting backup operator
-                    UserFacingMessage::from_external(format_args!(
-                        "invalid backup schedule: {error}"
-                    )),
-                )
-            })?;
+        parse_schedule(trimmed).map_err(|error| {
+            InvalidBackupSchedule(
+                // server-fn-wire-arg-error:allow Croner detail is useful only to the submitting backup operator
+                UserFacingMessage::from_external(format_args!("invalid backup schedule: {error}")),
+            )
+        })?;
         Ok(Self(trimmed.to_owned()))
     }
 }
@@ -334,6 +362,76 @@ mod tests {
             assert!(
                 good.parse::<BackupSchedule>().is_ok(),
                 "{good} should be accepted"
+            );
+        }
+    }
+
+    fn next_run(schedule: &str, after: &str) -> Option<String> {
+        schedule
+            .parse::<BackupSchedule>()
+            .unwrap()
+            .next_after(after.parse().unwrap())
+            .ok()
+            .map(|next| next.value().to_string())
+    }
+
+    #[test]
+    fn backup_schedule_next_run_is_strictly_later_and_in_utc() {
+        assert_eq!(
+            next_run("0 0 0 * * *", "2026-11-29T13:00:00Z").as_deref(),
+            Some("2026-11-30T00:00:00Z")
+        );
+        assert_eq!(
+            next_run("0 0 0 * * *", "2026-11-30T00:00:00Z").as_deref(),
+            Some("2026-12-01T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn backup_schedule_day_of_month_and_weekday_must_both_match() {
+        // 13 November 2026 is a Friday; the next Friday the 13th is in August 2027.
+        assert_eq!(
+            next_run("0 0 0 13 * FRI", "2026-11-13T00:00:00Z").as_deref(),
+            Some("2027-08-13T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn backup_schedule_lw_is_the_last_weekday_of_the_month() {
+        // 31 January 2027 is a Sunday.
+        assert_eq!(
+            next_run("0 0 0 LW * *", "2027-01-01T00:00:00Z").as_deref(),
+            Some("2027-01-29T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn backup_schedule_without_a_future_run_says_so_quickly() {
+        let started = std::time::Instant::now();
+        assert_eq!(next_run("0 0 0 30 2 *", "2026-11-29T00:00:00Z"), None);
+        let elapsed = started.elapsed();
+        println!("30 February searched in {elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+
+        assert_eq!(next_run("0 0 0 1 1 * 2020", "2026-11-29T00:00:00Z"), None);
+    }
+
+    #[test]
+    fn every_accepted_kind_of_backup_schedule_has_a_next_run() {
+        for schedule in [
+            "@daily",
+            "*/5 * * * * *",
+            "0 30 2 * * MON-FRI",
+            "0 0 0 L * *",
+            "0 0 0 15W * *",
+            "0 0 0 * * FRI#2",
+            "0 0 0 * * SUN-SUN",
+            "0 0 0 ? * +MON",
+            "0 0 0 29 2 *",
+        ] {
+            assert!(
+                next_run(schedule, "2026-11-29T00:00:00Z").is_some(),
+                "{schedule}"
             );
         }
     }

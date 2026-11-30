@@ -1,249 +1,294 @@
-//! Lifecycle guard for cron-backed server workers.
+//! The loop behind every scheduled server worker: one task per worker, at most
+//! one run at a time, drained on shutdown (`docs/adr/drafts/scheduled-worker-loop.md`).
 
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
-use tokio::sync::Notify;
-use tokio_cron_scheduler::JobScheduler;
+use host::error::{self, ErrorClass, ErrorKind, SwallowedSource};
+use tokio::{
+    task::JoinHandle,
+    time::{self, Instant},
+};
+use tokio_util::sync::CancellationToken;
 
-#[derive(Clone, Default)]
-pub(crate) struct WorkTracker {
-    state: Arc<WorkState>,
+/// When a worker runs.
+pub(crate) trait Timing: Send + 'static {
+    /// Waits for the next run, counted from now: times that passed while a run
+    /// was going are skipped. `false` means there is no further run.
+    fn due(&mut self) -> impl Future<Output = bool> + Send;
 }
 
-#[derive(Default)]
-struct WorkState {
-    inner: Mutex<WorkStateInner>,
-    changed: Notify,
+/// A fixed grid of times on the monotonic clock. Tokio's own interval is not
+/// used because it makes up for missed times with one run at once.
+pub(crate) struct Every {
+    next: Instant,
+    period: Duration,
+    fired: bool,
 }
 
-#[derive(Default)]
-struct WorkStateInner {
-    stopping: bool,
-    active: usize,
-}
-
-impl WorkTracker {
-    pub(crate) async fn run<F>(self, work: F)
-    where
-        F: Future<Output = ()>,
-    {
-        let Some(_active) = self.admit() else {
-            return;
-        };
-        work.await;
-    }
-
-    pub(crate) fn stop(&self) {
-        let mut inner = self
-            .state
-            .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        inner.stopping = true;
-        drop(inner);
-        self.state.changed.notify_waiters();
-    }
-
-    pub(crate) async fn stopped(&self) {
-        loop {
-            let changed = self.state.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self
-                .state
-                .inner
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .stopping
-            {
-                return;
+impl Timing for Every {
+    async fn due(&mut self) -> bool {
+        if self.fired {
+            let now = Instant::now();
+            while self.next <= now {
+                self.next += self.period;
             }
-            changed.await;
         }
-    }
-
-    async fn wait(&self) {
-        loop {
-            let changed = self.state.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self
-                .state
-                .inner
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .active
-                == 0
-            {
-                return;
-            }
-            changed.await;
-        }
-    }
-
-    fn admit(&self) -> Option<ActiveWork> {
-        let mut inner = self
-            .state
-            .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if inner.stopping {
-            return None;
-        }
-        inner.active += 1;
-        Some(ActiveWork {
-            state: Arc::clone(&self.state),
-        })
+        time::sleep_until(self.next).await;
+        self.fired = true;
+        true
     }
 }
 
-struct ActiveWork {
-    state: Arc<WorkState>,
-}
-
-impl Drop for ActiveWork {
-    fn drop(&mut self) {
-        let mut inner = self
-            .state
-            .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        inner.active -= 1;
-        let idle = inner.active == 0;
-        drop(inner);
-        if idle {
-            self.state.changed.notify_waiters();
-        }
+/// Runs at `first` and every `period`, which must be non-zero, after it.
+pub(crate) fn every(first: Instant, period: Duration) -> Every {
+    Every {
+        next: first,
+        period,
+        fired: false,
     }
 }
 
-/// Owns one scheduler and drains every admitted job during shutdown.
+/// Owns one worker's task. Dropping it stops the worker without waiting.
 pub(crate) struct ScheduledWorkerGuard {
-    scheduler: JobScheduler,
-    tracker: WorkTracker,
+    stop: CancellationToken,
+    task: JoinHandle<()>,
+    context: &'static str,
 }
 
 impl ScheduledWorkerGuard {
-    /// Starts `scheduler`, stopping and draining it before returning any startup
-    /// failure.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the underlying scheduler cannot start or cannot be
-    /// stopped after a partial start.
-    pub(crate) async fn start(mut scheduler: JobScheduler, tracker: WorkTracker) -> Result<Self> {
-        if let Err(start_error) = scheduler.start().await {
-            tracker.stop();
-            let shutdown_result = scheduler.shutdown().await;
-            tracker.wait().await;
-            let shutdown_context =
-                format!("cannot stop scheduled worker after startup failed: {start_error}");
-            shutdown_result.context(shutdown_context)?;
-            return Err(start_error).context("cannot start scheduled worker");
+    /// Runs `work` whenever `timing` is due, until stopped. A panicking run is
+    /// reported under `context` and does not end the worker.
+    pub(crate) fn spawn<T, W, F>(context: &'static str, mut timing: T, mut work: W) -> Self
+    where
+        T: Timing,
+        W: FnMut() -> F + Send + 'static,
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = stopped.cancelled() => break,
+                    due = timing.due() => if !due { break },
+                }
+                // Outside the select: an admitted run finishes before stop is
+                // observed. Its own task contains a panic.
+                report_panic(context, tokio::spawn(work())).await;
+            }
+        });
+        Self {
+            stop,
+            task,
+            context,
         }
-        Ok(Self { scheduler, tracker })
     }
 
+    /// Admits no further run.
     pub(crate) fn stop(&self) {
-        self.tracker.stop();
+        self.stop.cancel();
     }
 
-    pub(crate) async fn shutdown(&mut self) -> Result<()> {
-        self.tracker.stop();
-        let result = self
-            .scheduler
-            .shutdown()
-            .await
-            .context("cannot stop scheduled worker");
-        self.tracker.wait().await;
-        result
+    /// Stops the worker and waits for a run in progress.
+    pub(crate) async fn shutdown(mut self) {
+        self.stop();
+        report_panic(self.context, &mut self.task).await;
     }
 }
 
 impl Drop for ScheduledWorkerGuard {
     fn drop(&mut self) {
-        // Drop cannot await active work, but it must prevent detached scheduler
-        // callbacks from admitting more storage work on an error path.
-        self.tracker.stop();
+        // Drop cannot await a run in progress, but on an error path it must
+        // keep the detached task from starting another.
+        self.stop();
+    }
+}
+
+/// Awaits a task whose only failure is a panic. The panic text is arbitrary, so
+/// it is not exported.
+async fn report_panic(
+    context: &'static str,
+    task: impl Future<Output = Result<(), tokio::task::JoinError>>,
+) {
+    if task.await.is_err() {
+        error::report_swallowed(
+            ErrorKind::Internal,
+            ErrorClass::Bug,
+            context,
+            SwallowedSource::Redacted,
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
-    #[tokio::test]
-    async fn stop_refuses_new_work_and_waits_for_active_work() {
-        let tracker = WorkTracker::default();
-        let scheduler = JobScheduler::new().await.expect("scheduler");
-        let mut guard = ScheduledWorkerGuard::start(scheduler, tracker.clone())
-            .await
-            .expect("start worker");
+    use tokio::sync::Notify;
+
+    use super::*;
+    use crate::test_support::{trace_capture, trace_text};
+
+    const PERIOD: Duration = Duration::from_secs(10);
+
+    /// A worker recording when each run starts, in seconds from now.
+    fn recording(
+        first: Duration,
+        run_for: Duration,
+    ) -> (ScheduledWorkerGuard, Arc<Mutex<Vec<u64>>>) {
+        let start = Instant::now();
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&runs);
+        let guard = ScheduledWorkerGuard::spawn(
+            "server.test.run",
+            every(start + first, PERIOD),
+            move || {
+                recorded.lock().unwrap().push(start.elapsed().as_secs());
+                time::sleep(run_for)
+            },
+        );
+        (guard, runs)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runs_at_the_first_time_and_every_period_after_it() {
+        let (guard, runs) = recording(PERIOD, Duration::ZERO);
+        time::sleep(Duration::from_secs(35)).await;
+        guard.shutdown().await;
+        assert_eq!(*runs.lock().unwrap(), [10, 20, 30]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_run_skips_the_times_it_covers() {
+        let (guard, runs) = recording(Duration::ZERO, Duration::from_secs(25));
+        time::sleep(Duration::from_secs(65)).await;
+        guard.shutdown().await;
+        assert_eq!(*runs.lock().unwrap(), [0, 30, 60]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_wins_over_a_time_already_due() {
+        let (guard, runs) = recording(Duration::ZERO, Duration::ZERO);
+        guard.stop();
+        time::sleep(PERIOD * 3).await;
+        guard.shutdown().await;
+        assert!(runs.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_guard_stops_the_worker() {
+        let (guard, runs) = recording(PERIOD, Duration::ZERO);
+        drop(guard);
+        time::sleep(PERIOD * 3).await;
+        assert!(runs.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_of_an_idle_worker_does_not_wait_for_its_next_time() {
+        let (guard, _runs) = recording(PERIOD, Duration::ZERO);
+        let before = Instant::now();
+        guard.shutdown().await;
+        assert!(before.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_waits_for_the_run_in_progress_and_admits_no_other() {
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        let active_tracker = tracker.clone();
-        let active_started = Arc::clone(&started);
-        let active_release = Arc::clone(&release);
-        let active = tokio::spawn(async move {
-            active_tracker
-                .run(async move {
-                    active_started.notify_one();
-                    active_release.notified().await;
-                })
-                .await;
-        });
+        let finished = Arc::new(AtomicUsize::new(0));
+        let guard =
+            ScheduledWorkerGuard::spawn("server.test.run", every(Instant::now(), PERIOD), {
+                let (started, release) = (Arc::clone(&started), Arc::clone(&release));
+                let finished = Arc::clone(&finished);
+                move || {
+                    let (started, release) = (Arc::clone(&started), Arc::clone(&release));
+                    let finished = Arc::clone(&finished);
+                    async move {
+                        started.notify_one();
+                        release.notified().await;
+                        finished.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            });
         started.notified().await;
 
-        guard.stop();
-        tracker
-            .clone()
-            .run(async move {
-                unreachable!("stopped tracker must reject new work");
-            })
-            .await;
-
-        let waiting_tracker = tracker.clone();
-        let mut waiting = tokio::spawn(async move { waiting_tracker.wait().await });
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(10), &mut waiting)
-                .await
-                .is_err()
-        );
+        let mut shutdown = tokio::spawn(guard.shutdown());
+        assert!(time::timeout(PERIOD * 3, &mut shutdown).await.is_err());
         release.notify_one();
-        active.await.unwrap();
-        waiting.await.unwrap();
-        guard.shutdown().await.expect("shutdown worker");
+        shutdown.await.expect("shutdown");
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_run_is_reported_without_its_text_and_later_runs_happen() {
+        let (trace, output) = trace_capture();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let guard = ScheduledWorkerGuard::spawn(
+            "server.test.run",
+            every(Instant::now(), PERIOD),
+            move || {
+                let run = counted.fetch_add(1, Ordering::SeqCst);
+                async move { assert!(run > 0, "secret panic text") }
+            },
+        );
+        time::sleep(PERIOD * 2 + PERIOD / 2).await;
+        guard.shutdown().await;
+        drop(trace);
+
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+        let trace = trace_text(&output);
+        assert_eq!(
+            trace
+                .matches(r#""error.context":"server.test.run""#)
+                .count(),
+            1,
+            "{trace}"
+        );
+        assert!(!trace.contains("secret"), "{trace}");
+    }
+
+    struct Never;
+
+    impl Timing for Never {
+        async fn due(&mut self) -> bool {
+            false
+        }
+    }
+
+    struct Panics;
+
+    impl Timing for Panics {
+        async fn due(&mut self) -> bool {
+            panic!("secret timing text")
+        }
     }
 
     #[tokio::test]
-    async fn start_stops_a_scheduler_that_is_already_running() {
-        let scheduler = JobScheduler::new().await.expect("scheduler");
-        scheduler.start().await.expect("initial start");
-
-        let error = ScheduledWorkerGuard::start(scheduler, WorkTracker::default())
-            .await
-            .err()
-            .expect("an already-running scheduler must reject another start");
-
-        assert!(
-            error.to_string().contains("cannot start scheduled worker"),
-            "startup failure must retain lifecycle context: {error:#}"
-        );
+    async fn a_worker_with_no_further_run_stays_idle_until_shutdown() {
+        let guard = ScheduledWorkerGuard::spawn("server.test.run", Never, || async {
+            unreachable!("nothing is due")
+        });
+        tokio::task::yield_now().await;
+        guard.shutdown().await;
     }
 
     #[tokio::test]
-    async fn stopped_waits_for_stop_signal() {
-        let tracker = WorkTracker::default();
-        let waiting_tracker = tracker.clone();
-        let mut waiting = tokio::spawn(async move { waiting_tracker.stopped().await });
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(10), &mut waiting)
-                .await
-                .is_err()
-        );
-        tracker.stop();
-        waiting.await.unwrap();
+    async fn a_panic_in_the_loop_is_reported_at_shutdown() {
+        let (trace, output) = trace_capture();
+        let guard = ScheduledWorkerGuard::spawn("server.test.run", Panics, || async {
+            unreachable!("nothing is due")
+        });
+        tokio::task::yield_now().await;
+        guard.shutdown().await;
+        drop(trace);
+        let trace = trace_text(&output);
+        assert!(trace.contains("server.test.run"), "{trace}");
+        assert!(!trace.contains("secret"), "{trace}");
     }
 }

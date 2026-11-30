@@ -1,11 +1,9 @@
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::publisher::{PublisherFinalizationGuard, PublisherService};
-use crate::scheduled_worker::{ScheduledWorkerGuard, WorkTracker};
+use crate::scheduled_worker::{self, ScheduledWorkerGuard};
 use crate::websub::{WebSubClient, WebSubError};
 use common::ids::FeedEventId;
 use common::mutation::MutationOutcome;
@@ -20,10 +18,7 @@ use storage::{
     CacheCommitOutcome, FeedCacheRow, FeedCacheStorage, FeedEventError, FeedEventRecord,
     FeedEventStorage, PostStorage, PublisherSnapshot, WriteScope, WriteTransaction,
 };
-use tokio::{
-    sync::Mutex,
-    time::{self, MissedTickBehavior},
-};
+use tokio::{sync::Mutex, time};
 
 use super::regenerate;
 
@@ -696,60 +691,25 @@ impl FeedWorker {
         }
     }
 
-    /// Starts the feed worker scheduler at the cadence selected by the
-    /// composition root. Subsecond cadences use one scheduler activation to
-    /// drive a `Tokio` interval because `tokio-cron-scheduler` stores repeated
-    /// durations at whole-second precision. The returned guard owns scheduler
-    /// admission and drains admitted work during shutdown.
+    /// Starts the feed worker at the cadence selected by the composition root.
+    /// Its first tick comes one interval after start.
     ///
     /// # Errors
     ///
-    /// Returns an error if the interval is zero or the scheduler fails to start.
-    pub(crate) async fn start(self, interval: Duration) -> anyhow::Result<ScheduledWorkerGuard> {
+    /// Returns an error if the interval is zero.
+    pub(crate) fn start(self, interval: Duration) -> anyhow::Result<ScheduledWorkerGuard> {
         anyhow::ensure!(!interval.is_zero(), "feed worker interval must be non-zero");
 
         let worker = Arc::new(self);
-        let scheduler = tokio_cron_scheduler::JobScheduler::new().await?;
-        let tracker = WorkTracker::default();
-        let job = if interval < Duration::from_secs(1) {
-            let job_tracker = tracker.clone();
-            let stop_tracker = tracker.clone();
-            tokio_cron_scheduler::Job::new_one_shot_async(Duration::ZERO, move |_uuid, _lock| {
-                let worker = worker.clone();
-                let tracker = job_tracker.clone();
-                let stop = stop_tracker.clone();
-                Box::pin(tracker.run(async move {
-                    let mut ticker = time::interval(interval);
-                    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-                    loop {
-                        tokio::select! {
-                            biased;
-                            () = stop.stopped() => break,
-                            _ = ticker.tick() => spawn_tick(worker.clone()).await,
-                        }
-                    }
-                }))
-            })?
-        } else {
-            let job_tracker = tracker.clone();
-            tokio_cron_scheduler::Job::new_repeated_async(interval, move |_uuid, _lock| {
-                let tracker = job_tracker.clone();
-                Box::pin(tracker.run(spawn_tick(worker.clone())))
-            })?
-        };
-        scheduler.add(job).await?;
-        ScheduledWorkerGuard::start(scheduler, tracker).await
+        Ok(ScheduledWorkerGuard::spawn(
+            "server.feed.run",
+            scheduled_worker::every(time::Instant::now() + interval, interval),
+            move || {
+                let worker = Arc::clone(&worker);
+                async move { worker.tick().await }
+            },
+        ))
     }
-}
-
-/// Drives one [`FeedWorker::tick`] as an owned, boxed future — the body the cron
-/// scheduler runs on every fire. Extracted from the scheduler closure so its
-/// single meaningful statement sits on an ordinary, testable line rather than
-/// inside a closure the scheduler only ever invokes at runtime.
-fn spawn_tick(worker: Arc<FeedWorker>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-    Box::pin(async move {
-        worker.tick().await;
-    })
 }
 
 #[cfg(test)]
@@ -760,6 +720,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::{trace_capture, trace_text};
     use crate::websub::NoopWebSubClient;
     use common::{feed::FeedFormat, tagged_url::HubUrl, test_support::parse_etag};
     use host::feed::{FeedEventStatus, SyndicationFeedRepresentation};
@@ -816,46 +777,6 @@ mod tests {
             error.to_string(),
             "feed-event enqueue commit acknowledgement was indeterminate"
         );
-    }
-
-    #[derive(Clone)]
-    struct SharedWriter(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for SharedWriter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("trace lock").extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for SharedWriter {
-        type Writer = Self;
-
-        fn make_writer(&'writer self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    fn trace_capture() -> (
-        tracing::subscriber::DefaultGuard,
-        Arc<std::sync::Mutex<Vec<u8>>>,
-    ) {
-        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_ansi(false)
-            .with_writer(SharedWriter(output.clone()))
-            .finish();
-        (tracing::subscriber::set_default(subscriber), output)
-    }
-
-    fn trace_text(output: &Arc<std::sync::Mutex<Vec<u8>>>) -> String {
-        std::io::Write::flush(&mut SharedWriter(output.clone())).expect("flush trace");
-        String::from_utf8(output.lock().expect("trace lock").clone()).expect("utf8 trace")
     }
 
     struct FailingWebSubClient;
@@ -1858,87 +1779,39 @@ mod tests {
         );
     }
 
-    // guard:no-backend — mock store
-    #[tokio::test]
-    async fn spawn_tick_drives_one_tick() {
-        // The scheduler-closure body: `spawn_tick` boxes a future that runs a
-        // single tick. Awaiting it exercises the same code the cron job fires.
+    // guard:no-backend — mock storage proves when the worker ticks.
+    #[rstest]
+    #[case::capture(Duration::from_millis(250))]
+    #[case::production(Duration::from_secs(10))]
+    #[tokio::test(start_paused = true)]
+    async fn start_ticks_after_one_interval_and_then_at_every_interval(#[case] interval: Duration) {
         let mut posts = storage::MockPostStorage::new();
         posts
             .expect_feed_urls_needing_catchup()
-            .times(0..)
             .returning(|_| Ok(vec![]));
-        let mut events = storage::MockFeedEventStorage::new();
-        events
-            .expect_claim_pending_batch()
-            .times(1)
-            .returning(|_, _, _| Ok(vec![]));
-        let w = worker(posts, storage::MockFeedCacheStorage::new(), events);
-        spawn_tick(Arc::new(w)).await;
-    }
-
-    async fn wait_for_scheduled_tick(observed: &AtomicUsize) {
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while observed.load(Ordering::Relaxed) == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("scheduled worker tick");
-    }
-
-    // guard:no-backend — mock storage proves the scheduler invokes the worker.
-    #[tokio::test]
-    async fn subsecond_worker_start_drives_interval_ticks_and_stops_cleanly() {
-        let mut posts = storage::MockPostStorage::new();
         posts
-            .expect_feed_urls_needing_catchup()
-            .times(0..)
-            .returning(|_| Ok(vec![]));
-        let observed = Arc::new(AtomicUsize::new(0));
-        let expected = Arc::clone(&observed);
+            .expect_list_posts_gone_live_between()
+            .returning(|_, _| Ok(vec![]));
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&ticks);
         let mut events = storage::MockFeedEventStorage::new();
         events
             .expect_claim_pending_batch()
-            .times(1..)
             .returning(move |_, _, _| {
-                expected.fetch_add(1, Ordering::Relaxed);
+                counted.fetch_add(1, Ordering::Relaxed);
                 Ok(vec![])
             });
-        let mut guard = worker(posts, storage::MockFeedCacheStorage::new(), events)
-            .start(Duration::from_millis(1))
-            .await
-            .expect("start subsecond feed worker");
+        let guard = worker(posts, storage::MockFeedCacheStorage::new(), events)
+            .start(interval)
+            .expect("start feed worker");
 
-        wait_for_scheduled_tick(&observed).await;
-        guard.shutdown().await.expect("stop subsecond feed worker");
-    }
-
-    // guard:no-backend — mock storage proves the cron scheduler invokes the worker.
-    #[tokio::test]
-    async fn second_worker_start_drives_repeated_ticks_and_stops_cleanly() {
-        let mut posts = storage::MockPostStorage::new();
-        posts
-            .expect_feed_urls_needing_catchup()
-            .times(0..)
-            .returning(|_| Ok(vec![]));
-        let observed = Arc::new(AtomicUsize::new(0));
-        let expected = Arc::clone(&observed);
-        let mut events = storage::MockFeedEventStorage::new();
-        events
-            .expect_claim_pending_batch()
-            .times(1..)
-            .returning(move |_, _, _| {
-                expected.fetch_add(1, Ordering::Relaxed);
-                Ok(vec![])
-            });
-        let mut guard = worker(posts, storage::MockFeedCacheStorage::new(), events)
-            .start(Duration::from_secs(1))
-            .await
-            .expect("start repeated feed worker");
-
-        wait_for_scheduled_tick(&observed).await;
-        guard.shutdown().await.expect("stop repeated feed worker");
+        time::sleep(interval / 2).await;
+        assert_eq!(ticks.load(Ordering::Relaxed), 0);
+        time::sleep(interval).await;
+        assert_eq!(ticks.load(Ordering::Relaxed), 1);
+        time::sleep(interval).await;
+        assert_eq!(ticks.load(Ordering::Relaxed), 2);
+        guard.shutdown().await;
     }
 
     #[apply(backends)]

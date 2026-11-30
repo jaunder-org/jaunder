@@ -60,7 +60,6 @@ httpdate = "1.0.3"
 tokio-util = { version = "0.7.19", features = ["io"] }
 flate2.workspace = true
 tar.workspace = true
-tokio-cron-scheduler.workspace = true
 jiff.workspace = true
 # `debug-embed`: without it a debug build reads `$OUT_DIR` at run time from an
 # absolute path the compile cache cannot key on, so a cached lib from another
