@@ -281,14 +281,8 @@ async fn normalize_atom_input(
     Ok(NormalizedAtomInput {
         timezone: fields.timezone.or(normalized.timezone),
         body: normalized.body,
-        title: match normalized.metadata.title {
-            Presence::Present(title) => Some(title),
-            Presence::Absent => None,
-        },
-        summary: match normalized.metadata.summary {
-            Presence::Present(summary) => Some(summary),
-            Presence::Absent => None,
-        },
+        title: normalized.metadata.title.into_option(),
+        summary: normalized.metadata.summary.into_option(),
         categories: match normalized.metadata.tags {
             Presence::Present(tags) => tags,
             Presence::Absent => Vec::new(),
@@ -732,10 +726,6 @@ pub async fn member_put(
         auth_user.user_id,
     )
     .await?;
-    let audiences = match audience_input {
-        Presence::Present(audiences) => audiences,
-        Presence::Absent => posts.get_post_audiences(post_id).await?,
-    };
     lock_http_precondition(&headers, &current, &current_audiences, &mut expectations)?;
     let update_outcome = storage::perform_post_update_with_media_ownership(
         &write_scope,
@@ -755,7 +745,7 @@ pub async fn member_put(
             request_clock,
             expectations,
             summary,
-            audiences,
+            audiences: audience_input.into_option(),
             tags: Some(categories),
         },
     )

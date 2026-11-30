@@ -768,12 +768,12 @@ every recognized header is removed, including valid mutable metadata displaced
 by structured input. Structured presence resolves per field, with lifecycle as
 one indivisible merge unit; transport defaults do not manufacture presence.
 Structured values win, headers fill only absence, and omission retains the
-surface's existing update/default semantics. Unknown Org directives remain body
-content. Parsing, precedence, audience authorization, lifecycle and bookkeeping
-validation, and stripping are one atomic decision: malformed, conflicting,
-foreign-audience, stale, or metadata-only input saves nothing. Recognized
-mutable metadata covers title, tags, summary, lifecycle/date-zone data, and
-audience targets; identity and sync bookkeeping is checked against
+surface's update/default semantics for that field. Unknown Org directives remain
+body content. Parsing, precedence, audience authorization, lifecycle and
+bookkeeping validation, and stripping are one atomic decision: malformed,
+conflicting, foreign-audience, stale, or metadata-only input saves nothing.
+Recognized mutable metadata covers title, tags, summary, lifecycle/date-zone
+data, and audience targets; identity and sync bookkeeping is checked against
 derived/current values, never trusted as input. The full policy is
 [server-side Org metadata block canonicalization](adr/0155-server-side-org-metadata-block.md),
 which evolves [ADR-0024](adr/0024-server-side-org-canonicalization.md). Clients
@@ -1050,7 +1050,10 @@ no audience is explicit. Neither stored default admits a per-author `Named`
 target, whose independent lifecycle could silently invalidate or change a
 default, and neither mutates existing Posts. The resolved value widens to
 `AudienceTarget` only at per-Post boundaries
-([hierarchical Default Audience](adr/0212-hierarchical-default-audience.md)).
+([hierarchical Default Audience](adr/0212-hierarchical-default-audience.md)). A
+web or AtomPub update that states no audience, structurally or in an Org header,
+preserves the Post's current targets. Storage resolves that omission under the
+Post's mutation lock, so it cannot undo a concurrent narrowing.
 
 **Local Post lifecycle.** A Post row is durable canonical identity and latest
 state. Storage treats every meaningful top-level content, tag, audience, media,
@@ -1321,12 +1324,12 @@ canonical `public`, `subscribers`, `private`, or `named:<id>` tokens. Public,
 Subscribers, and Named targets compose by union and remain represented even when
 Public dominates effective visibility; Private represents the empty set and
 stands alone. Incoming Atom audience is structured presence and wins as one
-complete set over Org-header audience; omission uses the Effective Default
-Audience on create and preserves current audience on update when no Org header
-supplies it. Responses order Public, then Subscribers, then Named IDs ascending,
-and the same projection enters the strong Member ETag. Only the Jaunder
-namespace, supported version `1`, and `audience` feature token together
-advertise support, and an explicit-audience client refuses mutation without them
+complete set over Org-header audience; when neither supplies one, the omission
+rules in the [Content model](#content-model) apply. Responses order Public, then
+Subscribers, then Named IDs ascending, and the same projection enters the strong
+Member ETag. Only the Jaunder namespace, supported version `1`, and `audience`
+feature token together advertise support, and an explicit-audience client
+refuses mutation without them
 ([AtomPub Post audience round-trip](adr/0207-atompub-post-audience-round-trip.md)).
 
 `CollectionDecl::accept` models Service Document discovery ranges with the

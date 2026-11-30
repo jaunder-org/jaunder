@@ -158,7 +158,7 @@ async fn web_update_preserves_separately_supplied_non_org_title(#[case] backend:
                 slug_override: Some(&record.slug),
                 publish: PublishUpdate::Unpublish,
                 summary: None,
-                audiences: vec![AudienceTarget::Public],
+                audiences: Some(vec![AudienceTarget::Public]),
                 tags: None,
                 request_clock: common::time::UtcInstant::now(),
                 expectations: PostBookkeepingExpectation::default(),
@@ -1179,7 +1179,9 @@ async fn unpublish_post_rejects_non_author(#[case] backend: Backend) {
 #[apply(backends)]
 #[tokio::test]
 async fn update_post_applies_tag_set_diff(#[case] backend: Backend) {
-    let (env, cookie) = login_and_env(backend).await;
+    let env = backend.setup().await;
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let cookie = session.cookie();
     let app = make_app!(&env, &env.base);
 
     // Create with two tags.
@@ -1214,7 +1216,7 @@ async fn update_post_applies_tag_set_diff(#[case] backend: Backend) {
         .posts()
         .get_post_by_id(
             created.post_id,
-            &common::visibility::ViewerIdentity::Anonymous,
+            &common::visibility::ViewerIdentity::local(session.user_id),
         )
         .await
         .unwrap()
@@ -1309,7 +1311,9 @@ async fn update_post_rejects_over_limit_tags_without_mutating_post_or_tags(
 #[apply(backends)]
 #[tokio::test]
 async fn update_post_with_tags_unset_leaves_existing_tags_alone(#[case] backend: Backend) {
-    let (env, cookie) = login_and_env(backend).await;
+    let env = backend.setup().await;
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let cookie = session.cookie();
     let app = make_app!(&env, &env.base);
 
     // Create with one tag.
@@ -1346,7 +1350,7 @@ async fn update_post_with_tags_unset_leaves_existing_tags_alone(#[case] backend:
         .posts()
         .get_post_by_id(
             created.post_id,
-            &common::visibility::ViewerIdentity::Anonymous,
+            &common::visibility::ViewerIdentity::local(session.user_id),
         )
         .await
         .unwrap()

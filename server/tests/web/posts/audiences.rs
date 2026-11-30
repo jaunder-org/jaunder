@@ -1,4 +1,5 @@
 use axum::http::StatusCode;
+use common::ids::AudienceId;
 use common::render::PostFormat;
 use common::test_support::{parse_audience_name, parse_post_body};
 use common::visibility::{AudienceSelection, AudienceTarget};
@@ -9,10 +10,10 @@ use rstest::*;
 use rstest_reuse::*;
 
 use crate::helpers::{
-    confirmed_created_post, confirmed_mutation, create_post_json, create_user_and_session,
-    make_app, post_form, post_json, update_post_json,
+    NarrowingResolver, confirmed_created_post, confirmed_mutation, create_post_json,
+    create_user_and_session, make_app, post_form, post_json, update_post_json,
 };
-use storage::test_support::{Backend, backends, confirmed_for, fp};
+use storage::test_support::{Backend, SeedRawPost, backends, backends_matrix, confirmed_for, fp};
 
 use super::fixtures::get_post_form;
 use storage::{SessionStorage, UserStorage, WriteScope};
@@ -315,6 +316,171 @@ async fn web_audience_set_survives_create_update_and_owner_read(#[case] backend:
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+/// Omission preserves whatever the Post targets, for Org and non-Org Posts.
+#[apply(backends_matrix)]
+#[case::named(|named| vec![AudienceTarget::Named(named)])]
+#[case::private(|_| vec![])]
+#[case::public(|_| vec![AudienceTarget::Public])]
+#[tokio::test]
+async fn update_without_an_audience_keeps_the_current_audiences(
+    backend: Backend,
+    #[values(PostFormat::Markdown, PostFormat::Org)] format: PostFormat,
+    #[case] current: fn(AudienceId) -> Vec<AudienceTarget>,
+) {
+    let env = backend.setup().await;
+    let app = make_app!(&env, &env.base);
+    let author = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let cookie = author.cookie();
+    let author_id = author.user_id;
+    let audiences = env.audiences();
+    let named = confirmed_for(
+        env.write_scope()
+            .run(move |tx| {
+                Box::pin(async move {
+                    audiences
+                        .create_audience(tx, author_id, &parse_audience_name("Friends"))
+                        .await
+                })
+            })
+            .await
+            .unwrap(),
+        "named audience",
+    );
+    let current = current(named);
+    let post = SeedRawPost::new(author_id)
+        .audiences(current.clone())
+        .seed(env.posts(), env.write_scope())
+        .await;
+
+    let (status, body) = update_post_json(
+        app,
+        post.post_id,
+        PostInputs {
+            publish: Some(true),
+            ..PostInputs::new(parse_post_body("edited body"), format)
+        },
+        Some(&cookie),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "update body: {body}");
+    let _ = confirmed_mutation::<web::posts::SavedPost>(&body);
+    assert_eq!(
+        env.posts().get_post_audiences(post.post_id).await.unwrap(),
+        current
+    );
+    let saved = env
+        .posts()
+        .get_post_by_id(
+            post.post_id,
+            &common::visibility::ViewerIdentity::local(author_id),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.body.trim_end(), "edited body");
+}
+
+/// Stating an audience, structurally or in an Org directive, replaces the current set.
+#[apply(backends)]
+#[tokio::test]
+async fn org_update_with_a_stated_audience_replaces_the_current_audiences(
+    #[case] backend: Backend,
+) {
+    let env = backend.setup().await;
+    let app = make_app!(&env, &env.base);
+    let author = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let cookie = author.cookie();
+
+    for (body, audience, expected) in [
+        (
+            "#+PROPERTY: JAUNDER_AUDIENCE subscribers\n\nedited",
+            None,
+            vec![AudienceTarget::Subscribers],
+        ),
+        (
+            "edited",
+            Some(AudienceSelection {
+                subscribers: true,
+                ..AudienceSelection::default()
+            }),
+            vec![AudienceTarget::Subscribers],
+        ),
+        ("edited", Some(AudienceSelection::default()), vec![]),
+    ] {
+        let post = SeedRawPost::new(author.user_id)
+            .seed(env.posts(), env.write_scope())
+            .await;
+        let (status, response) = update_post_json(
+            app.clone(),
+            post.post_id,
+            PostInputs {
+                publish: Some(true),
+                audience,
+                ..PostInputs::new(parse_post_body(body), PostFormat::Org)
+            },
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "update body: {response}");
+        assert_eq!(
+            env.posts().get_post_audiences(post.post_id).await.unwrap(),
+            expected,
+            "{body}"
+        );
+    }
+}
+
+/// A narrowing that lands after the handler's reads must not be undone.
+#[apply(backends)]
+#[tokio::test]
+async fn update_without_an_audience_does_not_undo_a_concurrent_narrowing(
+    #[case] backend: Backend,
+    #[values(PostFormat::Markdown, PostFormat::Org)] format: PostFormat,
+) {
+    let env = backend.setup().await;
+    let author = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let post = SeedRawPost::new(author.user_id)
+        .seed(env.posts(), env.write_scope())
+        .await;
+    let app = make_app!(&env, &env.base;
+        instance_id = storage::InstanceId::new(),
+        mailer = storage::test_support::noop_mailer(),
+        secure_cookies = false,
+        resolver = std::sync::Arc::new(NarrowingResolver {
+            posts: env.posts(),
+            write_scope: env.write_scope(),
+            post_id: post.post_id,
+            author: author.user_id,
+        })
+    );
+
+    let (status, body) = update_post_json(
+        app,
+        post.post_id,
+        PostInputs {
+            publish: Some(true),
+            ..PostInputs::new(parse_post_body("edited body"), format)
+        },
+        Some(&author.cookie()),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "update body: {body}");
+    assert!(
+        env.posts()
+            .get_post_audiences(post.post_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        env.count_post_revisions(post.post_id).await.unwrap(),
+        2,
+        "the narrowing and the update must both have been written"
     );
 }
 

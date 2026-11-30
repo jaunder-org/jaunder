@@ -11,8 +11,8 @@ use rstest_reuse::*;
 use tower::ServiceExt;
 
 use crate::helpers::{
-    atompub_at, atompub_get, atompub_location, atompub_post_xml, atompub_put_xml, body_string,
-    create_user_and_session, make_app,
+    NarrowingResolver, atompub_at, atompub_get, atompub_location, atompub_post_xml,
+    atompub_put_xml, body_string, create_user_and_session, make_app,
 };
 use storage::test_support::{Backend, backends, backends_matrix};
 
@@ -336,6 +336,54 @@ async fn update_preserves_non_public_targeting(#[case] backend: Backend) {
         audiences,
         vec![common::visibility::AudienceTarget::Subscribers],
         "the edit must preserve the post's Subscribers targeting"
+    );
+}
+
+/// A narrowing that lands after the handler's reads must not be undone.
+#[apply(backends)]
+#[tokio::test]
+async fn update_without_an_audience_does_not_undo_a_concurrent_narrowing(
+    #[case] backend: Backend,
+    #[values("text", "text/org")] content_type: &str,
+) {
+    let env = backend.setup().await;
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let post = storage::test_support::SeedRawPost::new(session.user_id)
+        .seed(env.posts(), env.write_scope())
+        .await;
+    let app = make_app!(&env, &env.base;
+        instance_id = storage::InstanceId::new(),
+        mailer = storage::test_support::noop_mailer(),
+        secure_cookies = false,
+        resolver = Arc::new(NarrowingResolver {
+            posts: env.posts(),
+            write_scope: env.write_scope(),
+            post_id: post.post_id,
+            author: session.user_id,
+        })
+    );
+
+    let response = app
+        .oneshot(atompub_put_xml(
+            &session,
+            &format!("posts/{}", post.post_id),
+            &entry_xml("New", content_type, "new body"),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        env.posts()
+            .get_post_audiences(post.post_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        env.count_post_revisions(post.post_id).await.unwrap(),
+        2,
+        "the narrowing and the update must both have been written"
     );
 }
 

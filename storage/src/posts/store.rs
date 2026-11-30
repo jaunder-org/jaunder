@@ -4535,6 +4535,44 @@ mod tests {
 
     #[apply(backends)]
     #[tokio::test]
+    async fn update_post_without_audiences_compares_and_archives_the_current_set(
+        #[case] backend: Backend,
+    ) {
+        let env = backend.setup().await;
+        let owner = SeedUser::new()
+            .seed(env.users(), env.write_scope())
+            .await
+            .user_id;
+        let post = SeedRawPost::new(owner)
+            .audiences(vec![AudienceTarget::Subscribers])
+            .seed(env.posts(), env.write_scope())
+            .await
+            .post_id;
+        let input = UpdateRawPost::new("audiences-omitted").audiences_omitted();
+        let update = |input: UpdateRawPost| {
+            update_post_confirmed(env.posts(), env.write_scope(), post, owner, input.build())
+        };
+
+        let first = update(input.clone()).await;
+        let revisions = env.count_post_revisions(post).await.unwrap();
+        assert_eq!(revisions, 1);
+        let revision = env.single_post_revision(post).await;
+        assert_eq!(
+            env.post_revision_audiences(revision.revision_id).await,
+            vec![("subscribers".to_string(), String::new())]
+        );
+
+        let unchanged = update(input).await;
+        assert_eq!(unchanged.updated_at, first.updated_at);
+        assert_eq!(env.count_post_revisions(post).await.unwrap(), revisions);
+        assert_eq!(
+            env.posts().get_post_audiences(post).await.unwrap(),
+            vec![AudienceTarget::Subscribers]
+        );
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
     async fn update_post_archives_complete_prior_state_in_single_revision(
         #[case] backend: Backend,
     ) {

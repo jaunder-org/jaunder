@@ -33,6 +33,17 @@ pub enum Presence<T> {
     Present(T),
 }
 
+impl<T> Presence<T> {
+    /// The supplied value, where the consumer already models omission as `None`.
+    #[must_use]
+    pub fn into_option(self) -> Option<T> {
+        match self {
+            Self::Absent => None,
+            Self::Present(value) => Some(value),
+        }
+    }
+}
+
 /// The lifecycle is a single input unit: callers cannot accidentally combine a
 /// transport status with an Org publication time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
