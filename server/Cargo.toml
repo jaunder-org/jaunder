@@ -20,6 +20,7 @@ path = "tests/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
+application.workspace = true
 common = { workspace = true }
 host = { workspace = true }
 storage.workspace = true
