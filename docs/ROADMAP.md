@@ -17,8 +17,10 @@ This page is navigation and history only. It holds no plan, status or order.
 
 ## History
 
-Until November 2026 this file held an ordered product ladder, M0–M21. Those
-identifiers are retired; GitHub milestone numbers are unrelated to them. The
+Until November 2026 this file held an ordered ladder of M-numbered product
+milestones. Those identifiers are retired; GitHub milestone numbers are
+unrelated to them. The
 [last version of the ladder](https://github.com/jaunder-org/jaunder/blob/2797b4475e88713c213624307be63f7ff11d5b55/docs/ROADMAP.md)
-is preserved, and [#1421](https://github.com/jaunder-org/jaunder/issues/1421)
+is preserved, and
+[#1421](https://github.com/jaunder-org/jaunder/issues/1421#issuecomment-7284093809)
 records where each of its items went.

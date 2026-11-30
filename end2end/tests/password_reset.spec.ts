@@ -51,7 +51,7 @@ test("password reset flow completes successfully", async ({
   await expect(page).toHaveURL(/\/app$/);
 });
 
-// visiting /reset-password with an invalid token shows an error.
+// Visiting /reset-password with an invalid token shows an error.
 test("visiting reset-password with invalid token shows error", async ({
   page,
 }) => {

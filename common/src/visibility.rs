@@ -257,7 +257,7 @@ pub fn targets_to_audience_selection(targets: &[AudienceTarget]) -> AudienceSele
 }
 
 /// Admission seam: decides the initial status of a new subscription. Layer A
-/// auto-approves (`Active`); follow approval replaces the one impl below.
+/// auto-approves (`Active`); follow approval can replace the one impl below.
 pub trait SubscriptionPolicy: Send + Sync {
     fn initial_status(
         &self,

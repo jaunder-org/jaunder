@@ -1069,7 +1069,7 @@ async fn request_password_reset_is_neutral_for_unknown_email(#[case] backend: Ba
     assert_no_email(&mailer);
 }
 
-// the nested request maps its token and password exactly, applies the
+// The nested request maps its token and password exactly, applies the
 // password, consumes the token, and revokes every existing session.
 #[apply(backends)]
 #[tokio::test]

@@ -5984,9 +5984,10 @@ as amended by
 [the materialized-view ADR](adr/0127-architecture-view-materialized-from-adrs.md)
 and the [delivery authority decision](adr/drafts/github-delivery-authority.md):
 
-- `docs/adr/` — the decision log (MADR-style, the "why"). Each ADR's line-1
-  heading is `# ADR-NNNN: <title>` and its status is a single token on a
-  canonical `- Status:` line, machine-checked by the `adr-format` gate
+- `docs/adr/` — the decision log (MADR-style, the "why"); a draft, proposal or
+  stash is not an accepted decision. Each ADR's line-1 heading is
+  `# ADR-NNNN: <title>` and its status is a single token on a canonical
+  `- Status:` line, machine-checked by the `adr-format` gate
   ([ADR-0036](adr/0036-identifier-collision-policy.md)). A **numbered** ADR may
   carry only `{accepted, superseded, deprecated, rejected}`; `proposed` is
   rejected outright, because numbering is itself the acceptance event

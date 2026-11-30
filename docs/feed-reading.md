@@ -25,9 +25,9 @@ convenience. Its obligation to the rest of jaunder is a single clean contract:
 Everything above that contract (Items, timelines, read-state, sync) is hub
 machinery with its own design track. Everything below it (sources, polling,
 fetching, parsing, archiving, discovery) is this doc. The boundary decision is
-recorded in `docs/adr/drafts/feed-machinery-hub-boundary.md`.
+proposed with #282; it is not yet an accepted ADR.
 
-Consequence for sequencing: issue #282 (RSS/Atom ingestion v1) **ends at the
+Consequence for scope: issue #282 (RSS/Atom ingestion v1) **ends at the
 archive**; the archive → Item derivation is its own hub-side issue (#919).
 
 ## 2. The feed machinery (resolved direction; v1 = #282)
@@ -112,11 +112,11 @@ inherited system-wide:
 
 RSS 2.x and Atom in v1 (the read side of registry `rss` / `atom_syndication`, on
 quick-xml ≥ 0.41 — ADR-0089; the ADR-0043 forks this doc first cited are retired
-and 0043 is superseded); **JSON Feed** as a follow-on _(doc-only until real)_.
-Parsing produces a format-neutral internal view (entries with identity, display
-fields, authors, hints) used for extraction — while the archive stores each
-entry's **native** payload untouched (§2.5). Adding a format touches the parser
-seam and nothing downstream.
+and 0043 is superseded); **JSON Feed** as a follow-on. Parsing produces a
+format-neutral internal view (entries with identity, display fields, authors,
+hints) used for extraction — while the archive stores each entry's **native**
+payload untouched (§2.5). Adding a format touches the parser seam and nothing
+downstream.
 
 ### 2.5 The received archive — entry identity + immutable versions
 
@@ -261,7 +261,7 @@ The naive alternative — eagerly fetching every article page at ingest — roug
 doubles fetch volume with pages 10–50× feed size, against servers that already
 told us everything in the feed. Declined.
 
-## 4. Content enrichment _(doc-only until real)_
+## 4. Content enrichment _(exploratory)_
 
 - **Full-text scraping** — for summary-only feeds: fetch the article page
   (guarded fetcher), readability-style extraction, stored as **derived** content
@@ -307,19 +307,17 @@ then **delivered** in whatever way the target site supports (discovered per
 forgotten. There is no separate "reactions subsystem"; there is discovery +
 outbound publishing + per-protocol delivery.
 
-Priority: **Webmention first** (needs no actor identity — deliverable while the
-AP track is in flight), AP second, comment feeds as read-only context, AT
-documented as open.
+**Webmention** needs no actor identity, so it does not depend on ActivityPub.
+Comment feeds are read-only context, and AT is documented as open.
 
-- **Webmention** _(#925 — the first interaction slice)_: like/reply = a post
-  with microformats (`u-like-of` / `u-in-reply-to`) targeting the article,
-  published outbound, plus a webmention POST to the discovered endpoint;
-  delivery outcome surfaced to the user.
-- **ActivityPub** _(doc-only until #286/#287 land)_: like/reply as genuine AP
-  activities from your actor to the discovered AP object — lands in the author's
-  notifications like any fediverse interaction. Blocked on federated actor
-  identity (#286) and pairs with AP inbound (#287) so replies flow back.
-- **Comment-feed display** _(doc-only)_: ingest a discovered comment feed —
+- **Webmention** _(#925)_: like/reply = a post with microformats (`u-like-of` /
+  `u-in-reply-to`) targeting the article, published outbound, plus a webmention
+  POST to the discovered endpoint; delivery outcome surfaced to the user.
+- **ActivityPub** _(exploratory)_: like/reply as genuine AP activities from your
+  actor to the discovered AP object — lands in the author's notifications like
+  any fediverse interaction. It needs federated actor identity (#286) and pairs
+  with AP inbound (#287) so replies flow back.
+- **Comment-feed display** _(exploratory)_: ingest a discovered comment feed —
   recursively, as a source through the same machinery — and render the
   conversation read-only under the article.
 - **AT/Bluesky** _(open)_: no article↔record discovery standard yet; watch
@@ -327,13 +325,13 @@ documented as open.
 - **Trackback/Pingback** — **declined**: effectively dead, spam-dominated;
   Webmention is the successor.
 
-## 7. Subscription portability — OPML _(doc-only until real)_
+## 7. Subscription portability — OPML
 
 Import: bulk source/follow creation through the same add pipeline (validation
 included, §2.2's prompt-async check per feed). Export: from follows. Folder
 structure round-trips once folders exist (§5).
 
-## 8. Authenticated feeds _(doc-only until real)_
+## 8. Authenticated feeds _(exploratory)_
 
 Private feeds (basic-auth, capability-token URLs — Patreon, paid newsletters):
 credentials attach to the **fetch unit**, and fetch-unit identity becomes
