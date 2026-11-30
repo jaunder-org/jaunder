@@ -591,7 +591,7 @@ async fn register_records_decision_determinants_on_the_server_fn_span() {
     }
 }
 
-// M2.9.8: `register` with Open policy creates the user and establishes the session
+// `register` with Open policy creates the user and establishes the session
 // through the HttpOnly cookie alone (#533).
 #[apply(backends)]
 #[tokio::test]
@@ -687,7 +687,7 @@ async fn register_duplicate_username_returns_error(#[case] backend: Backend) {
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
-// M2.9.9: `register` with OperatorInvites + valid code creates a user, marks the invite
+// `register` with OperatorInvites + valid code creates a user, marks the invite
 // used, and establishes the session through the cookie (#533).
 #[apply(backends)]
 #[tokio::test]
@@ -895,7 +895,7 @@ async fn register_invite_session_failure_rolls_back_user_and_invite(#[case] back
     assert!(invite.used_at.is_none());
 }
 
-// M2.9.10: `register` with OperatorInvites policy and missing code returns an error.
+// `register` with OperatorInvites policy and missing code returns an error.
 #[apply(backends)]
 #[tokio::test]
 async fn register_operator_invites_missing_code_returns_error(#[case] backend: Backend) {
@@ -926,7 +926,7 @@ async fn register_operator_invites_missing_code_returns_error(#[case] backend: B
     );
 }
 
-// M2.9.15: `register` with OperatorInvites policy and an invalid code returns an error.
+// `register` with OperatorInvites policy and an invalid code returns an error.
 #[apply(backends)]
 #[tokio::test]
 async fn register_operator_invites_invalid_code_returns_error(#[case] backend: Backend) {
@@ -947,7 +947,7 @@ async fn register_operator_invites_invalid_code_returns_error(#[case] backend: B
     assert_ne!(status, StatusCode::OK);
 }
 
-// M2.9.16: `register` with OperatorInvites policy and an expired code returns an error.
+// `register` with OperatorInvites policy and an expired code returns an error.
 #[apply(backends)]
 #[tokio::test]
 async fn register_operator_invites_expired_code_returns_error(#[case] backend: Backend) {
@@ -986,7 +986,7 @@ async fn register_operator_invites_expired_code_returns_error(#[case] backend: B
     assert_ne!(status, StatusCode::OK);
 }
 
-// M2.9.11: `register` with Closed policy returns error.
+// `register` with Closed policy returns error.
 #[apply(backends)]
 #[tokio::test]
 async fn register_closed_policy_returns_error(#[case] backend: Backend) {
@@ -1062,7 +1062,7 @@ async fn registration_policy_matrix_controls_admission_and_invite_consumption(
     }
 }
 
-// M2.9.12: `login` with correct password sets its cookie-only session.
+// `login` with correct password sets its cookie-only session.
 #[apply(backends)]
 #[tokio::test]
 async fn login_correct_password_sets_session_cookie(#[case] backend: Backend) {
@@ -1412,7 +1412,7 @@ async fn login_truncates_user_agent_past_session_label_cap(#[case] backend: Back
     assert_eq!(record.label.chars().count(), MAX_SESSION_LABEL_CHARS);
 }
 
-// M2.9.13: `login` with wrong password returns error.
+// `login` with wrong password returns error.
 #[apply(backends)]
 #[tokio::test]
 async fn login_wrong_password_returns_error(#[case] backend: Backend) {
@@ -1437,7 +1437,7 @@ async fn login_wrong_password_returns_error(#[case] backend: Backend) {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-// M2.9.14: `logout` revokes session and clears cookie.
+// `logout` revokes session and clears cookie.
 #[apply(backends)]
 #[tokio::test]
 async fn logout_revokes_session_and_clears_cookie(#[case] backend: Backend) {

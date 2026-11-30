@@ -230,11 +230,11 @@ advertises a user's available Collections and the media types each accepts.
 
 ### Syndication
 
-**Syndication Feed**: The public, unauthenticated Atom/RSS/JSON feed (M8)
-consumed by arbitrary feed readers. Always serialized as rendered HTML. Distinct
-from an AtomPub **Collection**, which is authenticated and editor-facing.
-_Avoid_: calling this "the feed" without qualification when an AtomPub
-Collection is also in play.
+**Syndication Feed**: The public, unauthenticated Atom/RSS/JSON feed consumed by
+arbitrary feed readers. Always serialized as rendered HTML. Distinct from an
+AtomPub **Collection**, which is authenticated and editor-facing. _Avoid_:
+calling this "the feed" without qualification when an AtomPub Collection is also
+in play.
 
 **WebSub Publish Ping**: An outbound `hub.mode=publish` notification from
 Jaunder as publisher to the configured **WebSub Hub**, naming a Syndication Feed

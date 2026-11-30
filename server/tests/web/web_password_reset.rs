@@ -1069,7 +1069,7 @@ async fn request_password_reset_is_neutral_for_unknown_email(#[case] backend: Ba
     assert_no_email(&mailer);
 }
 
-// M3.11.10: the nested request maps its token and password exactly, applies the
+// The nested request maps its token and password exactly, applies the
 // password, consumes the token, and revokes every existing session.
 #[apply(backends)]
 #[tokio::test]
@@ -1152,7 +1152,7 @@ async fn confirm_nested_request_maps_token_and_password(#[case] backend: Backend
     assert!(sessions.is_empty(), "all sessions should be revoked");
 }
 
-// M3.11.11: confirm_password_reset with an expired token returns an error.
+// confirm_password_reset with an expired token returns an error.
 #[apply(backends)]
 #[tokio::test]
 async fn confirm_password_reset_with_expired_token_returns_error(#[case] backend: Backend) {
@@ -1202,7 +1202,7 @@ async fn confirm_password_reset_with_expired_token_returns_error(#[case] backend
     );
 }
 
-// M3.11.12: confirm_password_reset with an invalid token returns an error.
+// confirm_password_reset with an invalid token returns an error.
 #[apply(backends)]
 #[tokio::test]
 async fn confirm_password_reset_with_invalid_token_returns_error(#[case] backend: Backend) {
@@ -1287,7 +1287,7 @@ async fn confirm_nested_request_rejects_malformed_token_before_handler(#[case] b
     );
 }
 
-// M3.11.13: confirm_password_reset with an already-used token returns an error.
+// confirm_password_reset with an already-used token returns an error.
 #[apply(backends)]
 #[tokio::test]
 async fn confirm_password_reset_with_used_token_returns_error(#[case] backend: Backend) {

@@ -460,7 +460,7 @@ async fn cmd_init_fails_on_invalid_path(#[case] backend: Backend) {
 // is a `PgConnectOptions`, so clap rejects it at argument parsing; pinned by
 // `create_pg_db_rejects_a_non_postgres_bootstrap_url` in `server/src/cli.rs`.
 
-// M1.5.4: cmd_serve fails with an appropriate error when the storage path has
+// cmd_serve fails with an appropriate error when the storage path has
 // not been initialized.
 #[apply(backends)]
 #[tokio::test]
@@ -737,7 +737,7 @@ async fn websub_dispatch_preserves_database_open_errors(#[case] backend: Backend
     );
 }
 
-// M1.5.5: after cmd_init, the server responds to a simple health-check request.
+// After cmd_init, the server responds to a simple health-check request.
 // Uses open_existing_database (the path cmd_serve takes) to build the router.
 #[apply(backends)]
 #[tokio::test]
@@ -1017,7 +1017,7 @@ async fn typed_account_command_source_cmd_user_create(#[case] backend: Backend) 
     );
 }
 
-// M6.1.7: creating a user with --operator sets is_operator to true.
+// Creating a user with --operator sets is_operator to true.
 #[apply(backends)]
 #[tokio::test]
 async fn cmd_user_create_with_operator_flag_sets_is_operator(#[case] backend: Backend) {
@@ -1862,7 +1862,7 @@ async fn cmd_backup_writes_directory_backup(#[case] backend: Backend) {
     );
 }
 
-// M6.3.2: backup command defaults to storage/backups.
+// Backup command defaults to storage/backups.
 #[apply(backends)]
 #[tokio::test]
 async fn cmd_backup_without_path_writes_under_storage_backups(#[case] backend: Backend) {
@@ -1876,7 +1876,7 @@ async fn cmd_backup_without_path_writes_under_storage_backups(#[case] backend: B
     assert!(written_path.join("manifest.json").is_file());
 }
 
-// M6.3.3: restore refuses missing backup paths before checking target state.
+// Restore refuses missing backup paths before checking target state.
 #[apply(backends)]
 #[tokio::test]
 async fn cmd_restore_refuses_missing_backup_path(#[case] backend: Backend) {
@@ -1890,7 +1890,7 @@ async fn cmd_restore_refuses_missing_backup_path(#[case] backend: Backend) {
     assert!(err.to_string().contains("backup path does not exist"));
 }
 
-// M6.3.3: restore refuses to run if the media directory contains files.
+// Restore refuses to run if the media directory contains files.
 #[apply(backends)]
 #[tokio::test]
 async fn cmd_restore_refuses_nonempty_media_directory(#[case] backend: Backend) {
@@ -1920,7 +1920,7 @@ async fn cmd_restore_refuses_nonempty_media_directory(#[case] backend: Backend) 
     }
 }
 
-// M6.3.3: an empty target passes safety checks and validates the backup layout.
+// An empty target passes safety checks and validates the backup layout.
 #[apply(backends)]
 #[tokio::test]
 async fn cmd_restore_empty_target_rejects_invalid_backup(#[case] backend: Backend) {
@@ -2005,7 +2005,7 @@ async fn cmd_restore_session_kind_compatibility_is_closed(#[case] backend: Backe
     assert_eq!(sessions[0].label, "Browser");
 }
 
-// M6.6.1: backup/restore round-trips database records and media.
+// Backup/restore round-trips database records and media.
 #[apply(backends)]
 #[tokio::test]
 async fn cmd_restore_restores_directory_backup(#[case] backend: Backend) {
@@ -2135,7 +2135,7 @@ async fn assert_restore_refuses_database(target: &InitializedCommandEnv) {
     );
 }
 
-// M6.3.3: restore refuses to run if the target database is populated.
+// Restore refuses to run if the target database is populated.
 #[apply(backends)]
 #[tokio::test]
 async fn cmd_restore_refuses_served_target_with_user(#[case] backend: Backend) {

@@ -68,9 +68,9 @@ async fn statuses_seed_maps_to_enum(#[case] backend: Backend) {
             "unseeded enum for subscription status {n}"
         );
     }
-    // ...and the one status seeded this milestone must be present. `Pending`
-    // and `Blocked` variants exist (reserved for M13/M15) but have no rows yet,
-    // so this is the subset direction only — not exact bijection.
+    // ...and the one seeded status must be present. The `Pending` and `Blocked`
+    // variants have no rows yet, so this is the subset direction only — not
+    // exact bijection.
     assert!(
         names
             .iter()

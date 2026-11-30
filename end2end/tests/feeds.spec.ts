@@ -162,7 +162,7 @@ test("crawler path keeps the projector discovery links (no wasm)", async ({
   expect((html.match(/rel="alternate"/g) ?? []).length).toBe(3);
 });
 
-// M8.8.1: Two users each have their own per-user feed, in all three formats,
+// Two users each have their own per-user feed, in all three formats,
 // containing their own posts in reverse-chronological order and excluding the
 // other user's posts.
 test("per-user feeds contain only that user's posts, newest first, in all formats", async ({
@@ -225,7 +225,7 @@ test("per-user feeds contain only that user's posts, newest first, in all format
   }
 });
 
-// M8.8.2: With a WebSub hub configured (seeded into site_config), publishing a
+// With a WebSub hub configured (seeded into site_config), publishing a
 // post produces a hub ping for the author's feed, and a subsequent edit
 // produces a second ping. Pings are observed via the file-capture client.
 test("publishing and editing a post each trigger a WebSub hub ping", async ({
@@ -274,7 +274,7 @@ test("publishing and editing a post each trigger a WebSub hub ping", async ({
   expect(editWave.map((ping) => ping.feed_url)).toEqual(userFeedUrls);
 });
 
-// M8.8.3: Conditional GET short-circuit — a feed fetch returns an ETag, and a
+// Conditional GET short-circuit — a feed fetch returns an ETag, and a
 // refetch with If-None-Match returns 304 with an empty body.
 test("feed honors If-None-Match with a 304 and empty body", async ({
   page,
@@ -297,7 +297,7 @@ test("feed honors If-None-Match with a 304 and empty body", async ({
   expect((await second.body()).length).toBe(0);
 });
 
-// M8.8.4: A user with no published posts still serves a valid empty feed in
+// A user with no published posts still serves a valid empty feed in
 // each format with a 200.
 test("user with no posts serves a valid empty feed in each format", async ({
   page,

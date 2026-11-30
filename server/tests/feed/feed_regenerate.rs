@@ -722,7 +722,7 @@ async fn identity_invalidation_regenerates_site_feed_with_new_etag(#[case] backe
     assert_description(&after, Some("Changed Local description"), false);
 }
 
-/// Published feeds are public-only (M8): [`render`] resolves posts as an
+/// Published feeds are public-only: [`render`] resolves posts as an
 /// anonymous viewer, so a mix of Public / Subscribers / Private posts emits ONLY
 /// the Public one. This locks the `ViewerIdentity::Anonymous` intent in
 /// [`render`] — if a non-anonymous viewer ever leaked in, the

@@ -25,9 +25,9 @@ convenience. Its obligation to the rest of jaunder is a single clean contract:
 Everything above that contract (Items, timelines, read-state, sync) is hub
 machinery with its own design track. Everything below it (sources, polling,
 fetching, parsing, archiving, discovery) is this doc. The boundary decision is
-recorded in `docs/adr/drafts/feed-machinery-hub-boundary.md`.
+proposed with #282; it is not yet an accepted ADR.
 
-Consequence for sequencing: issue #282 (RSS/Atom ingestion v1) **ends at the
+Consequence for scope: issue #282 (RSS/Atom ingestion v1) **ends at the
 archive**; the archive → Item derivation is its own hub-side issue (#919).
 
 ## 2. The feed machinery (resolved direction; v1 = #282)
@@ -112,11 +112,11 @@ inherited system-wide:
 
 RSS 2.x and Atom in v1 (the read side of registry `rss` / `atom_syndication`, on
 quick-xml ≥ 0.41 — ADR-0089; the ADR-0043 forks this doc first cited are retired
-and 0043 is superseded); **JSON Feed** as a follow-on _(doc-only until real)_.
-Parsing produces a format-neutral internal view (entries with identity, display
-fields, authors, hints) used for extraction — while the archive stores each
-entry's **native** payload untouched (§2.5). Adding a format touches the parser
-seam and nothing downstream.
+and 0043 is superseded); **JSON Feed** as a follow-on. Parsing produces a
+format-neutral internal view (entries with identity, display fields, authors,
+hints) used for extraction — while the archive stores each entry's **native**
+payload untouched (§2.5). Adding a format touches the parser seam and nothing
+downstream.
 
 ### 2.5 The received archive — entry identity + immutable versions
 
@@ -261,7 +261,7 @@ The naive alternative — eagerly fetching every article page at ingest — roug
 doubles fetch volume with pages 10–50× feed size, against servers that already
 told us everything in the feed. Declined.
 
-## 4. Content enrichment _(doc-only until real)_
+## 4. Content enrichment _(exploratory)_
 
 - **Full-text scraping** — for summary-only feeds: fetch the article page
   (guarded fetcher), readability-style extraction, stored as **derived** content
@@ -307,19 +307,17 @@ then **delivered** in whatever way the target site supports (discovered per
 forgotten. There is no separate "reactions subsystem"; there is discovery +
 outbound publishing + per-protocol delivery.
 
-Priority: **Webmention first** (needs no actor identity — deliverable while the
-AP track is in flight), AP second, comment feeds as read-only context, AT
-documented as open.
+**Webmention** needs no actor identity, so it does not depend on ActivityPub.
+Comment feeds are read-only context, and AT is documented as open.
 
-- **Webmention** _(#925 — the first interaction slice)_: like/reply = a post
-  with microformats (`u-like-of` / `u-in-reply-to`) targeting the article,
-  published outbound, plus a webmention POST to the discovered endpoint;
-  delivery outcome surfaced to the user.
-- **ActivityPub** _(doc-only until #286/#287 land)_: like/reply as genuine AP
-  activities from your actor to the discovered AP object — lands in the author's
-  notifications like any fediverse interaction. Blocked on federated actor
-  identity (#286) and pairs with AP inbound (#287) so replies flow back.
-- **Comment-feed display** _(doc-only)_: ingest a discovered comment feed —
+- **Webmention** _(#925)_: like/reply = a post with microformats (`u-like-of` /
+  `u-in-reply-to`) targeting the article, published outbound, plus a webmention
+  POST to the discovered endpoint; delivery outcome surfaced to the user.
+- **ActivityPub** _(exploratory)_: like/reply as genuine AP activities from your
+  actor to the discovered AP object — lands in the author's notifications like
+  any fediverse interaction. It needs federated actor identity (#286) and pairs
+  with AP inbound (#287) so replies flow back.
+- **Comment-feed display** _(exploratory)_: ingest a discovered comment feed —
   recursively, as a source through the same machinery — and render the
   conversation read-only under the article.
 - **AT/Bluesky** _(open)_: no article↔record discovery standard yet; watch
@@ -327,13 +325,13 @@ documented as open.
 - **Trackback/Pingback** — **declined**: effectively dead, spam-dominated;
   Webmention is the successor.
 
-## 7. Subscription portability — OPML _(doc-only until real)_
+## 7. Subscription portability — OPML
 
 Import: bulk source/follow creation through the same add pipeline (validation
 included, §2.2's prompt-async check per feed). Export: from follows. Folder
 structure round-trips once folders exist (§5).
 
-## 8. Authenticated feeds _(doc-only until real)_
+## 8. Authenticated feeds _(exploratory)_
 
 Private feeds (basic-auth, capability-token URLs — Patreon, paid newsletters):
 credentials attach to the **fetch unit**, and fetch-unit identity becomes
@@ -341,46 +339,15 @@ credentials attach to the **fetch unit**, and fetch-unit identity becomes
 units; same token, one. Secret storage, and redaction in fetch logs/health
 surfaces, are part of the slice.
 
-## 9. Decomposition & sequencing
+## 9. Planned work
 
-Filed 2026-08-11, with native blocked-by links; #282's title and body were
-amended to match (it ends at the archive, and its non-goals now point at the
-issues that own them):
-
-| Issue                                                                                                                              | Blocked by                                          |
-| ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| #282 RSS/Atom ingestion v1 _(ends at the archive, proven by server fns + a minimal add/unfollow UI)_                               | —                                                   |
-| #919 archive → Item derivation _(hub-side: Item shape, adapter home, actors entity, sanitization-at-derivation, re-run machinery)_ | #282; blocks #283's Item-upserts, summaries, search |
-| #920 adaptive polling (§2.2)                                                                                                       | #282                                                |
-| #921 WebSub subscriber (§2.2)                                                                                                      | #282                                                |
-| #922 feed auto-discovery (§3.1)                                                                                                    | #282                                                |
-| #923 interaction-surface discovery (§3.2)                                                                                          | #282                                                |
-| #924 lifecycle & health (§2.7)                                                                                                     | #282                                                |
-| #925 webmention interactions (§6)                                                                                                  | #923                                                |
-
-Milestones: #282 and #919 sit in **Inbound v1** — they are the producer→hub arc
-that epic exists for. The other five are feed machinery **past** that arc, so
-they have an epic of their own, **Web-feed reading (post-v1)**, created
-2026-08-11 for exactly this section's contents.
-
-Doc-only until real (file from the section when picked up): JSON Feed (§2.4),
-full-text scraping / LLM summarization / image proxy / enclosures (§4), search
-(§5), AP interactions / comment-feed display (§6), OPML (§7), authenticated
-feeds (§8).
-
-```
-#282 ──┬── #919 derivation ─┬── #283 Item-upserts ── #285 reader
-       │                    ├── LLM summaries
-       │                    └── search
-       ├── #920 adaptive polling      ├── JSON Feed
-       ├── #921 WebSub                ├── full-text scraping
-       ├── #922 auto-discovery        ├── OPML
-       ├── #924 lifecycle & health    ├── authenticated feeds
-       ├── #923 interaction disc. ─┬── #925 webmention
-       │                           ├── AP interactions (+#286/#287)
-       │                           └── comment-feed display
-       └── image proxy                └── enclosures/media
-```
+The planned slices, their state and their dependencies are in GitHub:
+[First local-first reader](https://github.com/jaunder-org/jaunder/milestone/10),
+[Reliable everyday web-feed reading](https://github.com/jaunder-org/jaunder/milestone/16)
+and
+[Federated publishing and interactions](https://github.com/jaunder-org/jaunder/milestone/26).
+Ideas in §§4–8 that have no issue are exploratory; file one from its section
+when it is picked up.
 
 ## 10. Open questions
 

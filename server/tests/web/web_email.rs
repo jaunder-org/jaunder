@@ -15,7 +15,7 @@ use storage::test_support::{Backend, SeedUser, backends};
 use rstest::*;
 use rstest_reuse::*;
 
-// M3.10.7: request_email_verification creates a row and sends an email via CapturingMailSender.
+// request_email_verification creates a row and sends an email via CapturingMailSender.
 #[apply(backends)]
 #[tokio::test]
 async fn request_email_verification_creates_row_and_sends_email(#[case] backend: Backend) {
@@ -72,7 +72,7 @@ async fn request_email_verification_without_base_url_returns_error(#[case] backe
     assert_no_email(&mailer);
 }
 
-// M3.10.8: verify_email with a valid token sets the email as verified.
+// verify_email with a valid token sets the email as verified.
 #[apply(backends)]
 #[tokio::test]
 async fn verify_email_with_valid_token_sets_email_verified(#[case] backend: Backend) {
@@ -224,7 +224,7 @@ async fn verify_email_set_failure_rolls_back_token_consumption(#[case] backend: 
     assert_eq!(user.email_verified, EmailVerified::VERIFIED);
 }
 
-// M3.10.9: verify_email with an expired token returns an error.
+// verify_email with an expired token returns an error.
 #[apply(backends)]
 #[tokio::test]
 async fn verify_email_with_expired_token_returns_error(#[case] backend: Backend) {
@@ -264,7 +264,7 @@ async fn verify_email_with_expired_token_returns_error(#[case] backend: Backend)
     assert_ne!(status, StatusCode::OK);
 }
 
-// M3.10.10: verify_email with an unknown token returns an error.
+// verify_email with an unknown token returns an error.
 #[apply(backends)]
 #[tokio::test]
 async fn verify_email_with_unknown_token_returns_error(#[case] backend: Backend) {

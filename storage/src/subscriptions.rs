@@ -3,7 +3,7 @@
 //!
 //! The store routes every `subscribe` through a [`SubscriptionPolicy`] (the
 //! admission seam — see ADR-0020). Layer A wires the [`OpenSubscriptionPolicy`]
-//! (auto-approve to `active`); later milestones swap in an approval gate without
+//! (auto-approve to `active`); follow approval can swap in a gate without
 //! touching this store. `is_subscriber` admits only `active` rows, so a row left
 //! `pending`/`blocked` by a stricter policy fails closed.
 

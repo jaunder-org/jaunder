@@ -28,8 +28,9 @@ additive.
   audiences, per-post targeting, and read-time enforcement. Layer C consumes it
   and requires two small **reworks** to it (see "Reworks to existing
   documents").
-- **Layer B** (federation + delivery, M12 + email newsletter) is _not_ built
-  here, but Layer C imposes forward-compatibility constraints recorded below.
+- **Layer B** (federation + delivery: ActivityPub publishing + email newsletter)
+  is _not_ built here, but Layer C imposes forward-compatibility constraints
+  recorded below.
 
 Implementation is sequenced **after Layer A is built**; this spec is design plus
 the consequent amendments to the Layer A / ADR-0020 documents.
@@ -43,17 +44,18 @@ In scope:
   extractor.
 - Two concrete channels: **Sign in with Mastodon** (OAuth, identity-only) and
   **email magic-link**.
-- The **admission seam** ("design for M13, NOOP now").
+- The **admission seam** ("design for follow approval, NOOP now").
 - Reworks to ADR-0020 and the Layer A spec; Layer B forward-compatibility notes.
 
 Explicitly out of scope (noted, not built):
 
 - **Author login via IndieAuth** — a login method for _existing local accounts_;
-  belongs with M21/OAuth, a separate axis from the subscriber/viewer model.
+  belongs with Jaunder-as-OAuth-server, a separate axis from the
+  subscriber/viewer model.
 - **Account-linking** — one human who is both a local user and a remote identity
   is, for now, simply two subscriptions in two channels.
 - **Push backfill**, **remote-viewer interactions** (those arrive via AP / Layer
-  B), follow **approval** proper (M13), block/mute (M15).
+  B), follow **approval** proper, block/mute.
 
 ## Conceptual frame
 
@@ -77,7 +79,7 @@ active subscription exist for this `(channel, subscriber_ref)`?"
   identity to _read_ gated content. Produces a `Channel(channel, ref)` viewer.
   **Read-only**: structurally incapable of account/write actions.
 - **Author account login** (out of scope) — a local user logging into their own
-  account; IndieAuth-as-login lives with M21.
+  account; IndieAuth-as-login lives with Jaunder-as-OAuth-server.
 
 ### Identity and subscription are decoupled
 
@@ -125,9 +127,9 @@ channel call:
 SubscriptionPolicy::initial_status(author, channel_id, subscriber_ref) -> SubscriptionStatus
 ```
 
-Layer A's implementation returns `Active` unconditionally (the NOOP). M13 later
-swaps in the per-author "open vs. invite-only (default)" policy returning
-`Pending`, plus approval transitions — in this one place.
+Layer A's implementation returns `Active` unconditionally (the NOOP). Follow
+approval later swaps in the per-author "open vs. invite-only (default)" policy
+returning `Pending`, plus approval transitions — in this one place.
 `subscription_statuses` already reserves `pending`/`blocked`, and resolution
 already admits only `active`, so this **fails closed** today with no further
 change.
@@ -151,7 +153,7 @@ C channels reuse verbatim.
   capabilities — **authenticate** (Layer C) and **deliver** (Layer B). `local`
   has neither (in-app); `email` gets authenticate now and deliver later;
   `activitypub` gets authenticate now (Sign in with Mastodon) and deliver later
-  (M12).
+  (ActivityPub publishing).
 
 ## Layer C core infrastructure
 
@@ -222,9 +224,9 @@ ongoing access, minimal data retention).
    token.
 5. **Identity** — `GET /api/v1/accounts/verify_credentials`, then canonicalize
    to the **AP actor URI** as `subscriber_ref`. This canonical form is
-   deliberate: when M12/Layer B later sees a real ActivityPub Follow from the
-   same actor, it lands on the _same_ subscription row — one identity across
-   browse and delivery.
+   deliberate: when Layer B later sees a real ActivityPub Follow from the same
+   actor, it lands on the _same_ subscription row — one identity across browse
+   and delivery.
 6. **Discard the token**, run the generic completion (viewer session; per-author
    Subscribe via the admission seam).
 
@@ -234,13 +236,13 @@ of scope for the browser flow; they can still arrive as subscribers via Layer B.
 
 ## Channel: Email magic-link
 
-The simplest channel — stateless, reusing M3's email machinery.
+The simplest channel — stateless, reusing the existing email machinery.
 
 1. **Input** — visitor enters an email address; normalize (trim + lowercase) so
    `subscriber_ref` is stable.
 2. **Mint a signed token** — HMAC token carrying
-   `{ purpose: viewer-signin, email, expiry }`, short TTL (~15 min). Reuses M3's
-   email-verification token pattern; no `viewer_auth_flows` row needed
+   `{ purpose: viewer-signin, email, expiry }`, short TTL (~15 min). Reuses the
+   existing email-verification token pattern; no `viewer_auth_flows` row needed
    (stateless).
 3. **Send** — magic link `/signin/email/callback?token=…` via the existing
    `common::mailer`.
@@ -250,7 +252,7 @@ The simplest channel — stateless, reusing M3's email machinery.
 **Hardening / notes:**
 
 - **Single-use** — the short TTL bounds the replay window; optional single-use
-  tracking can mirror whatever M3 does if we want it tighter.
+  tracking can mirror whatever email verification does if we want it tighter.
 - **Abuse control** — the sign-in endpoint is **rate-limited**
   (`viewer_signin.email_rate_limit`), and the response is identical whether or
   not the address is "known" (no enumeration).
@@ -287,7 +289,7 @@ Recorded in ADR-0020; not built here.
 | `viewer_auth_flows` | `state PK, channel_id FK, code_verifier, instance, return_to, expires_at`                | OAuth transient state (Mastodon). Consumed once on callback.                       |
 | `oauth_client_apps` | `instance PK, client_id, client_secret, created_at`                                      | Cached per-instance Mastodon app creds. `client_secret` stored at rest (reusable). |
 
-No table for email — stateless signed token reuses M3.
+No table for email — stateless signed token reuses email verification.
 
 **No schema change** to Layer A tables (`subscriptions`,
 `subscription_statuses`, `post_audiences`).
@@ -344,9 +346,9 @@ Per CONTRIBUTING's backend-parity + coverage discipline.
   rejected (no `auth::User` produced).
 - **Admission seam** — `initial_status` returns `Active` (NOOP); resolution
   admits `active` and excludes a synthetic `pending` (fail-closed), proving
-  M13-readiness.
+  readiness for follow approval.
 
-### Channel authenticators (real network-level, mirroring M8's `HttpWebSubClient`)
+### Channel authenticators (real network-level, mirroring `HttpWebSubClient`)
 
 - **Mastodon** against an in-process mock instance on a random port: app
   registration, authorize-URL construction (state + PKCE challenge), token

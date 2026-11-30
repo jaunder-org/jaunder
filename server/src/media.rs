@@ -247,9 +247,7 @@ pub struct ProxyParams {
     pub user_id: UserId,
 }
 
-/// Stub proxy handler: redirects to the remote URL.
-///
-/// Full caching implementation is deferred to a future milestone.
+/// Stub proxy handler: redirects to the remote URL without caching it.
 ///
 /// # Errors
 ///

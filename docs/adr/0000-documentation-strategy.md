@@ -35,7 +35,9 @@ We will adopt a four-tiered documentation strategy:
     and operational model (the "What" and "How"). It focuses on interfaces,
     user-facing logic, and protocol interactions.
 4.  **ROADMAP.md**: A living document describing the project's strategic vision
-    and future milestones (the "When").
+    and future milestones (the "When"). (Later amended: GitHub became the
+    delivery plan and this file navigation only; see the
+    [delivery authority decision](drafts/github-delivery-authority.md).)
 
 ### Transient Documentation
 

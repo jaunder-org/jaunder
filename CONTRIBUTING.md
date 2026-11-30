@@ -13,7 +13,8 @@ instead of duplicating project policy.
 - `docs/TESTING.md`: how the testing layers fit together
 - `docs/codebase-audits.md`: the durable method for finding and remediating
   accumulated design and maintenance cruft
-- `docs/ROADMAP.md`: project roadmap
+- `docs/ROADMAP.md`: where to find the delivery plan (see
+  [Delivery plan](#delivery-plan)) and the retired roadmap
 
 ## Repository layout
 
@@ -363,6 +364,27 @@ local fail-fast behavior does not weaken their verdicts.
   (`dev pr-land <PR> <approved-head-SHA>` requires previously obtained and
   recorded human approval for that exact PR/head). Ask for review before you
   merge, not before every commit.
+
+### Delivery plan
+
+GitHub milestones, issues and native links are the only delivery plan
+([delivery authority decision](docs/adr/drafts/github-delivery-authority.md)).
+Accepted ADRs record decisions, `docs/ARCHITECTURE.md` states what exists and
+the committed direction, and design notes are exploratory. A draft ADR, proposal
+or stash is not an accepted decision.
+
+- **No parallel plan.** Do not keep delivery status, order, an issue checklist
+  or a dependency graph in the repository. Working specs and outlines for an
+  issue in progress are not plans of that kind.
+- **Containment is not a prerequisite.** A parent link says which work an issue
+  contains. Use a native blocked-by link, and only that, when an issue cannot
+  start until another lands.
+- **What an issue states.** The fixed outcome, non-goals and invariants; which
+  implementation choices are left open; and the evidence that completes it.
+- **Changed contracts.** When landed work changes a contract, update the issues
+  that depend directly on it.
+- **Consequential changes.** A change to behavior, security, compatibility or an
+  accepted ADR needs an explicit decision. Do not reduce scope silently.
 
 ### Integration branches
 
@@ -2848,8 +2870,8 @@ nix build .#checks.x86_64-linux.elisp-coverage-producer
   `ci`, `chore` (optional scope, e.g. `fix(storage): …`). Reference the GitHub
   issue the commit addresses inline in the subject or body, e.g.
   `docs(adr): promote the role-tagged site URLs ADR to 0112 (#875)`; the issue
-  carries milestone/epic context, so the subject needs no `M`/`§` prefix. A sync
-  of `main` into `next` needs no issue. **No commit trailers.**
+  carries milestone/epic context. A sync of `main` into `next` needs no issue.
+  **No commit trailers.**
 - Every commit that changes behavior must include appropriate tests, unless the
   user explicitly waives this requirement. (Docs/build/chore commits with no
   behavior change are out of scope, not waivers.)
