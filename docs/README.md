@@ -311,6 +311,7 @@ convention). See the Status column below for each ADR's current status.
 | [0279](adr/0279-prepush-runs-ci-coverage-policy.md)                      | Pre-push runs the workspace tests instrumented under CI's coverage policy                                    | accepted   |
 | [0280](adr/0280-create-pg-db-password-files.md)                          | `create-pg-db` takes passwords from named files                                                              | accepted   |
 | [0281](adr/0281-main-and-next-integration-branches.md)                   | `main` is the release line and `next` carries later work                                                     | accepted   |
+| [0282](adr/0282-scheduled-worker-loop.md)                                | Scheduled workers run one at a time on our own loop                                                          | accepted   |
 
 <!-- adr-table:end -->
 

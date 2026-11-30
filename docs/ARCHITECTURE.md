@@ -569,7 +569,7 @@ while waiting runs once, and a backward clock change never repeats one.
 `BackupSchedule` (`common/src/backup.rs`) validates a schedule and finds its
 next run with one parser, under which day of month and weekday must both match;
 a schedule with no future run leaves the worker idle with a warning
-([scheduled workers run one at a time](adr/drafts/scheduled-worker-loop.md)).
+([scheduled workers run one at a time](adr/0282-scheduled-worker-loop.md)).
 
 ### Idempotent post creation
 
