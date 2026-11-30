@@ -8,7 +8,7 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::scheduled_worker::{ScheduledWorkerGuard, WorkTracker};
+use crate::scheduled_worker::{self, ScheduledWorkerGuard};
 use anyhow::Result;
 use common::{MutationOutcome, pagination::RowLimit, time::UtcInstant};
 use host::{
@@ -20,7 +20,7 @@ use storage::{
     EmailVerificationStorage, FeedEventStorage, InviteStorage, PasskeyStorage,
     PasswordResetStorage, SessionStorage, WriteScope,
 };
-use tokio_cron_scheduler::{Job, JobScheduler};
+use tokio::time::Instant;
 
 pub(crate) const DATABASE_MAINTENANCE_INTERVAL: Duration = Duration::new(86_400, 0);
 
@@ -110,9 +110,8 @@ impl DatabaseMaintenance {
     ///
     /// # Errors
     ///
-    /// Returns an error when `interval` is zero or the scheduler cannot be
-    /// constructed, populated, or started. Cleanup failures are reported and
-    /// swallowed per domain so they do not fail startup.
+    /// Returns an error when `interval` is zero. Cleanup failures are reported
+    /// and swallowed per domain so they do not fail startup.
     pub(crate) async fn start(self, interval: Duration) -> Result<ScheduledWorkerGuard> {
         anyhow::ensure!(
             !interval.is_zero(),
@@ -122,18 +121,14 @@ impl DatabaseMaintenance {
         self.run_at(UtcInstant::now()).await;
 
         let maintenance = Arc::new(self);
-        let scheduler = JobScheduler::new().await?;
-        let tracker = WorkTracker::default();
-        let job_tracker = tracker.clone();
-        let job = Job::new_repeated_async(interval, move |_uuid, _lock| {
-            let maintenance = Arc::clone(&maintenance);
-            let tracker = job_tracker.clone();
-            Box::pin(tracker.run(async move {
-                maintenance.run_at(UtcInstant::now()).await;
-            }))
-        })?;
-        scheduler.add(job).await?;
-        ScheduledWorkerGuard::start(scheduler, tracker).await
+        Ok(ScheduledWorkerGuard::spawn(
+            "server.maintenance.run",
+            scheduled_worker::every(Instant::now() + interval, interval),
+            move || {
+                let maintenance = Arc::clone(&maintenance);
+                async move { maintenance.run_at(UtcInstant::now()).await }
+            },
+        ))
     }
 }
 async fn prune_passkey_ceremonies(
@@ -212,6 +207,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{trace_capture, trace_text};
     use common::{
         idempotency_key::IdempotencyKey, test_support::parse_post_body, visibility::AudienceTarget,
     };
@@ -226,46 +222,6 @@ mod tests {
         test_support::{Backend, SeedUser, backends, confirmed, mock_write_scope},
     };
     use tokio::time;
-    #[derive(Clone)]
-    struct SharedWriter(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for SharedWriter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("trace lock").extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for SharedWriter {
-        type Writer = Self;
-
-        fn make_writer(&'writer self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    fn trace_capture() -> (
-        tracing::subscriber::DefaultGuard,
-        Arc<std::sync::Mutex<Vec<u8>>>,
-    ) {
-        let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_ansi(false)
-            .with_writer(SharedWriter(output.clone()))
-            .finish();
-        (tracing::subscriber::set_default(subscriber), output)
-    }
-
-    fn trace_text(output: &Arc<std::sync::Mutex<Vec<u8>>>) -> String {
-        std::io::Write::flush(&mut SharedWriter(output.clone())).expect("flush trace");
-        String::from_utf8(output.lock().expect("trace lock").clone()).expect("utf8 trace")
-    }
-
     fn maintenance(
         invites: MockInviteStorage,
         email_verifications: MockEmailVerificationStorage,
@@ -738,16 +694,16 @@ mod tests {
             .times(1)
             .returning(|_| Err(FeedEventError::Db(SqlxError::PoolClosed)));
 
-        let mut scheduler = maintenance(invites, email_verifications, password_resets, feed_events)
+        let worker = maintenance(invites, email_verifications, password_resets, feed_events)
             .start(Duration::from_mins(1))
             .await
-            .expect("cleanup failures must not fail scheduler startup");
-        scheduler.shutdown().await.expect("shutdown scheduler");
+            .expect("cleanup failures must not fail worker startup");
+        worker.shutdown().await;
     }
 
-    // guard:no-backend — short injected cadence exercises startup plus scheduled runs.
-    #[tokio::test]
-    async fn start_runs_immediately_then_repeats() {
+    // guard:no-backend — mock storage proves the startup run and the daily cadence.
+    #[tokio::test(start_paused = true)]
+    async fn start_runs_immediately_then_at_every_interval() {
         let calls = Arc::new(AtomicUsize::new(0));
         let invite_calls = Arc::clone(&calls);
         let mut invites = MockInviteStorage::new();
@@ -768,20 +724,38 @@ mod tests {
             .expect_prune_terminal_events()
             .returning(|_| Ok(0));
 
-        let mut scheduler = maintenance(invites, email_verifications, password_resets, feed_events)
-            .start(Duration::from_secs(1))
+        let worker = maintenance(invites, email_verifications, password_resets, feed_events)
+            .start(DATABASE_MAINTENANCE_INTERVAL)
             .await
-            .expect("start maintenance scheduler");
+            .expect("start maintenance worker");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        time::timeout(Duration::from_secs(3), async {
-            while calls.load(Ordering::SeqCst) < 2 {
-                time::sleep(Duration::from_millis(10)).await;
-            }
-        })
+        time::sleep(Duration::from_hours(23)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        time::sleep(Duration::from_hours(2)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        time::sleep(Duration::from_hours(24)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        worker.shutdown().await;
+    }
+
+    // guard:no-backend — rejected before any storage call.
+    #[tokio::test]
+    async fn start_rejects_a_zero_interval() {
+        let error = maintenance(
+            MockInviteStorage::new(),
+            MockEmailVerificationStorage::new(),
+            MockPasswordResetStorage::new(),
+            MockFeedEventStorage::new(),
+        )
+        .start(Duration::ZERO)
         .await
-        .expect("scheduled maintenance run");
-        scheduler.shutdown().await.expect("shutdown scheduler");
-        assert!(calls.load(Ordering::SeqCst) >= 2);
+        .err()
+        .expect("a zero interval must be rejected");
+        assert_eq!(
+            error.to_string(),
+            "database maintenance interval must be non-zero"
+        );
     }
 
     #[test]

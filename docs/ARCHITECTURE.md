@@ -557,6 +557,20 @@ NixOS unit's `TimeoutStopSec = 15min` and `jaunder shut-down`'s 900-second
 default wait make room for it
 ([graceful shutdown takes a final backup](adr/0250-graceful-shutdown-takes-a-final-backup.md)).
 
+**Scheduled workers.** Database maintenance, the feed worker, scheduled backups
+and the saturation sampler share one loop (`server/src/scheduled_worker.rs`).
+Each worker owns one task that waits for its next time or for stop, runs its job
+and repeats, so runs of a worker never overlap. Times that pass during a run are
+skipped. Stop admits no further run, shutdown waits for a run in progress, and a
+panicking run is reported without its text and does not end the worker. Interval
+workers keep a fixed grid on the monotonic clock. Backups follow a UTC schedule
+against the wall clock, rechecked at least every 30 seconds: a time that passes
+while waiting runs once, and a backward clock change never repeats one.
+`BackupSchedule` (`common/src/backup.rs`) validates a schedule and finds its
+next run with one parser, under which day of month and weekday must both match;
+a schedule with no future run leaves the worker idle with a warning
+([scheduled workers run one at a time](adr/drafts/scheduled-worker-loop.md)).
+
 ### Idempotent post creation
 
 Post creation accepts an optional client-supplied
@@ -4013,8 +4027,7 @@ stays in jaunder-datetime, with historical valid sync markers readable and local
 DATE/zone semantics intact. Public-read APIs likewise take an explicit
 `UtcInstant` `now`, preserving ADR-0027's visibility behavior. Direct
 first-party Chrono and chrono-tz dependencies and uses are removed. Chrono may
-remain transitively through unavoidable third-party implementation dependencies,
-including the current non-protocol root `tokio-cron-scheduler`
+remain transitively through unavoidable third-party implementation dependencies
 ([Jiff time model](adr/0182-jiff-time-model.md)).
 
 **URLs.** The `url` crate is the sanctioned absolute-URL parser and normalizer,

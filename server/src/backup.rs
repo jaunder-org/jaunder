@@ -10,13 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::scheduled_worker::{ScheduledWorkerGuard, WorkTracker};
+use crate::scheduled_worker::{ScheduledWorkerGuard, Timing};
 use async_trait::async_trait;
 use flate2::read::GzDecoder;
 use tokio::sync::{Mutex, OwnedMutexGuard};
-use tokio_cron_scheduler::{Job, JobScheduler};
 
-use common::backup::BackupConfig;
+use common::backup::{BackupConfig, BackupSchedule};
 use common::time::UtcInstant;
 use host::{error, metrics};
 use storage::{
@@ -101,7 +100,7 @@ impl BackupRunner {
 
     /// Runs one backup for a trigger nobody awaits: waits its turn behind any
     /// backup in progress, skips when no destination is saved, and reports and
-    /// swallows a failure so it never tears down the scheduler or the stop.
+    /// swallows a failure so it never tears down the worker or the stop.
     pub(crate) async fn run_unattended(&self, trigger: BackupTrigger) {
         let _slot = self.wait_for_run_slot().await;
         match self.run_once(trigger).await {
@@ -193,14 +192,67 @@ impl ManualBackupRunner for BackupRunner {
     }
 }
 
+/// The longest wait between looks at the wall clock, which can move while we
+/// wait (a clock change, or a suspended host).
+const CLOCK_RECHECK: Duration = Duration::from_secs(30);
+
+/// The times of a backup schedule, followed against the wall clock.
+struct BackupTimes<C> {
+    schedule: BackupSchedule,
+    clock: C,
+    /// The last time that came due, which no later wait may return to even if
+    /// the clock moves back.
+    last: Option<UtcInstant>,
+}
+
+impl<C> BackupTimes<C>
+where
+    C: Fn() -> UtcInstant,
+{
+    fn next_run(&self) -> Option<UtcInstant> {
+        let now = (self.clock)();
+        let Some(last) = self.last else {
+            return self.schedule.next_after(now);
+        };
+        if let Some(missed) = self.schedule.next_after(last)
+            && missed <= now
+        {
+            tracing::warn!(%missed, "scheduled backup times skipped");
+        }
+        self.schedule.next_after(last.max(now))
+    }
+}
+
+impl<C> Timing for BackupTimes<C>
+where
+    C: Fn() -> UtcInstant + Send + 'static,
+{
+    async fn due(&mut self) -> bool {
+        let Some(next) = self.next_run() else {
+            tracing::warn!("scheduled backups are idle: the schedule has no future run");
+            return false;
+        };
+        // A forward clock change ends the wait at the next recheck; a backward
+        // one only lengthens it.
+        while let Ok(remaining) =
+            Duration::try_from(next.value().duration_since((self.clock)().value()))
+            && !remaining.is_zero()
+        {
+            tokio::time::sleep(remaining.min(CLOCK_RECHECK)).await;
+        }
+        self.last = Some(next);
+        true
+    }
+}
+
 /// Starts the scheduled backup worker when a destination is saved at startup.
-/// The cron expression and the worker's enablement are fixed here; each run
-/// still reads the rest of the saved settings when it starts.
+/// The schedule and the worker's enablement are fixed here; each run still reads
+/// the rest of the saved settings when it starts. A schedule with no future run
+/// leaves the worker idle.
 ///
 /// # Errors
 ///
-/// Returns an error if the site configuration cannot be loaded, or if the
-/// job scheduler fails to start.
+/// Returns an error if the site configuration cannot be loaded.
 pub(crate) async fn start_backup_worker(
     runner: BackupRunner,
 ) -> anyhow::Result<Option<ScheduledWorkerGuard>> {
@@ -210,21 +262,19 @@ pub(crate) async fn start_backup_worker(
         return Ok(None);
     }
 
-    let scheduler = JobScheduler::new().await?;
-    let tracker = WorkTracker::default();
-    let job_tracker = tracker.clone();
-    let schedule = config.schedule.to_string();
-    let job = Job::new_async(schedule.as_str(), move |_uuid, _lock| {
-        let runner = runner.clone();
-        let tracker = job_tracker.clone();
-        Box::pin(tracker.run(async move {
-            runner.run_unattended(BackupTrigger::Scheduled).await;
-        }))
-    })?;
-    scheduler.add(job).await?;
-    ScheduledWorkerGuard::start(scheduler, tracker)
-        .await
-        .map(Some)
+    let times = BackupTimes {
+        schedule: config.schedule,
+        clock: UtcInstant::now,
+        last: None,
+    };
+    Ok(Some(ScheduledWorkerGuard::spawn(
+        "server.backup.run",
+        times,
+        move || {
+            let runner = runner.clone();
+            async move { runner.run_unattended(BackupTrigger::Scheduled).await }
+        },
+    )))
 }
 
 /// A timestamped backup path not already taken. Names have one-second
@@ -466,50 +516,10 @@ fn archive_entry_is_manifest(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{migrated_sqlite_db, site_config};
+    use crate::test_support::{migrated_sqlite_db, site_config, trace_capture, trace_text};
     use host::config_key::SiteConfigKey;
     use storage::test_support::{confirmed, sqlite_write_scope};
     use tempfile::TempDir;
-    #[derive(Clone)]
-    struct SharedWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for SharedWriter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("trace lock").extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for SharedWriter {
-        type Writer = Self;
-
-        fn make_writer(&'writer self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    fn trace_capture() -> (
-        tracing::subscriber::DefaultGuard,
-        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-    ) {
-        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_ansi(false)
-            .with_writer(SharedWriter(output.clone()))
-            .finish();
-        (tracing::subscriber::set_default(subscriber), output)
-    }
-
-    fn trace_text(output: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> String {
-        std::io::Write::flush(&mut SharedWriter(output.clone())).expect("flush trace");
-        String::from_utf8(output.lock().expect("trace lock").clone()).expect("utf8 trace")
-    }
-
     fn assert_one_report(trace: &str, context: &str) {
         assert_eq!(
             trace.matches(r#""error.disposition":"swallowed""#).count(),
@@ -760,11 +770,11 @@ mod tests {
     #[tokio::test]
     async fn backup_worker_disabled_without_destination_path() {
         let fixture = RunnerFixture::new().await;
-        let scheduler = start_backup_worker(fixture.runner.clone())
+        let worker = start_backup_worker(fixture.runner.clone())
             .await
             .expect("worker start");
 
-        assert!(scheduler.is_none());
+        assert!(worker.is_none());
     }
 
     #[tokio::test]
@@ -777,11 +787,11 @@ mod tests {
             .save(SiteConfigKey::BackupSchedule, "0 0 0 1 1 *")
             .await;
 
-        let scheduler = start_backup_worker(fixture.runner.clone())
+        let worker = start_backup_worker(fixture.runner.clone())
             .await
             .expect("worker start");
 
-        assert!(scheduler.is_some());
+        assert!(worker.is_some());
     }
 
     #[tokio::test]
@@ -793,10 +803,10 @@ mod tests {
             .save(SiteConfigKey::BackupSchedule, "*/1 * * * * *")
             .await;
 
-        let mut scheduler = start_backup_worker(fixture.runner.clone())
+        let worker = start_backup_worker(fixture.runner.clone())
             .await
             .expect("worker start")
-            .expect("scheduler enabled");
+            .expect("worker enabled");
 
         let mut found_manifest = false;
         for _ in 0..30 {
@@ -811,9 +821,149 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        scheduler.shutdown().await.expect("shutdown scheduler");
+        worker.shutdown().await;
 
         assert!(found_manifest, "scheduled backup did not run");
+    }
+
+    /// A wall clock driven by tokio's paused clock plus a settable jump.
+    struct WallClock {
+        start: tokio::time::Instant,
+        jump_seconds: std::sync::atomic::AtomicI64,
+    }
+
+    impl WallClock {
+        const EPOCH: &str = "2026-11-29T00:00:00Z";
+
+        fn start() -> Arc<Self> {
+            Arc::new(Self {
+                start: tokio::time::Instant::now(),
+                jump_seconds: std::sync::atomic::AtomicI64::new(0),
+            })
+        }
+
+        fn jump(&self, seconds: i64) {
+            self.jump_seconds
+                .store(seconds, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn now(&self) -> UtcInstant {
+            let epoch: UtcInstant = Self::EPOCH.parse().expect("epoch");
+            let jump = self.jump_seconds.load(std::sync::atomic::Ordering::SeqCst);
+            epoch
+                .checked_add(self.start.elapsed())
+                .and_then(|now| now.checked_add(jiff::SignedDuration::from_secs(jump)))
+                .expect("test instant")
+        }
+
+        /// Records, as UTC times of day, when a worker on `schedule` runs.
+        fn record(
+            self: &Arc<Self>,
+            schedule: &str,
+            run_for: Duration,
+        ) -> (ScheduledWorkerGuard, Arc<std::sync::Mutex<Vec<String>>>) {
+            let clock = Arc::clone(self);
+            let times = BackupTimes {
+                schedule: schedule.parse().expect("schedule"),
+                clock: move || clock.now(),
+                last: None,
+            };
+            let runs = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recorded = Arc::clone(&runs);
+            let clock = Arc::clone(self);
+            let guard = ScheduledWorkerGuard::spawn("server.test.run", times, move || {
+                let now = clock.now().value().to_string();
+                recorded.lock().expect("runs").push(now[11..19].to_owned());
+                tokio::time::sleep(run_for)
+            });
+            (guard, runs)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn backups_run_at_their_scheduled_times_and_not_before() {
+        let (guard, runs) = WallClock::start().record("0 0 * * * *", Duration::ZERO);
+        tokio::time::sleep(Duration::from_secs(3 * 3600 - 1)).await;
+        guard.shutdown().await;
+        assert_eq!(*runs.lock().expect("runs"), ["01:00:00", "02:00:00"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_backup_time_missed_during_a_run_is_skipped_and_logged() {
+        let (trace, output) = trace_capture();
+        let (guard, runs) = WallClock::start().record("0 0 * * * *", Duration::from_mins(90));
+        tokio::time::sleep(Duration::from_secs(4 * 3600 - 1)).await;
+        guard.shutdown().await;
+        drop(trace);
+        assert_eq!(*runs.lock().expect("runs"), ["01:00:00", "03:00:00"]);
+        assert_eq!(
+            trace_text(&output)
+                .matches("scheduled backup times skipped")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_forward_clock_jump_past_several_times_gives_one_backup() {
+        let clock = WallClock::start();
+        let (guard, runs) = clock.record("0 0 * * * *", Duration::ZERO);
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        clock.jump(4 * 3600);
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        assert_eq!(runs.lock().expect("runs").len(), 1);
+        tokio::time::sleep(Duration::from_mins(30)).await;
+        guard.shutdown().await;
+        assert_eq!(runs.lock().expect("runs").len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_backward_clock_change_never_repeats_a_backup() {
+        let clock = WallClock::start();
+        let (guard, runs) = clock.record("0 0 * * * *", Duration::ZERO);
+        tokio::time::sleep(Duration::from_secs(3601)).await;
+        clock.jump(-600);
+        tokio::time::sleep(Duration::from_mins(20)).await;
+        assert_eq!(*runs.lock().expect("runs"), ["01:00:00"]);
+        tokio::time::sleep(Duration::from_hours(1)).await;
+        guard.shutdown().await;
+        assert_eq!(*runs.lock().expect("runs"), ["01:00:00", "02:00:00"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_schedule_goes_idle_with_a_warning_after_its_last_time() {
+        let (trace, output) = trace_capture();
+        let (guard, runs) = WallClock::start().record("0 0 1 29 11 * 2026", Duration::ZERO);
+        tokio::time::sleep(Duration::from_hours(2)).await;
+        guard.shutdown().await;
+        drop(trace);
+        assert_eq!(*runs.lock().expect("runs"), ["01:00:00"]);
+        assert!(trace_text(&output).contains("scheduled backups are idle"));
+    }
+
+    #[tokio::test]
+    async fn backup_worker_starts_with_a_last_weekday_schedule_and_with_one_that_never_runs() {
+        for (schedule, idle) in [("0 0 0 LW * *", false), ("0 0 0 30 2 *", true)] {
+            let fixture = RunnerFixture::new().await;
+            fixture
+                .save_destination(&fixture.temp.path().join("backups"))
+                .await;
+            fixture.save(SiteConfigKey::BackupSchedule, schedule).await;
+
+            let (trace, output) = trace_capture();
+            let worker = start_backup_worker(fixture.runner.clone())
+                .await
+                .expect("worker start")
+                .expect("worker enabled");
+            tokio::task::yield_now().await;
+            worker.shutdown().await;
+            drop(trace);
+            assert_eq!(
+                trace_text(&output).contains("scheduled backups are idle"),
+                idle,
+                "{schedule}"
+            );
+        }
     }
 
     #[tokio::test]

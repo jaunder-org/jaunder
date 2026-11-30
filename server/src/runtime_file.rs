@@ -326,6 +326,7 @@ impl Drop for RuntimeFileGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{trace_capture, trace_text};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use tempfile::TempDir;
 
@@ -374,40 +375,11 @@ mod tests {
         }
     }
 
-    #[derive(Clone)]
-    struct SharedWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for SharedWriter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("trace lock").extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for SharedWriter {
-        type Writer = Self;
-
-        fn make_writer(&'writer self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
     fn capture<T>(operation: impl FnOnce() -> T) -> (T, String) {
-        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_ansi(false)
-            .with_writer(SharedWriter(output.clone()))
-            .finish();
-        let value = tracing::subscriber::with_default(subscriber, operation);
-        std::io::Write::flush(&mut SharedWriter(output.clone())).expect("flush trace");
-        let text =
-            String::from_utf8(output.lock().expect("trace lock").clone()).expect("utf8 trace");
-        (value, text)
+        let (guard, output) = trace_capture();
+        let value = operation();
+        drop(guard);
+        (value, trace_text(&output))
     }
 
     fn assert_one_report(trace: &str, context: &str) {
