@@ -1,0 +1,55 @@
+# ADR-DRAFT: Put application decisions in a host-only core crate
+
+- Status: proposed
+- Date: 2026-11-29
+- Issue: [#2217](https://github.com/jaunder-org/jaunder/issues/2217)
+
+## Context
+
+Feed publication interleaves its decisions (which phase, whether to retry, when
+to give up) with database writes, a file lock and HTTP. Testing a decision means
+arranging a database or mocks for each of them. Milestone 7 is proving whether
+decisions can live in composable modules whose effects a separate shell
+performs.
+
+Those modules need a home. `common` compiles to wasm and holds domain types, not
+workflows. `host` and `storage` carry the facilities the modules must not reach.
+`server` depends on everything, so nothing there would stop a decision from
+calling storage directly.
+
+## Decision
+
+Application decisions live in a host-only crate, `application`, with one module
+per workflow area and a root app that composes them. `feed_publication` is the
+first module.
+
+The crate depends on `common` and its core library only. It does not depend on
+`storage`, `host`, `server`, a database driver or an async runtime, so a
+decision cannot reach them without a visible manifest change. It owns the plain
+input types its modules see; `server` maps storage and host types into them.
+
+`server` is the shell. It performs effects through handlers whose dependencies
+are constructor parameters
+([ADR-0016](../0016-dependency-injection-and-appstate.md)). A resource that must
+outlive one effect, such as the publisher gate's guard
+([ADR-0173](../0173-publisher-generation-gate.md)), is held by a server session
+for one unit of work. Modules connect only through durable state, never through
+in-memory events.
+
+Which core library the crate uses, and whether it keeps one, is decided
+separately by #2218. This decision is the boundary.
+
+## Alternatives considered
+
+A module inside `server` is smaller, but only review would keep effects out of
+it. Modules in `host` would sit beside rendering, mail and telemetry, with the
+same weakness. Depending on `storage` for its record types would avoid the
+mapping code, but would bring sqlx and the storage traits into reach.
+
+## Consequences
+
+Decisions are driven synchronously in tests, without a runtime. The mapping
+between storage records and core inputs is code to maintain, and a new field a
+decision needs is added in both places. A workspace crate is added to every
+build and gate. If the milestone rejects the shape, the crate is removed and
+this draft is marked `rejected`, which promotion preserves.

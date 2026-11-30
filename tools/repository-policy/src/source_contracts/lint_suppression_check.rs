@@ -22,6 +22,7 @@ use syn::spanned::Spanned;
 use crate::markers::{line_comments, marker_in_comment};
 
 const POLICED_ROOTS: &[&str] = &[
+    "application/src",
     "client/src",
     "common/src",
     "csr/src",

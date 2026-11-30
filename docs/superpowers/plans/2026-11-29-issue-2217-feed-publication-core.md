@@ -16,7 +16,7 @@ table.
 
 ## Task outline
 
-- [ ] Task 1: One path through a real core and a real gate
+- [x] Task 1: One path through a real core and a real gate
   - Contract: crate `application` with root app, module `feed_publication`, pin
     `crux_core =0.20.0`. The root owns the one `Event` and one `Effect` enum;
     the module exposes a function from the group's input to a Crux command. The

@@ -47,8 +47,20 @@ application domain types. `web` and `csr` depend on `client`, never the reverse
 from all three, in `macros`
 ([ADR-0062](adr/0062-macros-crate-proc-macro-home.md)).
 
+`application` holds decisions and no effects. It depends on `common` and its
+core library only, never on `storage`, `host`, `server`, a database driver or an
+async runtime, and owns the plain input types its modules see. Modules connect
+through durable state, never through in-memory events. Its first module,
+`feed_publication`, decides what happens to a claimed group of feed events; the
+core library, Crux, is on trial under
+[#2218](https://github.com/jaunder-org/jaunder/issues/2218)
+([application core crate](adr/drafts/application-core-crate.md)). The production
+feed worker does not run on it yet
+([#2217](https://github.com/jaunder-org/jaunder/issues/2217)).
+
 | Crate          | Target      | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `application`  | host        | Application decisions as composable modules whose effects a shell performs ([application core crate](adr/drafts/application-core-crate.md)).                                                                                                                                                                                                                                                                                                                             |
 | `common`       | host + wasm | Dual-target domain types and operations reached by CSR or another dual-target consumer: validated newtypes including `UtcInstant` over Jiff's `Timestamp`, `ProfferedPassword`, `RenderedHtml`, `PostFormat`, ETag, Org normalization, croner, `BackupSchedule`, and the Syndication Feed grammar (`FeedFormat`, `FeedSurface`, `canonicalize`); its optional host-only `sanitize` capability establishes the `RenderedHtml` invariant without entering the CSR closure. |
 | `storage`      | host        | Storage traits, record types, SQL migrations, and the SQLite/PostgreSQL backends ([ADR-0019](adr/0019-generic-storage-backend-via-dialect.md)).                                                                                                                                                                                                                                                                                                                          |
 | `server`       | host        | The `jaunder` binary: Axum router, CLI, background workers, integration tests.                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -168,10 +180,10 @@ producer sequence is unchanged. The host Rust performance command is retired:
 
 **Package-metadata ownership is deliberately partial.** The root
 `[workspace.package]` owns the version, edition, and license inherited by its
-ten members (`client`, `common`, `csr`, `host`, `macros`, `server`, `storage`,
-`test-support`, `ux-sandbox`, and `web`). The product workspace's Nix packages
-read that version from the root `Cargo.toml`, and the Nix Emacs package reads
-its version from `elisp/jaunder.el`'s `Version:` header
+eleven members (`application`, `client`, `common`, `csr`, `host`, `macros`,
+`server`, `storage`, `test-support`, `ux-sandbox`, and `web`). The product
+workspace's Nix packages read that version from the root `Cargo.toml`, and the
+Nix Emacs package reads its version from `elisp/jaunder.el`'s `Version:` header
 ([Emacs package output](adr/0191-emacs-protocol-client-flake-package-output.md)),
 so none repeats a literal. `tools/performance` is also an implicit root member,
 because `test-support` depends on it by path: it takes the root version in the

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+  "application",
   "client",
   "common",
   "csr",
@@ -51,6 +52,7 @@ codegen-units = 1
 opt-level = 3
 
 [workspace.dependencies]
+application = { path = "application" }
 client = { path = "client" }
 common = { path = "common" }
 host = { path = "host" }
@@ -68,6 +70,8 @@ server_fn = { version = "0.8.13" }
 async-trait = "0.1.92"
 axum = "0.8.9"
 clap = { version = "4.6.6", features = ["derive", "env"] }
+# Exact: the server decision owns any move (#2217, #2218).
+crux_core = "=0.20.0"
 console_error_panic_hook = "0.1.7"
 console_log = "1.1.0"
 http = "1.5.0"
