@@ -1,11 +1,13 @@
-"""The theme repository workflow's release job, run against a fake `gh`.
+"""The theme repository workflow's release job, run against a fake `gh`, and the
+fixture workflow's triggers and revision.
 
-Each test runs a step's own `run:` block, found in the workflow by job and step
-name, under bash. A theme release version is strict SemVer, and the release
-step publishes the package once and never replaces it: a re-run uploads a
-missing package, accepts identical bytes, refuses different or duplicate
-packages, and corrects the draft and prerelease flags. It needs the
-repository's `.github/`, so CI's host lane runs it, not `checks.dev-python`.
+Each release test runs a step's own `run:` block, found in the workflow by job
+and step name, under bash. A theme release version is strict SemVer, and the
+release step publishes the package once and never replaces it: a re-run uploads
+a missing package, accepts identical bytes, refuses different or duplicate
+packages, and corrects the draft and prerelease flags. The fixture tests read
+the workflow itself. They all need the repository's `.github/`, so CI's host
+lane runs them, not `checks.dev-python`.
 """
 
 import os
