@@ -18,7 +18,6 @@ on:
       - host/src/theme_repository.rs
       - nix/**
       - server/assets/**
-      - server/src/assets.rs
       - server/src/cli.rs
       - server/src/commands/theme*.rs
       - storage/src/public_theme.rs

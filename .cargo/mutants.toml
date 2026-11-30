@@ -1,24 +1,15 @@
 # .cargo/mutants.toml
 
-# One exclusion, and it is a property of the code rather than of the machine
-# running the scan:
+# Nothing is excluded. These look like candidates, and why they are not:
 #
-# - server/src/assets.rs: a RustEmbed derive and nothing else. There is no logic
-#   to mutate.
-#
-# What is deliberately NOT excluded, and why the earlier list was wrong:
-#
-# - server/src/main.rs was excluded as a "binary entry point, no unit tests
-#   possible". It has a test module. `run()` is dispatch that tests do drive, and
-#   excluding the file to avoid `fn main` threw that away too.
-# - server/src/observability.rs was excluded as "no logic to mutate". It is over
-#   a thousand lines of filter/threshold/parsing code with its own tests — some
-#   of the best mutation targets in the tree.
+# - server/src/main.rs is a binary entry point, but it has a test module. `run()`
+#   is dispatch that tests do drive, and excluding the file to avoid `fn main`
+#   would throw that away too.
+# - host/src/telemetry.rs reads as setup with no logic to mutate, but holds filter,
+#   threshold and parsing code with its own tests — some of the best mutation
+#   targets in the tree.
 # - storage/src/postgres/** needs a PostgreSQL cluster, which `dev mutants-shard`
 #   and `dev mutants-verify` always provision.
-exclude_globs = [
-    "server/src/assets.rs",
-]
 
 # Auto-set timeout relative to baseline; add 20% headroom
 timeout_multiplier = 1.2
