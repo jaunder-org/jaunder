@@ -757,11 +757,7 @@ mod tests {
         let cores: [(Ask, &str); 2] = [
             (Command::done, "stopped before it finished"),
             (
-                || {
-                    Command::new(|context| async move {
-                        let _ = context.request_from_shell(CommitCache).await;
-                    })
-                },
+                || Command::request_from_shell(CommitCache).then_send(|_| Event::Finished),
                 "rendered feed",
             ),
         ];
@@ -794,12 +790,13 @@ mod tests {
             .flat_map(opentelemetry_sdk::metrics::data::ResourceMetrics::scope_metrics)
             .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
         {
-            if let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data() {
-                for point in sum.data_points() {
-                    for attribute in point.attributes() {
-                        let key = (metric.name().to_owned(), attribute.value.to_string());
-                        counts.insert(key, point.value());
-                    }
+            let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data() else {
+                unreachable!("every decision is a counter");
+            };
+            for point in sum.data_points() {
+                for attribute in point.attributes() {
+                    let key = (metric.name().to_owned(), attribute.value.to_string());
+                    counts.insert(key, point.value());
                 }
             }
         }

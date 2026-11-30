@@ -88,7 +88,7 @@ mod tests {
         };
         let mut effects = core.process_event(Event::PublishFeedGroup(group));
         let Some(Effect::ReadPublisher(mut snapshot)) = effects.pop() else {
-            panic!("the snapshot is read first");
+            unreachable!("the snapshot is read first");
         };
         assert_eq!(core.view(), Progress::Running);
         let mut effects = core
@@ -96,7 +96,7 @@ mod tests {
             .expect("answered once");
         // Fire-and-forget effects and requests arrive in the order decided.
         let Some(Effect::WriteStatus(mut status)) = effects.pop() else {
-            panic!("the retry is written last");
+            unreachable!("the retry is written last");
         };
         assert!(matches!(effects[..], [Effect::Record(_)]));
         assert_eq!(core.view(), Progress::Running);
