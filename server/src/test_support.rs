@@ -64,3 +64,49 @@ pub(crate) async fn migrated_sqlite_db(dir: &Path) -> (DbConnectOptions, sqlx::S
 pub(crate) fn site_config(pool: &sqlx::SqlitePool) -> Arc<dyn SiteConfigStorage> {
     Arc::new(SqliteSiteConfigStorage::new(pool.clone()))
 }
+
+#[cfg(test)]
+#[derive(Clone)]
+struct SharedWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+#[cfg(test)]
+impl std::io::Write for SharedWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("trace lock").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for SharedWriter {
+    type Writer = Self;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Captures this thread's trace as JSON lines until the guard is dropped.
+#[cfg(test)]
+pub(crate) fn trace_capture() -> (
+    tracing::subscriber::DefaultGuard,
+    Arc<std::sync::Mutex<Vec<u8>>>,
+) {
+    let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_ansi(false)
+        .with_writer(SharedWriter(output.clone()))
+        .finish();
+    (tracing::subscriber::set_default(subscriber), output)
+}
+
+#[cfg(test)]
+pub(crate) fn trace_text(output: &Arc<std::sync::Mutex<Vec<u8>>>) -> String {
+    std::io::Write::flush(&mut SharedWriter(output.clone())).expect("flush trace");
+    String::from_utf8(output.lock().expect("trace lock").clone()).expect("utf8 trace")
+}

@@ -120,7 +120,7 @@ pub async fn update_post_body_via_service(
             summary: None,
             request_clock: UtcInstant::now(),
             expectations: PostBookkeepingExpectation::default(),
-            audiences: vec![AudienceTarget::Public],
+            audiences: Some(vec![AudienceTarget::Public]),
             tags: Some(Vec::new()),
         },
     )

@@ -557,6 +557,20 @@ NixOS unit's `TimeoutStopSec = 15min` and `jaunder shut-down`'s 900-second
 default wait make room for it
 ([graceful shutdown takes a final backup](adr/0250-graceful-shutdown-takes-a-final-backup.md)).
 
+**Scheduled workers.** Database maintenance, the feed worker, scheduled backups
+and the saturation sampler share one loop (`server/src/scheduled_worker.rs`).
+Each worker owns one task that waits for its next time or for stop, runs its job
+and repeats, so runs of a worker never overlap. Times that pass during a run are
+skipped. Stop admits no further run, shutdown waits for a run in progress, and a
+panicking run is reported without its text and does not end the worker. Interval
+workers keep a fixed grid on the monotonic clock. Backups follow a UTC schedule
+against the wall clock, rechecked at least every 30 seconds: a time that passes
+while waiting runs once, and a backward clock change never repeats one.
+`BackupSchedule` (`common/src/backup.rs`) validates a schedule and finds its
+next run with one parser, under which day of month and weekday must both match;
+a schedule with no future run leaves the worker idle with a warning
+([scheduled workers run one at a time](adr/drafts/scheduled-worker-loop.md)).
+
 ### Idempotent post creation
 
 Post creation accepts an optional client-supplied
@@ -768,12 +782,12 @@ every recognized header is removed, including valid mutable metadata displaced
 by structured input. Structured presence resolves per field, with lifecycle as
 one indivisible merge unit; transport defaults do not manufacture presence.
 Structured values win, headers fill only absence, and omission retains the
-surface's existing update/default semantics. Unknown Org directives remain body
-content. Parsing, precedence, audience authorization, lifecycle and bookkeeping
-validation, and stripping are one atomic decision: malformed, conflicting,
-foreign-audience, stale, or metadata-only input saves nothing. Recognized
-mutable metadata covers title, tags, summary, lifecycle/date-zone data, and
-audience targets; identity and sync bookkeeping is checked against
+surface's update/default semantics for that field. Unknown Org directives remain
+body content. Parsing, precedence, audience authorization, lifecycle and
+bookkeeping validation, and stripping are one atomic decision: malformed,
+conflicting, foreign-audience, stale, or metadata-only input saves nothing.
+Recognized mutable metadata covers title, tags, summary, lifecycle/date-zone
+data, and audience targets; identity and sync bookkeeping is checked against
 derived/current values, never trusted as input. The full policy is
 [server-side Org metadata block canonicalization](adr/0155-server-side-org-metadata-block.md),
 which evolves [ADR-0024](adr/0024-server-side-org-canonicalization.md). Clients
@@ -1050,7 +1064,10 @@ no audience is explicit. Neither stored default admits a per-author `Named`
 target, whose independent lifecycle could silently invalidate or change a
 default, and neither mutates existing Posts. The resolved value widens to
 `AudienceTarget` only at per-Post boundaries
-([hierarchical Default Audience](adr/0212-hierarchical-default-audience.md)).
+([hierarchical Default Audience](adr/0212-hierarchical-default-audience.md)). A
+web or AtomPub update that states no audience, structurally or in an Org header,
+preserves the Post's current targets. Storage resolves that omission under the
+Post's mutation lock, so it cannot undo a concurrent narrowing.
 
 **Local Post lifecycle.** A Post row is durable canonical identity and latest
 state. Storage treats every meaningful top-level content, tag, audience, media,
@@ -1321,12 +1338,12 @@ canonical `public`, `subscribers`, `private`, or `named:<id>` tokens. Public,
 Subscribers, and Named targets compose by union and remain represented even when
 Public dominates effective visibility; Private represents the empty set and
 stands alone. Incoming Atom audience is structured presence and wins as one
-complete set over Org-header audience; omission uses the Effective Default
-Audience on create and preserves current audience on update when no Org header
-supplies it. Responses order Public, then Subscribers, then Named IDs ascending,
-and the same projection enters the strong Member ETag. Only the Jaunder
-namespace, supported version `1`, and `audience` feature token together
-advertise support, and an explicit-audience client refuses mutation without them
+complete set over Org-header audience; when neither supplies one, the omission
+rules in the [Content model](#content-model) apply. Responses order Public, then
+Subscribers, then Named IDs ascending, and the same projection enters the strong
+Member ETag. Only the Jaunder namespace, supported version `1`, and `audience`
+feature token together advertise support, and an explicit-audience client
+refuses mutation without them
 ([AtomPub Post audience round-trip](adr/0207-atompub-post-audience-round-trip.md)).
 
 `CollectionDecl::accept` models Service Document discovery ranges with the
@@ -1461,7 +1478,8 @@ Leptos server functions obtain the same identity via `require_auth()`
 (`web/src/auth/server.rs`), which pulls request `Parts` from context and runs
 the `auth::User` extractor; failures map to unauthorized/internal errors through
 `auth::Rejection` ([ADR-0007](adr/0007-auth-mechanisms.md)). The operator-only
-variant `require_operator()` layers the `is_operator` check on top.
+variant `require_operator()` layers the `is_operator` check on top and denies a
+signed-in non-operator as `Forbidden`, not `Unauthorized`.
 
 ### Registration and invitations
 
@@ -2227,11 +2245,17 @@ the user path. Framework `Args`, `MissingArg`, and input-side `Deserialization`
 failures carry an internal structured classification to the `/api`
 server-function response normalizer, which returns HTTP 400 and strips that
 classification before the public boundary. The public `WebError::ServerFunction`
-payload and message stay unchanged; function-body, output-serialization, and
-other internal failures remain HTTP 500. For progressive-enhancement forms the
-normalizer also removes the malformed request's framework-added redirect, while
-valid redirects remain unchanged
+payload and message stay unchanged
 ([ADR-0065](adr/0065-client-side-domain-validation.md)).
+
+The same normalizer gives client-kind function-body errors a 4xx, so the HTTP
+trace layer does not log them at ERROR: `Validation` 400, `Unauthorized` 401,
+`Forbidden` 403, `NotFound` 404, `Conflict` 409. `Unavailable` is 503; storage,
+internal, external, and output-serialization failures remain HTTP 500.
+`Unauthorized` carries no `WWW-Authenticate` challenge. For form posts the
+normalizer also removes the framework-added redirect from a mapped error;
+successful and unmapped (500) form posts keep it
+([ADR-0017](adr/0017-error-handling-and-the-public-boundary.md)).
 
 [Cohesive request aggregates](adr/0129-request-aggregate-server-function-inputs.md)
 are the server-fn boundary rule: multiple caller-supplied values forming one
@@ -4003,8 +4027,7 @@ stays in jaunder-datetime, with historical valid sync markers readable and local
 DATE/zone semantics intact. Public-read APIs likewise take an explicit
 `UtcInstant` `now`, preserving ADR-0027's visibility behavior. Direct
 first-party Chrono and chrono-tz dependencies and uses are removed. Chrono may
-remain transitively through unavoidable third-party implementation dependencies,
-including the current non-protocol roots `croner` and `tokio-cron-scheduler`
+remain transitively through unavoidable third-party implementation dependencies
 ([Jiff time model](adr/0182-jiff-time-model.md)).
 
 **URLs.** The `url` crate is the sanctioned absolute-URL parser and normalizer,

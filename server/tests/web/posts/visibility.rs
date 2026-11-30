@@ -149,7 +149,7 @@ async fn unauthenticated_requests(
 }
 
 // Shape B — `*_rejects_unauthenticated` cluster across endpoints. Identical
-// assertion (INTERNAL_SERVER_ERROR + "unauthorized"); only the endpoint (and
+// assertion (UNAUTHORIZED + "unauthorized"); only the endpoint (and
 // thus the request builder) varies.
 #[apply(backends_matrix)]
 #[case::create_post(UnauthEndpoint::CreatePost)]
@@ -167,7 +167,7 @@ async fn endpoint_rejects_unauthenticated(backend: Backend, #[case] endpoint: Un
     let app = make_app!(&env, &env.base);
 
     for (status, body) in unauthenticated_requests(app.clone(), endpoint).await {
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
         assert!(body.contains("unauthorized"), "body: {body}");
     }
 }

@@ -13,7 +13,6 @@ base64.workspace = true
 bytes.workspace = true
 jiff.workspace = true
 clap = { workspace = true, features = ["derive"] }
-croner.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 macros = { path = "../macros" }

@@ -996,7 +996,7 @@ async fn copy_builtin_rejects_missing_or_mismatched_installed_identity(
         Some(&actor.cookie()),
     )
     .await;
-    assert_ne!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(response.headers()[header::CACHE_CONTROL], NO_STORE);
     assert!(
         env.themes()
@@ -1640,7 +1640,7 @@ async fn installed_preview_requires_auth_and_site_operator_even_for_builtins(
             None,
         )
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(body.contains("unauthorized"));
     }
     for theme in [
@@ -1656,8 +1656,8 @@ async fn installed_preview_requires_auth_and_site_operator_even_for_builtins(
             Some(&member.cookie()),
         )
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(body.contains("unauthorized"));
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.contains("operator access required"));
     }
 }
 
@@ -1775,7 +1775,7 @@ async fn installed_preview_masks_foreign_and_missing_custom_ids(#[case] backend:
             Some(&second.cookie()),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(response.headers()[header::CACHE_CONTROL], NO_STORE);
         let body = body_string(response).await;
         assert!(body.contains("not found"));
@@ -1874,9 +1874,6 @@ async fn installed_preview_fails_closed_on_missing_or_corrupt_system_content(
         "{fault}: {body}"
     );
     assert!(!body.contains("corrupt stylesheet"));
-    if fault == "missing" {
-        assert!(body.contains("not found"));
-    }
 }
 
 #[apply(backends)]
@@ -1906,7 +1903,7 @@ async fn theme_catalog_enforces_authentication_and_scope(#[case] backend: Backen
     .await;
     assert_eq!(
         anonymous_status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::UNAUTHORIZED,
         "body: {anonymous_body}"
     );
     assert!(
@@ -1938,11 +1935,11 @@ async fn theme_catalog_enforces_authentication_and_scope(#[case] backend: Backen
     .await;
     assert_eq!(
         site_denied_status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::FORBIDDEN,
         "body: {site_denied_body}"
     );
     assert!(
-        site_denied_body.contains("unauthorized"),
+        site_denied_body.contains("operator access required"),
         "body: {site_denied_body}"
     );
 
@@ -2065,7 +2062,7 @@ async fn theme_drafts_mask_foreign_ids_and_never_cache_private_responses(#[case]
         Some(&stranger.cookie()),
     )
     .await;
-    assert_eq!(foreign.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
     assert_eq!(foreign.headers()[header::CACHE_CONTROL], NO_STORE);
     assert!(body_string(foreign).await.contains("not found"));
 }
@@ -2129,7 +2126,7 @@ async fn theme_export_is_private_safe_and_contains_only_package_state(#[case] ba
         Some(&stranger.cookie()),
     )
     .await;
-    assert_eq!(foreign.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
     assert_eq!(foreign.headers()[header::CACHE_CONTROL], NO_STORE);
 }
 
@@ -2213,7 +2210,7 @@ async fn theme_import_zip_rejects_invalid_catalog_names_without_fallback_or_side
             &owner.cookie(),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = body_string(response).await;
         assert!(body.contains(expected), "{body}");
         if override_name.is_some() {
@@ -2265,7 +2262,7 @@ async fn theme_import_zip_collisions_offer_an_override_without_partial_import(
             &owner.cookie(),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::CONFLICT);
         let body = body_string(response).await;
         assert!(body.contains("theme name already exists"), "{body}");
         assert!(body.contains("override"), "{body}");
@@ -2351,7 +2348,7 @@ async fn theme_import_zip_validates_packages_before_default_names_and_authorizes
             &owner.cookie(),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = body_string(response).await;
         assert!(body.contains("invalid theme package"), "{body}");
         assert!(
@@ -2368,7 +2365,7 @@ async fn theme_import_zip_validates_packages_before_default_names_and_authorizes
         multipart_fields(&[("scope", b"author"), ("name", b"Valid")]),
     ] {
         let response = multipart_response(make_app!(&env, &env.base), body, &owner.cookie()).await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert!(
             body_string(response)
                 .await
@@ -2382,7 +2379,7 @@ async fn theme_import_zip_validates_packages_before_default_names_and_authorizes
         &owner.cookie(),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(body_string(response).await.contains("too large"));
     let response = multipart_response(
         make_app!(&env, &env.base),
@@ -2390,12 +2387,16 @@ async fn theme_import_zip_validates_packages_before_default_names_and_authorizes
         &owner.cookie(),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(body_string(response).await.contains("unauthorized"));
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(
+        body_string(response)
+            .await
+            .contains("operator access required")
+    );
     let mut anonymous = multipart_request(multipart_import("author", None, b"not a zip"), "");
     anonymous.headers_mut().remove(header::COOKIE);
     let response = make_app!(&env, &env.base).oneshot(anonymous).await.unwrap();
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(body_string(response).await.contains("unauthorized"));
     let (status, body) = post_server_fn(
         make_app!(&env, &env.base),
@@ -2476,7 +2477,7 @@ async fn theme_import_zip_creates_drafts_and_rejects_invalid_packages(#[case] ba
         &owner.cookie(),
     )
     .await;
-    assert_eq!(malformed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
 
     let oversized = multipart_response(
         make_app!(&env, &storage),
@@ -2488,7 +2489,7 @@ async fn theme_import_zip_creates_drafts_and_rejects_invalid_packages(#[case] ba
         &owner.cookie(),
     )
     .await;
-    assert_eq!(oversized.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(oversized.status(), StatusCode::BAD_REQUEST);
 
     let catalog = themes
         .list_themes(ThemeOwner::Author(owner.user_id))
@@ -2606,7 +2607,7 @@ async fn theme_import_zip_rejects_out_of_order_and_extra_fields(#[case] backend:
 
     for body in cases {
         let response = multipart_response(make_app!(&env, &storage), body, &owner.cookie()).await;
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert!(
             body_string(response)
                 .await
@@ -2632,7 +2633,7 @@ async fn theme_import_zip_rejects_truncated_multipart_framing(#[case] backend: B
             .to_vec();
 
     let response = multipart_response(make_app!(&env, &storage), body, &owner.cookie()).await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(
         body_string(response)
             .await
@@ -2670,7 +2671,7 @@ async fn theme_import_zip_admission_precedes_archive_parsing_and_is_principal_sc
             ))
             .await
             .expect("router accepts invalid ZIP import");
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     let limited = app
@@ -2681,7 +2682,7 @@ async fn theme_import_zip_admission_precedes_archive_parsing_and_is_principal_sc
         ))
         .await
         .expect("router accepts rate-limited ZIP import");
-    assert_eq!(limited.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(limited.status(), StatusCode::BAD_REQUEST);
     assert!(
         body_string(limited).await.contains("rate limited"),
         "admission rejects before malformed archive parsing"
@@ -2754,7 +2755,7 @@ async fn theme_import_zip_validation_releases_the_request_permit(#[case] backend
         ))
         .await
         .expect("router accepts invalid ZIP import");
-    assert_eq!(invalid.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
 
     let imported = app
         .oneshot(multipart_request(
@@ -3171,11 +3172,7 @@ async fn theme_selection_rejects_unpublished_custom_and_preview_isolated(#[case]
         Some(&owner.cookie()),
     )
     .await;
-    assert_eq!(
-        select_status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "body: {select_body}"
-    );
+    assert_eq!(select_status, StatusCode::NOT_FOUND, "body: {select_body}");
     assert!(select_body.contains("not found"), "body: {select_body}");
 
     let preview = server_fn_response(

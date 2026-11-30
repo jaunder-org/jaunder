@@ -572,6 +572,57 @@ impl MediaReferenceOwnershipResolver for ForeignReferenceResolver {
     }
 }
 
+/// Makes a Post Private while an update is resolving media, which happens after
+/// the transport's own reads and before the update's write transaction. It stands
+/// in for another request that narrows the Post at that moment.
+pub struct NarrowingResolver {
+    pub posts: std::sync::Arc<dyn storage::PostStorage>,
+    pub write_scope: storage::WriteScope,
+    pub post_id: common::ids::PostId,
+    pub author: common::ids::UserId,
+}
+
+#[async_trait]
+impl MediaReferenceOwnershipResolver for NarrowingResolver {
+    async fn resolve(
+        &self,
+        _references: &[PersistedMediaReference],
+        _instance_id: &InstanceId,
+        _base_url: Option<&BaseUrl>,
+        foreign: ForeignEvidenceSink,
+    ) -> MediaReferenceEvidence {
+        foreign.finish()
+    }
+
+    async fn resolve_local(
+        &self,
+        _references: &[MediaReference],
+        _instance_id: &InstanceId,
+        _base_url: Option<&BaseUrl>,
+        local: LocalMediaSink,
+    ) -> ProvenLocalMediaRefs {
+        let posts = std::sync::Arc::clone(&self.posts);
+        let (post_id, author) = (self.post_id, self.author);
+        let input = storage::test_support::UpdateRawPost::new("narrowed")
+            .audiences(Vec::new())
+            .build();
+        storage::test_support::confirmed_for(
+            self.write_scope
+                .run(move |transaction| {
+                    Box::pin(async move {
+                        posts
+                            .update_post(transaction, post_id, author, &input)
+                            .await
+                    })
+                })
+                .await
+                .expect("concurrent narrowing succeeds"),
+            "concurrent narrowing",
+        );
+        local.finish()
+    }
+}
+
 struct RequestCredentials<'a> {
     cookie: Option<&'a str>,
     authorization: Option<&'a str>,

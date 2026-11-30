@@ -158,7 +158,7 @@ async fn web_update_preserves_separately_supplied_non_org_title(#[case] backend:
                 slug_override: Some(&record.slug),
                 publish: PublishUpdate::Unpublish,
                 summary: None,
-                audiences: vec![AudienceTarget::Public],
+                audiences: Some(vec![AudienceTarget::Public]),
                 tags: None,
                 request_clock: common::time::UtcInstant::now(),
                 expectations: PostBookkeepingExpectation::default(),
@@ -368,7 +368,7 @@ async fn update_post_rejects_non_author(#[case] backend: Backend) {
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
 }
 
@@ -492,7 +492,7 @@ async fn invalid_post_title_update_reports_validation_without_mutating_post(
         Some(&cookie),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
     let error: serde_json::Value = serde_json::from_str(&body).expect("validation JSON");
     assert_eq!(
         error
@@ -541,7 +541,7 @@ async fn update_post_returns_not_found_for_missing_post(#[case] backend: Backend
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
 }
 
@@ -601,7 +601,7 @@ async fn update_post_returns_not_found_for_deleted_post(#[case] backend: Backend
     )
     .await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
 }
 
@@ -693,7 +693,7 @@ async fn publish_post_rejects_non_author(#[case] backend: Backend) {
 
     let (status, body) =
         publish_post_form(app.clone(), created.post_id, Some(&stranger_cookie)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
 }
 
@@ -714,7 +714,7 @@ async fn publish_post_returns_not_found_for_missing_or_deleted_posts(#[case] bac
     let cookie = session.cookie();
 
     let (status, body) = publish_post_form(app.clone(), PostId::from(999_999), Some(&cookie)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
 
     let (status, body) = create_post_json(
@@ -746,7 +746,7 @@ async fn publish_post_returns_not_found_for_missing_or_deleted_posts(#[case] bac
         .unwrap();
 
     let (status, body) = publish_post_form(app.clone(), created.post_id, Some(&cookie)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
 }
 
@@ -844,7 +844,7 @@ async fn delete_post_rejects_non_author(#[case] backend: Backend) {
 
     let (status, body) =
         delete_post_form(app.clone(), created.post_id, Some(&stranger_cookie)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
 }
 
@@ -877,7 +877,7 @@ async fn delete_post_rejects_unauthenticated(#[case] backend: Backend) {
     let created = confirmed_created_post(&body);
 
     let (status, body) = delete_post_form(app.clone(), created.post_id, None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
     assert!(body.contains("unauthorized"), "body: {body}");
 }
 
@@ -913,7 +913,7 @@ async fn delete_post_returns_not_found_for_already_deleted_post(#[case] backend:
     assert_eq!(status, StatusCode::OK, "first delete body: {body}");
 
     let (status, body) = delete_post_form(app.clone(), created.post_id, Some(&cookie)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
 }
 
@@ -1172,14 +1172,16 @@ async fn unpublish_post_rejects_non_author(#[case] backend: Backend) {
 
     let (status, body) =
         unpublish_post_form(app.clone(), created.post_id, Some(&other_cookie)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
 }
 
 #[apply(backends)]
 #[tokio::test]
 async fn update_post_applies_tag_set_diff(#[case] backend: Backend) {
-    let (env, cookie) = login_and_env(backend).await;
+    let env = backend.setup().await;
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let cookie = session.cookie();
     let app = make_app!(&env, &env.base);
 
     // Create with two tags.
@@ -1214,7 +1216,7 @@ async fn update_post_applies_tag_set_diff(#[case] backend: Backend) {
         .posts()
         .get_post_by_id(
             created.post_id,
-            &common::visibility::ViewerIdentity::Anonymous,
+            &common::visibility::ViewerIdentity::local(session.user_id),
         )
         .await
         .unwrap()
@@ -1284,7 +1286,7 @@ async fn update_post_rejects_over_limit_tags_without_mutating_post_or_tags(
         Some(&cookie),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
     assert!(body.contains("too many tags"), "body: {body}");
 
     let stored = env
@@ -1309,7 +1311,9 @@ async fn update_post_rejects_over_limit_tags_without_mutating_post_or_tags(
 #[apply(backends)]
 #[tokio::test]
 async fn update_post_with_tags_unset_leaves_existing_tags_alone(#[case] backend: Backend) {
-    let (env, cookie) = login_and_env(backend).await;
+    let env = backend.setup().await;
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let cookie = session.cookie();
     let app = make_app!(&env, &env.base);
 
     // Create with one tag.
@@ -1346,7 +1350,7 @@ async fn update_post_with_tags_unset_leaves_existing_tags_alone(#[case] backend:
         .posts()
         .get_post_by_id(
             created.post_id,
-            &common::visibility::ViewerIdentity::Anonymous,
+            &common::visibility::ViewerIdentity::local(session.user_id),
         )
         .await
         .unwrap()
@@ -1436,7 +1440,7 @@ async fn update_org_header_applies_tags_and_rejects_mismatched_bookkeeping(
         Some(&cookie),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
     assert!(
         body.contains("JAUNDER_ID does not match update target"),
         "body: {body}"
@@ -1600,7 +1604,7 @@ async fn update_non_org_requires_publish_presence(#[case] backend: Backend) {
         Some(&cookie),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body: {body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
 }
 
 #[apply(backends)]
@@ -1691,11 +1695,7 @@ async fn update_org_current_sync_succeeds_and_stale_sync_preserves_post(#[case] 
     },
     Some(&cookie),)
     .await;
-    assert_eq!(
-        status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "stale sync body: {body}"
-    );
+    assert_eq!(status, StatusCode::CONFLICT, "stale sync body: {body}");
     assert!(body.contains("\"conflict\""), "stale sync body: {body}");
     let unchanged = env
         .posts()

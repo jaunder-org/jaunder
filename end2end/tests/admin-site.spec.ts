@@ -275,7 +275,7 @@ test("non-operator user is denied access to /admin/site", async ({ page }) => {
   const errors = page.locator(SEL.error);
   await expect(errors).toHaveCount(3, { timeout: 5_000 });
   for (let index = 0; index < 3; index += 1) {
-    await expect(errors.nth(index)).toContainText("unauthorized");
+    await expect(errors.nth(index)).toContainText("operator access required");
   }
 });
 

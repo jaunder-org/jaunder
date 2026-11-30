@@ -2,8 +2,6 @@ use crate::error::{ErrorClass, ErrorKind, InternalError, WebError};
 use common::ids::UserId;
 use common::post_summary::PostSummary;
 use common::seed::{AuthoredPost, RenderedPost, TagSummary};
-use leptos::context::use_context;
-use leptos_axum::ResponseOptions;
 use storage::{PostRecord, PostTag, PublicPresentationPostRecord};
 
 /// Build the listing row for a **published** post. `RenderedPost::published_at` is
@@ -138,23 +136,11 @@ fn authored_post_from_record(
     }
 }
 
-pub fn not_found_error() -> InternalError {
-    set_not_found_status();
-    InternalError::not_found("Post")
-}
-
-fn set_not_found_status() {
-    if let Some(opts) = use_context::<ResponseOptions>() {
-        opts.set_status(axum::http::StatusCode::NOT_FOUND);
-    }
-}
-
 /// Masks a private/unauthorized post as a 404 instead of a 403: a distinct
 /// "forbidden" would confirm the post exists to a viewer not allowed to see it,
 /// leaking its existence. Fail closed to an indistinguishable not-found while
 /// preserving the real cause in the operator message.
 pub fn private_post_not_found_error(error: &InternalError) -> InternalError {
-    set_not_found_status();
     InternalError::masked(
         ErrorKind::NotFound,
         ErrorClass::Client,

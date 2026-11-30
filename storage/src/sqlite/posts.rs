@@ -107,7 +107,9 @@ async fn apply_post_update(
         }
         error => UpdatePostError::Internal(error),
     })?;
-    visibility::replace_post_audiences::<Sqlite>(&mut *conn, post_id, &input.audiences).await?;
+    if let Some(audiences) = input.audiences.as_deref() {
+        visibility::replace_post_audiences::<Sqlite>(&mut *conn, post_id, audiences).await?;
+    }
     for label in tag_diff.to_add {
         let tag_id = sqlx::query_scalar::<_, TagId>(tags::UPSERT_TAG_RETURNING_ID)
             .bind_storage(label.slug())
@@ -286,7 +288,9 @@ impl PostDialect for Sqlite {
         if lifecycle::update_scalar_is_noop(&existing, input)
             && tag_diff.to_add.is_empty()
             && tag_diff.to_remove.is_empty()
-            && visibility::audiences_are_equal(&existing_audiences, &input.audiences)
+            && input.audiences.as_deref().is_none_or(|audiences| {
+                visibility::audiences_are_equal(&existing_audiences, audiences)
+            })
             && old_media_set == desired_media_set
         {
             return Ok(PostMutation {

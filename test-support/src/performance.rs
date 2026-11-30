@@ -664,7 +664,6 @@ async fn apply_post_revisions(
         .get_post_by_id(target.post_id, &ViewerIdentity::local(target.author))
         .await?
         .ok_or(storage::UpdatePostError::NotFound)?;
-    let audiences = posts.get_post_audiences(target.post_id).await?;
     let tags = existing
         .tags
         .iter()
@@ -689,7 +688,7 @@ async fn apply_post_revisions(
             rendered,
             publish,
             summary: existing.summary.clone(),
-            audiences: audiences.clone(),
+            audiences: None,
             tags: Some(tags.clone()),
             request_clock: clock,
             expectations: PostBookkeepingExpectation::default(),
