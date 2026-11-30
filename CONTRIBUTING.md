@@ -368,7 +368,7 @@ local fail-fast behavior does not weaken their verdicts.
 ### Delivery plan
 
 GitHub milestones, issues and native links are the only delivery plan
-([delivery authority decision](docs/adr/drafts/github-delivery-authority.md)).
+([delivery authority decision](docs/adr/0283-github-delivery-authority.md)).
 Accepted ADRs record decisions, `docs/ARCHITECTURE.md` states what exists and
 the committed direction, and design notes are exploratory. A draft ADR, proposal
 or stash is not an accepted decision.

@@ -37,7 +37,7 @@ We will adopt a four-tiered documentation strategy:
 4.  **ROADMAP.md**: A living document describing the project's strategic vision
     and future milestones (the "When"). (Later amended: GitHub became the
     delivery plan and this file navigation only; see the
-    [delivery authority decision](drafts/github-delivery-authority.md).)
+    [delivery authority decision](0283-github-delivery-authority.md).)
 
 ### Transient Documentation
 

@@ -5982,7 +5982,7 @@ code to catch un-ADR'd drift
 The documentation landscape, per [ADR-0000](adr/0000-documentation-strategy.md)
 as amended by
 [the materialized-view ADR](adr/0127-architecture-view-materialized-from-adrs.md)
-and the [delivery authority decision](adr/drafts/github-delivery-authority.md):
+and the [delivery authority decision](adr/0283-github-delivery-authority.md):
 
 - `docs/adr/` — the decision log (MADR-style, the "why"); a draft, proposal or
   stash is not an accepted decision. Each ADR's line-1 heading is
@@ -6004,7 +6004,7 @@ and the [delivery authority decision](adr/drafts/github-delivery-authority.md):
   no parallel status, sequence, issue checklist or dependency graph.
   `docs/ROADMAP.md` is navigation and history only, and design notes such as
   `docs/hub-architecture.md` are exploratory
-  ([delivery authority decision](adr/drafts/github-delivery-authority.md)).
+  ([delivery authority decision](adr/0283-github-delivery-authority.md)).
 - Working specs and necessary outlines are committed before implementation and
   deleted after conformance in a final cleanup commit. Non-squash Git history
   preserves them; maintained guides and ADRs carry enduring contracts and
