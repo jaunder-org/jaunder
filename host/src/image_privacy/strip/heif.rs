@@ -88,34 +88,8 @@ fn blank_meta(meta: &IsoBox<'_>, out: &mut [u8], claims: &mut Claims) -> Result<
     }
     header.take(3)?;
     let children = boxes(header.rest(), meta.start + 4)?;
-    if children
-        .iter()
-        .any(|child| !META_CHILDREN.contains(&&child.kind))
-    {
-        return Err(Invalid);
-    }
+    check_structure(&children, out)?;
     let find = |kind: &[u8; 4]| children.iter().find(|child| &child.kind == kind);
-    // The handler must be an image handler; its free-text name is zeroed.
-    if let Some(hdlr) = find(b"hdlr") {
-        if hdlr.body.len() < 25 || &hdlr.body[8..12] != b"pict" {
-            return Err(Invalid);
-        }
-        out[hdlr.start + 24..hdlr.range().end].fill(0);
-    }
-    if let Some(dinf) = find(b"dinf") {
-        self_contained(dinf.body)?;
-    }
-    if let Some(iprp) = find(b"iprp") {
-        for container in boxes(iprp.body, iprp.start)? {
-            if &container.kind == b"ipco"
-                && boxes(container.body, container.start)?
-                    .iter()
-                    .any(|property| &property.kind == b"udes")
-            {
-                return Err(Invalid);
-            }
-        }
-    }
     let idat = find(b"idat").map(|idat| {
         claims.areas.push(idat.range());
         idat.start
@@ -128,27 +102,57 @@ fn blank_meta(meta: &IsoBox<'_>, out: &mut [u8], claims: &mut Claims) -> Result<
         Some(iinf) => items(iinf.body)?,
         None => Vec::new(),
     };
-    // Only declared items claim bytes. A metadata item must lie wholly in
-    // `mdat`/`idat` and overlap no other, so blanking cannot rewrite the
-    // structure it was read from or depend on item order.
+    claim_items(&items, &locations, idat, out, claims)
+}
+
+/// Rejects `meta` children outside the keep list, a non-image handler, an
+/// external data reference or a user-description property; zeroes the
+/// handler's free-text name.
+fn check_structure(children: &[IsoBox<'_>], out: &mut [u8]) -> Result<(), Invalid> {
+    for child in children {
+        match &child.kind {
+            b"hdlr" => {
+                if child.body.len() < 25 || &child.body[8..12] != b"pict" {
+                    return Err(Invalid);
+                }
+                out[child.start + 24..child.range().end].fill(0);
+            }
+            b"dinf" => self_contained(child.body)?,
+            b"iprp" => {
+                for container in boxes(child.body, child.start)? {
+                    if &container.kind == b"ipco"
+                        && boxes(container.body, container.start)?
+                            .iter()
+                            .any(|property| &property.kind == b"udes")
+                    {
+                        return Err(Invalid);
+                    }
+                }
+            }
+            kind if META_CHILDREN.contains(&kind) => {}
+            _ => return Err(Invalid),
+        }
+    }
+    Ok(())
+}
+
+/// Only declared items claim bytes. A metadata item must lie wholly in
+/// `mdat`/`idat` and overlap no other, so blanking cannot rewrite the
+/// structure it was read from or depend on item order.
+fn claim_items(
+    items: &[(u32, Option<Target>)],
+    locations: &[(u32, Location)],
+    idat: Option<usize>,
+    out: &mut [u8],
+    claims: &mut Claims,
+) -> Result<(), Invalid> {
     let mut blanked: Vec<Range<usize>> = Vec::new();
-    for (id, target) in items {
+    for &(id, target) in items {
         let mut found = false;
         for (_, location) in locations.iter().filter(|(item, _)| *item == id) {
             let ranges = file_ranges(location, idat, out.len())?;
             if let Some(target) = target {
-                let contained = ranges.iter().all(|range| {
-                    claims
-                        .areas
-                        .iter()
-                        .any(|area| area.start <= range.start && range.end <= area.end)
-                });
-                let overlaps = ranges.iter().any(|range| {
-                    blanked
-                        .iter()
-                        .any(|other| range.start < other.end && other.start < range.end)
-                });
-                if !contained || overlaps {
+                if !disjoint_payload(&ranges, &claims.areas, &blanked) {
                     return Err(Invalid);
                 }
                 blank(out, &ranges, target)?;
@@ -162,6 +166,21 @@ fn blank_meta(meta: &IsoBox<'_>, out: &mut [u8], claims: &mut Claims) -> Result<
         }
     }
     Ok(())
+}
+
+fn disjoint_payload(
+    ranges: &[Range<usize>],
+    areas: &[Range<usize>],
+    blanked: &[Range<usize>],
+) -> bool {
+    ranges.iter().all(|range| {
+        areas
+            .iter()
+            .any(|area| area.start <= range.start && range.end <= area.end)
+            && !blanked
+                .iter()
+                .any(|other| range.start < other.end && other.start < range.end)
+    })
 }
 
 /// Data references may only point at this file: a `url ` entry with the
