@@ -1319,6 +1319,12 @@ async fn upload_uncovered_input_keeps_bytes_and_supplied_type(#[case] backend: B
     for (filename, content_type, bytes) in [
         ("document.pdf", "application/pdf", pdf),
         ("logo.svg", "image/svg+xml", svg),
+        ("garbage.svg", "image/svg+xml", b"not an image".as_slice()),
+        (
+            "garbage",
+            "application/octet-stream",
+            b"still not an image".as_slice(),
+        ),
     ] {
         let (status, body) = post_multipart(
             app.clone(),

@@ -24,11 +24,14 @@ pub(super) fn strip(input: &[u8]) -> Result<Vec<u8>, Invalid> {
     while !reader.is_empty() {
         let (kind, data) = chunk(&mut reader)?;
         match &kind {
+            // Fixed-size headers are re-emitted at their defined size, so
+            // trailing bytes cannot ride along.
             b"VP8X" if data.len() >= 10 => {
                 flags_at = Some(out.len() + 8);
-                put(&mut out, kind, data)?;
+                put(&mut out, kind, &data[..10])?;
             }
-            b"ANIM" | b"VP8 " | b"VP8L" | b"ALPH" | b"ICCP" => put(&mut out, kind, data)?,
+            b"ANIM" if data.len() >= 6 => put(&mut out, kind, &data[..6])?,
+            b"VP8 " | b"VP8L" | b"ALPH" | b"ICCP" => put(&mut out, kind, data)?,
             b"ANMF" => put(&mut out, kind, &frame(data)?)?,
             b"EXIF" => {
                 let tiff = data.strip_prefix(b"Exif\0\0").unwrap_or(data);
@@ -37,7 +40,7 @@ pub(super) fn strip(input: &[u8]) -> Result<Vec<u8>, Invalid> {
                     put(&mut out, kind, &tiff)?;
                 }
             }
-            b"VP8X" => return Err(Invalid),
+            b"VP8X" | b"ANIM" => return Err(Invalid),
             _ => {}
         }
     }
@@ -159,6 +162,20 @@ mod tests {
     }
 
     #[test]
+    fn oversized_fixed_headers_are_cut_to_their_defined_size() {
+        let input = webp(&[
+            (b"VP8X", &[VP8X.as_slice(), b"hidden"].concat()),
+            (b"ANIM", b"\0\0\0\0\x02\0hidden"),
+        ]);
+        let mut flags = VP8X;
+        flags[0] = 0x32;
+        assert_eq!(
+            strip(&input),
+            Ok(webp(&[(b"VP8X", &flags), (b"ANIM", b"\0\0\0\0\x02\0")]))
+        );
+    }
+
+    #[test]
     fn simple_format_without_vp8x_drops_metadata_chunks() {
         let input = webp(&[(b"VP8 ", b"bits"), (b"XMP ", b"<x:xmpmeta/>")]);
         assert_eq!(strip(&input), Ok(webp(&[(b"VP8 ", b"bits")])));
@@ -173,6 +190,7 @@ mod tests {
             b"RIFF\x04\0\0\0WEBQ".to_vec(),
             oversized,
             webp(&[(b"VP8X", &[0; 9])]),
+            webp(&[(b"ANIM", &[0; 5])]),
             webp(&[(b"ANMF", &[0; 15])]),
             webp(&[(b"ANMF", &[[0; 16].as_slice(), b"ALPH\x09\0\0\0"].concat())]),
             webp(&[(b"EXIF", b"XX\0*")]),

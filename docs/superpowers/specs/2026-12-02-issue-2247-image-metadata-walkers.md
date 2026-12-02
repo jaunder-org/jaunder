@@ -72,7 +72,11 @@ EXIF block is dropped.
 - **HEIF:** offsets cannot move, so HEIF is blanked in place rather than
   rebuilt, and the walker bounds what it lets through:
   - Top-level boxes: only `ftyp meta mdat free skip`. Anything else (`moov` in
-    sequence brands, `uuid`, …) rejects.
+    sequence brands, `uuid`, …) rejects. `meta` (version 0) may hold only
+    `hdlr pitm iloc iinf iref iprp idat dinf grpl`; `xml `, `bxml` and unknown
+    children reject.
+  - Bytes in `mdat`, `idat`, `free` and `skip` that no `iinf`-declared item
+    claims are zeroed in place.
   - Items (`iinf`): image and derived types
     (`hvc1 hvt1 av01 jpeg unci grid iden iovl tmap`) are untouched. `Exif` and
     `mime` items of type `application/rdf+xml` are blanked. Any other item type,

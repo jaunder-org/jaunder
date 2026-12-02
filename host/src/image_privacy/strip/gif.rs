@@ -1,10 +1,12 @@
 //! GIF keeps palettes, frames, graphic controls (delay, disposal,
 //! transparency), the loop-count application extensions and an embedded ICC
-//! profile. Comment, plain-text and every other application extension are
-//! dropped, and output ends at the trailer.
+//! profile. Kept extensions are rebuilt with only the sub-blocks they define,
+//! so trailing sub-blocks cannot smuggle data. Comment, plain-text and every
+//! other application extension are dropped, and output ends at the trailer.
 use super::reader::{Invalid, Reader};
 
-const APPLICATIONS: [&[u8; 11]; 3] = [b"NETSCAPE2.0", b"ANIMEXTS1.0", b"ICCRGBG1012"];
+const LOOPS: [&[u8; 11]; 2] = [b"NETSCAPE2.0", b"ANIMEXTS1.0"];
+const ICC: &[u8; 11] = b"ICCRGBG1012";
 
 pub(super) fn strip(input: &[u8]) -> Result<Vec<u8>, Invalid> {
     let mut reader = Reader::new(input);
@@ -26,19 +28,30 @@ pub(super) fn strip(input: &[u8]) -> Result<Vec<u8>, Invalid> {
                 reader.take(color_table(descriptor[8]))?;
                 reader.u8()?;
                 sub_blocks(&mut reader)?;
+                out.extend_from_slice(&input[start..reader.position()]);
             }
             0x21 => {
                 let label = reader.u8()?;
-                let first = sub_blocks(&mut reader)?;
-                let kept = label == 0xF9
-                    || (label == 0xFF && APPLICATIONS.iter().any(|name| first == name.as_slice()));
-                if !kept {
-                    continue;
+                let blocks = sub_blocks(&mut reader)?;
+                // A graphic control is one block; a loop extension is its
+                // identifier plus one data block; an ICC profile spans many.
+                let kept = match (label, blocks.first()) {
+                    (0xF9, _) => blocks.len().min(1),
+                    (0xFF, Some(&id)) if id == ICC => blocks.len(),
+                    (0xFF, Some(&id)) if LOOPS.iter().any(|name| id == *name) => {
+                        blocks.len().min(2)
+                    }
+                    _ => continue,
+                };
+                out.extend_from_slice(&[0x21, label]);
+                for block in &blocks[..kept] {
+                    out.push(u8::try_from(block.len()).map_err(|_| Invalid)?);
+                    out.extend_from_slice(block);
                 }
+                out.push(0);
             }
             _ => return Err(Invalid),
         }
-        out.extend_from_slice(&input[start..reader.position()]);
     }
 }
 
@@ -51,17 +64,15 @@ fn color_table(packed: u8) -> usize {
     }
 }
 
-/// Skips a run of length-prefixed sub-blocks through its zero terminator,
-/// returning the first block's payload (an application identifier).
-fn sub_blocks<'a>(reader: &mut Reader<'a>) -> Result<&'a [u8], Invalid> {
-    let mut first = None;
+/// Reads a run of length-prefixed sub-blocks through its zero terminator.
+fn sub_blocks<'a>(reader: &mut Reader<'a>) -> Result<Vec<&'a [u8]>, Invalid> {
+    let mut blocks = Vec::new();
     loop {
         let length = usize::from(reader.u8()?);
         if length == 0 {
-            return Ok(first.unwrap_or_default());
+            return Ok(blocks);
         }
-        let block = reader.take(length)?;
-        first.get_or_insert(block);
+        blocks.push(reader.take(length)?);
     }
 }
 
@@ -83,6 +94,9 @@ mod tests {
             LOOP,
             b"\x21\xfe\x06secret\0",
             b"\x21\xff\x0bXMP DataXMP\x04<x/>\0",
+            b"\x21\xf9\x04\x05\x0a\0\x00\x06hidden\0",
+            b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x02\0\x06hidden\0",
+            b"\x21\xff\x0bICCRGBG1012\x03icc\x03icc\0",
             b"\x21\x01\x0c\0\0\0\0\0\0\0\0\0\0\0\0\x04text\0",
             CONTROL,
             FRAME,
@@ -92,7 +106,18 @@ mod tests {
         let out = strip(&input).unwrap();
         assert_eq!(
             out,
-            [SCREEN, PALETTE, LOOP, CONTROL, FRAME, b"\x3b"].concat()
+            [
+                SCREEN,
+                PALETTE,
+                LOOP,
+                CONTROL,
+                LOOP,
+                b"\x21\xff\x0bICCRGBG1012\x03icc\x03icc\0",
+                CONTROL,
+                FRAME,
+                b"\x3b"
+            ]
+            .concat()
         );
         assert_eq!(strip(&out), Ok(out));
     }

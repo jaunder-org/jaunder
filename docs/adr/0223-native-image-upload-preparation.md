@@ -59,8 +59,9 @@ profiles, PNG gamma/sRGB/cICP and other colour chunks, transparency, animation
 controls and encoded image/frame content are copied unchanged; nothing is
 re-encoded, resized or converted. HEIF item data is addressed by absolute
 offsets, so its Exif and XMP items are blanked in place at their existing
-length; only known top-level boxes and image or metadata items pass, and a
-user-description (`udes`) property rejects. Any bad length, CRC, box size,
+length; only known top-level and `meta` boxes and image or metadata items pass,
+a user-description (`udes`) property rejects, and bytes no declared item claims
+(in `mdat`, `idat`, `free` or `skip`) are zeroed. Any bad length, CRC, box size,
 unsupported structure version or truncation rejects through the typed
 invalid-image path (HTTP 400), never an original fallback. Output is assembled
 only from chosen parts, so there is no production read-back; independent proof
@@ -75,7 +76,9 @@ for restoration by the add-back follow-up:
 3. JPEG output ends at the first end-of-image marker: MPF secondary and preview
    images, gain maps and trailers are dropped.
 4. HEIF Exif and XMP items are blanked in place rather than removed. Unknown
-   HEIF item properties still pass through, a recorded exposure.
+   HEIF item properties and every image item, including thumbnails and other
+   auxiliary images, still pass through: a recorded exposure, unlike JPEG, whose
+   MPF previews are dropped.
 5. Fail-closed parsing replaces a post-edit read, and malformed covered input is
    a client error rather than a server error.
 

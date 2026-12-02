@@ -1,15 +1,18 @@
 //! HEIF item data is addressed by absolute offsets, so metadata is blanked in
 //! place at its existing length rather than removed: no box or offset moves,
 //! and image items and their properties are untouched. What passes through
-//! is bounded instead: only known top-level boxes, image or metadata items,
-//! and no user-description property. Unknown item properties still pass
-//! (ADR-0223's recorded exposure).
+//! is bounded instead: only known top-level and `meta` boxes, image or
+//! metadata items, and no user-description property. Bytes no item claims, in
+//! `mdat`, `idat`, `free` or `skip`, are zeroed. Unknown item properties and
+//! image items such as thumbnails still pass (ADR-0223's recorded exposure).
 use std::ops::Range;
 
 use super::exif::EMPTY_TIFF;
 use super::reader::{Invalid, Reader};
 
-const TOP_LEVEL: [&[u8; 4]; 5] = [b"ftyp", b"meta", b"mdat", b"free", b"skip"];
+const META_CHILDREN: [&[u8; 4]; 9] = [
+    b"hdlr", b"pitm", b"iloc", b"iinf", b"iref", b"iprp", b"idat", b"dinf", b"grpl",
+];
 const IMAGE_ITEMS: [&[u8; 4]; 9] = [
     b"hvc1", b"hvt1", b"av01", b"jpeg", b"unci", b"grid", b"iden", b"iovl", b"tmap",
 ];
@@ -28,6 +31,12 @@ struct IsoBox<'a> {
     body: &'a [u8],
 }
 
+impl IsoBox<'_> {
+    fn range(&self) -> Range<usize> {
+        self.start..self.start + self.body.len()
+    }
+}
+
 struct Location {
     method: u16,
     data_reference: u16,
@@ -35,21 +44,51 @@ struct Location {
     extents: Vec<(u64, u64)>,
 }
 
+/// Item payload areas, and the ranges inside them that some item claims.
+#[derive(Default)]
+struct Claims {
+    areas: Vec<Range<usize>>,
+    claimed: Vec<Range<usize>>,
+}
+
 pub(super) fn strip(input: &[u8]) -> Result<Vec<u8>, Invalid> {
     let mut out = input.to_vec();
+    let mut claims = Claims::default();
     for top in boxes(input, 0)? {
-        if !TOP_LEVEL.contains(&&top.kind) {
-            return Err(Invalid);
+        match &top.kind {
+            b"ftyp" => {}
+            b"free" | b"skip" => out[top.range()].fill(0),
+            b"mdat" => claims.areas.push(top.range()),
+            b"meta" => blank_meta(&top, &mut out, &mut claims)?,
+            _ => return Err(Invalid),
         }
-        if &top.kind == b"meta" {
-            blank_meta(&top, &mut out)?;
+    }
+    claims.claimed.sort_by_key(|range| range.start);
+    for area in claims.areas {
+        let mut cursor = area.start;
+        for range in &claims.claimed {
+            let start = range.start.clamp(cursor, area.end);
+            out[cursor..start].fill(0);
+            cursor = cursor.max(range.end.min(area.end));
         }
+        out[cursor..area.end].fill(0);
     }
     Ok(out)
 }
 
-fn blank_meta(meta: &IsoBox<'_>, out: &mut [u8]) -> Result<(), Invalid> {
-    let children = boxes(meta.body.get(4..).ok_or(Invalid)?, meta.start + 4)?;
+fn blank_meta(meta: &IsoBox<'_>, out: &mut [u8], claims: &mut Claims) -> Result<(), Invalid> {
+    let mut header = Reader::new(meta.body);
+    if header.u8()? != 0 {
+        return Err(Invalid);
+    }
+    header.take(3)?;
+    let children = boxes(header.rest(), meta.start + 4)?;
+    if children
+        .iter()
+        .any(|child| !META_CHILDREN.contains(&&child.kind))
+    {
+        return Err(Invalid);
+    }
     let find = |kind: &[u8; 4]| children.iter().find(|child| &child.kind == kind);
     if let Some(iprp) = find(b"iprp") {
         for container in boxes(iprp.body, iprp.start)? {
@@ -62,21 +101,36 @@ fn blank_meta(meta: &IsoBox<'_>, out: &mut [u8]) -> Result<(), Invalid> {
             }
         }
     }
-    let targets = match find(b"iinf") {
-        Some(iinf) => targets(iinf.body)?,
+    let idat = find(b"idat").map(|idat| {
+        claims.areas.push(idat.range());
+        idat.start
+    });
+    let locations = match find(b"iloc") {
+        Some(iloc) => locations(iloc.body)?,
         None => Vec::new(),
     };
-    if targets.is_empty() {
-        return Ok(());
-    }
-    let locations = locations(find(b"iloc").ok_or(Invalid)?.body)?;
-    let idat = find(b"idat").map(|idat| idat.start);
-    for (id, target) in targets {
-        let (_, location) = locations
-            .iter()
-            .find(|(item, _)| *item == id)
-            .ok_or(Invalid)?;
-        blank(out, location, idat, target)?;
+    let items = match find(b"iinf") {
+        Some(iinf) => items(iinf.body)?,
+        None => Vec::new(),
+    };
+    // Only declared items claim bytes; metadata items are blanked first.
+    for (id, target) in items {
+        let mut found = false;
+        for (_, location) in locations.iter().filter(|(item, _)| *item == id) {
+            match (file_ranges(location, idat, out.len())?, target) {
+                (Some(ranges), Some(target)) => {
+                    blank(out, &ranges, target)?;
+                    claims.claimed.extend(ranges);
+                }
+                (Some(ranges), None) => claims.claimed.extend(ranges),
+                (None, Some(_)) => return Err(Invalid),
+                (None, None) => {}
+            }
+            found = true;
+        }
+        if target.is_some() && !found {
+            return Err(Invalid);
+        }
     }
     Ok(())
 }
@@ -104,11 +158,16 @@ fn boxes(data: &[u8], base: usize) -> Result<Vec<IsoBox<'_>>, Invalid> {
     Ok(out)
 }
 
-/// Classifies every item; anything neither image nor blankable metadata rejects.
-fn targets(iinf: &[u8]) -> Result<Vec<(u32, Target)>, Invalid> {
+/// Classifies every item as image (`None`) or blankable metadata; anything
+/// else rejects.
+fn items(iinf: &[u8]) -> Result<Vec<(u32, Option<Target>)>, Invalid> {
     let mut reader = Reader::new(iinf);
-    let version = reader.u8()?;
-    reader.take(if version == 0 { 5 } else { 7 })?;
+    let count = match reader.u8()? {
+        0 => 2,
+        1 => 4,
+        _ => return Err(Invalid),
+    };
+    reader.take(3 + count)?;
     let mut out = Vec::new();
     for entry in boxes(reader.rest(), 0)? {
         if &entry.kind != b"infe" {
@@ -125,15 +184,15 @@ fn targets(iinf: &[u8]) -> Result<Vec<(u32, Target)>, Invalid> {
         entry.take(2)?;
         let kind: [u8; 4] = entry.array()?;
         match &kind {
-            b"Exif" => out.push((id, Target::Exif)),
+            b"Exif" => out.push((id, Some(Target::Exif))),
             b"mime" => {
                 string(&mut entry)?;
                 if string(&mut entry)? != b"application/rdf+xml" {
                     return Err(Invalid);
                 }
-                out.push((id, Target::Xmp));
+                out.push((id, Some(Target::Xmp)));
             }
-            kind if IMAGE_ITEMS.contains(&kind) => {}
+            kind if IMAGE_ITEMS.contains(&kind) => out.push((id, None)),
             _ => return Err(Invalid),
         }
     }
@@ -201,23 +260,41 @@ fn sized(reader: &mut Reader<'_>, size: u16) -> Result<u64, Invalid> {
     }
 }
 
-/// Overwrites one item's payload, which may span several extents, in place.
-fn blank(
-    out: &mut [u8],
+/// The file ranges an item's payload occupies, or `None` when its data lives
+/// outside this file's `mdat`/`idat` (another file or other items).
+fn file_ranges(
     location: &Location,
     idat: Option<usize>,
-    target: Target,
-) -> Result<(), Invalid> {
+    file: usize,
+) -> Result<Option<Vec<Range<usize>>>, Invalid> {
     let origin = match (location.data_reference, location.method) {
         (0, 0) => 0,
         (0, 1) => idat.ok_or(Invalid)?,
-        _ => return Err(Invalid),
+        _ => return Ok(None),
     };
-    let ranges = location
+    location
         .extents
         .iter()
-        .map(|&(offset, length)| extent(origin, location.base, offset, length, out.len()))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|&(offset, length)| {
+            let start = u64::try_from(origin)
+                .ok()
+                .and_then(|origin| origin.checked_add(location.base)?.checked_add(offset))
+                .and_then(|start| usize::try_from(start).ok())
+                .ok_or(Invalid)?;
+            let end = usize::try_from(length)
+                .ok()
+                .filter(|&length| length > 0)
+                .and_then(|length| start.checked_add(length))
+                .filter(|&end| end <= file)
+                .ok_or(Invalid)?;
+            Ok(start..end)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// Overwrites one item's payload, which may span several extents, in place.
+fn blank(out: &mut [u8], ranges: &[Range<usize>], target: Target) -> Result<(), Invalid> {
     let payload: Vec<u8> = ranges
         .iter()
         .flat_map(|range| &out[range.clone()])
@@ -230,44 +307,28 @@ fn blank(
     let mut rest = blanked.as_slice();
     for range in ranges {
         let (head, tail) = rest.split_at(range.len());
-        out[range].copy_from_slice(head);
+        out[range.clone()].copy_from_slice(head);
         rest = tail;
     }
     Ok(())
 }
 
-fn extent(
-    origin: usize,
-    base: u64,
-    offset: u64,
-    length: u64,
-    file: usize,
-) -> Result<Range<usize>, Invalid> {
-    let start = u64::try_from(origin)
-        .ok()
-        .and_then(|origin| origin.checked_add(base)?.checked_add(offset))
-        .and_then(|start| usize::try_from(start).ok())
-        .ok_or(Invalid)?;
-    let end = usize::try_from(length)
-        .ok()
-        .filter(|&length| length > 0)
-        .and_then(|length| start.checked_add(length))
-        .filter(|&end| end <= file)
-        .ok_or(Invalid)?;
-    Ok(start..end)
-}
-
-/// Keeps the item's TIFF-header offset and the bytes it skips (normally
-/// `Exif\0\0`), so the header still points at the now-empty TIFF.
+/// Keeps the item's TIFF-header offset so it still points at the now-empty
+/// TIFF. The skipped prefix is zeroed except a conventional `Exif\0\0`.
 fn blank_exif(payload: &[u8]) -> Result<Vec<u8>, Invalid> {
+    const HEADER: &[u8] = b"Exif\0\0";
     let skip = usize::try_from(Reader::new(payload).u32_be()?).map_err(|_| Invalid)?;
-    let tiff = skip
-        .checked_add(4)
-        .filter(|&tiff| tiff + EMPTY_TIFF.len() <= payload.len())
+    let tiff = skip.checked_add(4).ok_or(Invalid)?;
+    let end = tiff
+        .checked_add(EMPTY_TIFF.len())
+        .filter(|&end| end <= payload.len())
         .ok_or(Invalid)?;
-    let mut out = payload[..tiff].to_vec();
-    out.extend_from_slice(&EMPTY_TIFF);
-    out.resize(payload.len(), 0);
+    let mut out = vec![0; payload.len()];
+    out[..4].copy_from_slice(&payload[..4]);
+    if &payload[4..tiff] == HEADER {
+        out[4..tiff].copy_from_slice(HEADER);
+    }
+    out[tiff..end].copy_from_slice(&EMPTY_TIFF);
     Ok(out)
 }
 
@@ -393,10 +454,26 @@ mod tests {
     #[test]
     fn short_xmp_becomes_spaces_and_files_without_metadata_pass() {
         assert_eq!(super::blank_xmp(4), b"    ");
-        let plain = heif(&[infe(1, *b"hvc1", b"")], &[], b"");
-        assert_eq!(strip(&plain), Ok(plain.clone()));
-        let no_meta = [bx(*b"ftyp", b"heic"), bx(*b"free", b""), bx(*b"mdat", b"x")].concat();
-        assert_eq!(strip(&no_meta), Ok(no_meta.clone()));
+        // Payloads that iloc places but iinf never declares are unclaimed.
+        let undeclared = heif(&[infe(1, *b"hvc1", b"")], &[], b"");
+        let out = strip(&undeclared).unwrap();
+        assert!(!out.windows(6).any(|w| w == b"secret"));
+        assert!(!out.windows(3).any(|w| w == b"Cam"));
+        assert!(out.windows(4).any(|w| w == b"hevc"));
+        assert_eq!(strip(&out), Ok(out));
+        let no_meta = [
+            bx(*b"ftyp", b"heic"),
+            bx(*b"free", b"pad"),
+            bx(*b"mdat", b"x"),
+        ]
+        .concat();
+        let zeroed = [
+            bx(*b"ftyp", b"heic"),
+            bx(*b"free", b"\0\0\0"),
+            bx(*b"mdat", b"\0"),
+        ]
+        .concat();
+        assert_eq!(strip(&no_meta), Ok(zeroed));
     }
 
     #[test]
@@ -460,6 +537,34 @@ mod tests {
         for (index, input) in cases.into_iter().enumerate() {
             assert_eq!(strip(&input), Err(Invalid), "case {index}");
         }
+    }
+
+    #[test]
+    fn undeclared_meta_boxes_and_versions_reject_and_external_images_pass() {
+        let inner = |child: Vec<u8>| [bx(*b"ftyp", b"heic"), full(*b"meta", 0, &child)].concat();
+        for input in [
+            inner(bx(*b"xml ", b"<x:xmpmeta/>")),
+            inner(full(*b"iinf", 2, &[0, 0, 0, 0])),
+            [bx(*b"ftyp", b"heic"), full(*b"meta", 1, b"")].concat(),
+        ] {
+            assert_eq!(strip(&input), Err(Invalid));
+        }
+        let mut external = heif(&items(), &[], b"");
+        let iloc = external.windows(4).position(|w| w == b"iloc").unwrap() + 4;
+        external[iloc + 11] = 2;
+        let out = strip(&external).unwrap();
+        assert!(
+            !out.windows(4).any(|w| w == b"hevc"),
+            "unclaimed bytes zeroed"
+        );
+    }
+
+    #[test]
+    fn exif_prefix_other_than_the_conventional_header_is_zeroed() {
+        let payload = [&[0, 0, 0, 2, b'a', b'b'][..], &EMPTY_TIFF, b"tail"].concat();
+        let mut expected = [&[0, 0, 0, 2, 0, 0][..], &EMPTY_TIFF].concat();
+        expected.resize(payload.len(), 0);
+        assert_eq!(super::blank_exif(&payload), Ok(expected));
     }
 
     /// Later box versions widen item IDs and counts, `iloc` fields may be
