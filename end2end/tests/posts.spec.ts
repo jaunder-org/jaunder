@@ -74,6 +74,22 @@ async function openPostFromDrafts(page: Page, title: string): Promise<string> {
   return openEditor(page);
 }
 
+/// #2253: inline code (Org `~x~`/`=x=`, Markdown backticks) uses the same
+/// monospace font as a code block, not the surrounding prose font.
+async function expectInlineCodeMonospace(body: Locator): Promise<void> {
+  const inline = body.locator("p code", { hasText: "inline_code()" });
+  await expect(inline).toBeVisible();
+  const fonts = await inline.evaluate((element) => ({
+    inline: getComputedStyle(element).fontFamily,
+    prose: getComputedStyle(element.closest("p")!).fontFamily,
+    block: getComputedStyle(
+      element.closest(".j-post-body")!.querySelector("pre")!,
+    ).fontFamily,
+  }));
+  expect(fonts.inline).toBe(fonts.block);
+  expect(fonts.inline).not.toBe(fonts.prose);
+}
+
 async function openPostFromScheduled(page: Page, title: string): Promise<void> {
   if (new URL(page.url()).pathname !== "/scheduled") {
     await navigateInApp(
@@ -146,7 +162,7 @@ test("published Org source blocks are distinct and readable on narrow screens", 
   await seedConfigViaTool("site.title", "Jaunder");
   // Rendering is the subject; arrange the Post before its cold permalink entry.
   const { post_id, permalink } = await createPostViaApi(page, {
-    body: "#+TITLE: Code sample\n\nIntro paragraph.\n\n#+begin_src emacs-lisp\n;; source line\n(use-package consult\n  :after (project)\n  :bind (([remap switch-to-buffer] . consult-buffer)))\n#+end_src\n\nOutro paragraph.",
+    body: "#+TITLE: Code sample\n\nIntro paragraph.\n\nCall ~inline_code()~ here.\n\n#+begin_src emacs-lisp\n;; source line\n(use-package consult\n  :after (project)\n  :bind (([remap switch-to-buffer] . consult-buffer)))\n#+end_src\n\nOutro paragraph.",
     format: "org",
     audience: "public",
     publish: true,
@@ -167,6 +183,7 @@ test("published Org source blocks are distinct and readable on narrow screens", 
   await expect(code).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(code).toHaveCSS("padding", /.+/);
   await expect(code).not.toHaveCSS("padding", "0px");
+  await expectInlineCodeMonospace(body);
   await page.setViewportSize({ width: 390, height: 844 });
   const geometry = await code.evaluate((element) => ({
     codeWidth: element.getBoundingClientRect().width,
@@ -188,6 +205,9 @@ test("published Org source blocks are distinct and readable on narrow screens", 
   await expect(homeCode.locator('span[class^="j-syn-"]').first()).toBeVisible();
   await expect(homeCode).toHaveCSS("background-color", /.+/);
   await expect(homeCode).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expectInlineCodeMonospace(
+    page.locator('article.j-post:has-text("Code sample") .j-post-body'),
+  );
 
   const anonymous = await tracedContext();
   try {
@@ -205,6 +225,7 @@ test("published Org source blocks are distinct and readable on narrow screens", 
       "background-color",
       "rgba(0, 0, 0, 0)",
     );
+    await expectInlineCodeMonospace(publicPage.locator(".j-post-body"));
     await navigateInApp(
       publicPage,
       () => click(publicPage, '.j-nav a[href="/"]'),
