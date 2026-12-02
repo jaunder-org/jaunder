@@ -260,6 +260,11 @@ allow-git = []
 # `unknown-git` is only "warn" above, so this entry documents deliberate
 # exceptions rather than making the gate pass. Drop each patch and its rationale
 # when its upstream release supplies the corresponding behavior.
+# `jaunder-org/exiftool-rs` is different: an unpatched mirror of upstream v0.13.0
+# that `host` takes as a direct git dependency at its tagged commit, so builds
+# never fetch from upstream `Le-Syl21` (#2244;
+# docs/adr/0223-native-image-upload-preparation.md). An upstream release does not
+# retire it.
 github = ["jaunder-org"]
 # gitlab.com organizations to allow git sources for
 gitlab = []

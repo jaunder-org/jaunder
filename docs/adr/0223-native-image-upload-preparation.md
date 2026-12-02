@@ -3,6 +3,10 @@
 - Status: accepted
 - Date: 2026-10-19
 - Issue: [#1702](https://github.com/jaunder-org/jaunder/issues/1702)
+- Amended: 2026-12-02
+  ([#2244](https://github.com/jaunder-org/jaunder/issues/2244)) — build source
+  moved to the `jaunder-org/exiftool-rs` fork at the same commit; the decision
+  is otherwise unchanged.
 
 ## Context
 
@@ -21,13 +25,18 @@ database WriteScope across native or filesystem work.
 ## Decision
 
 Use upstream `exiftool-rs` **v0.13.0**, following the user's explicit release
-switch decision, from `https://github.com/Le-Syl21/exiftool-rs` at the tag's
-immutable commit `863f9b8eb47f995eddef657e006e1a22b3a28334`, with its empty
-default feature set and no GUI features. Normal Cargo/Nix resolution carries
-this GitHub release source across all three workspace locks; this is not a claim
-of crates.io publication or a registry checksum. The release directly follows
-the previously approved unreleased PNG fix
-`b60a78446730bb7d25fdb367df4e1a7d9cb3c461` (package version 0.12.0), which
+switch decision, at the tag's immutable commit
+`863f9b8eb47f995eddef657e006e1a22b3a28334`, with its empty default feature set
+and no GUI features. Build it from Jaunder's fork,
+`https://github.com/jaunder-org/exiftool-rs`, whose `jaunder-pin-863f9b8e` tag
+keeps that commit reachable; upstream `Le-Syl21/exiftool-rs` is not a build
+source ([#2244](https://github.com/jaunder-org/jaunder/issues/2244): upstream's
+direction is not trusted, and a fetch must not depend on its repository). The
+fork is an unpatched mirror at the same commit, not a fork that works around an
+editor limitation. Normal Cargo/Nix resolution carries this GitHub source across
+both workspace locks; this is not a claim of crates.io publication or a registry
+checksum. The release directly follows the previously approved unreleased PNG
+fix `b60a78446730bb7d25fdb367df4e1a7d9cb3c461` (package version 0.12.0), which
 followed release commit `c29c4b7a794de4b8d48fb3cabb1c22e10abf72ce`. The release
 changes only version/changelog/lock metadata, not native source or tests. Future
 source/release switches require a separate decision. The shared
