@@ -109,6 +109,24 @@ changing capability, exclusion or bypass rules. The original 48-method Decision
 above remained the historical record. Current state:
 [Storage](../ARCHITECTURE.md#storage).
 
+## Addendum (2026-12-01): awaited rollback (#2240)
+
+The Decision above let a rejected scope roll back or drop its transaction. A
+drop only queued the rollback on its connection, so a caller could go on, and
+release what it held, with the transaction still open. The durable job runner
+(#2227) needed that release to wait, because a job's outcome could hold a
+resource that had to outlive the transaction. `run` was therefore changed to
+await the rollback before it returned `WriteScopeError::Operation`, for every
+caller. A rollback that failed was reported, left the callback's error
+unchanged, and was recorded as `rollback_unconfirmed` in place of
+`rollback_confirmed`.
+
+Two cases kept the rollback on drop. A panic in the callback unwound past the
+await. A `COMMIT` that the database rejected was still returned as
+`CommitIndeterminate`, as the Decision required, with the rollback of a
+transaction left open by it queued on its connection. Current state:
+[Storage](../ARCHITECTURE.md#storage).
+
 <!--
 Shipping an ADR includes updating docs/ARCHITECTURE.md (and CONTEXT.md when
 the ubiquitous language changes) in the same change — the view is the home

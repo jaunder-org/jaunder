@@ -27,7 +27,7 @@ pub struct WriteTransaction {
 /// has not been committed.
 #[derive(Debug)]
 pub enum WriteScopeError<E> {
-    /// The callback failed; dropping the tracked transaction rolls it back.
+    /// The callback failed, and its transaction was not committed.
     Operation(E),
     /// Beginning a write scope failed before an application operation ran.
     Begin(sqlx::Error),
@@ -131,6 +131,32 @@ fn classify_commit_result<T>(commit: Result<(), sqlx::Error>, value: T) -> Mutat
     }
 }
 
+/// Rolls back a rejected mutation before its scope returns, and names the outcome.
+/// Only dropping the transaction would leave the rollback queued on its connection,
+/// and the transaction open, while the caller goes on.
+async fn roll_back(capability: WriteTransaction) -> &'static str {
+    let rollback = match capability.transaction {
+        HeldTransaction::Sqlite(transaction) => transaction.rollback().await,
+        HeldTransaction::Postgres(transaction) => transaction.rollback().await,
+        #[cfg(any(test, feature = "test-utils"))]
+        HeldTransaction::Mock => Ok(()),
+    };
+    match rollback {
+        Ok(()) => "rollback_confirmed",
+        Err(error) => {
+            // The caller needs the rejection itself. Nothing was committed: the
+            // database discards the transaction along with its connection.
+            host::error::report_swallowed(
+                host::error::ErrorKind::Storage,
+                host::error::ErrorClass::Transient,
+                "storage.write_scope.rollback",
+                host::error::SwallowedSource::Error(&error),
+            );
+            "rollback_unconfirmed"
+        }
+    }
+}
+
 impl WriteScope {
     pub(crate) fn sqlite(pool: SqlitePool) -> Self {
         Self {
@@ -188,8 +214,8 @@ impl WriteScope {
 
     /// Executes one coherent mutation and makes its commit boundary explicit.
     ///
-    /// A callback error drops the tracked transaction without committing it. A
-    /// callback success makes exactly one commit attempt; a failed acknowledgement
+    /// A callback error rolls the transaction back before this returns, unless the
+    /// connection has failed. A callback success makes exactly one commit attempt; a failed acknowledgement
     /// is returned as [`MutationOutcome::CommitIndeterminate`].
     ///
     /// # Errors
@@ -261,7 +287,7 @@ impl WriteScope {
             let value = match callback(&mut capability).await {
                 Ok(value) => value,
                 Err(error) => {
-                    span.record("write_scope.outcome", "rollback_confirmed");
+                    span.record("write_scope.outcome", roll_back(capability).await);
                     return Err(WriteScopeError::Operation(error));
                 }
             };
@@ -319,7 +345,7 @@ mod tests {
     use tracing_subscriber::prelude::*;
 
     #[derive(Default)]
-    struct RecordedOutcomes(Mutex<Vec<String>>);
+    struct RecordedOutcomes(Mutex<Vec<String>>, Mutex<Vec<String>>);
 
     struct WriteScopeRecorder(Arc<RecordedOutcomes>);
 
@@ -352,6 +378,17 @@ mod tests {
                     .0
                     .into_iter()
                     .filter_map(|(field, value)| (field == "write_scope.outcome").then_some(value)),
+            );
+        }
+
+        fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+            let mut fields = FieldRecorder(Vec::new());
+            event.record(&mut fields);
+            self.0.1.lock().expect("report recorder mutex").extend(
+                fields
+                    .0
+                    .into_iter()
+                    .filter_map(|(field, value)| (field == "error.context").then_some(value)),
             );
         }
     }
@@ -420,6 +457,109 @@ mod tests {
         assert_eq!(
             tag_labels(&*env.posts(), post_id).await,
             vec![parse_tag_label("later-writer")]
+        );
+    }
+
+    /// Asks the database, on a connection of its own, whether a write transaction
+    /// is open. It blocks the calling thread, so that nothing the test's runtime
+    /// has only scheduled can happen first.
+    fn write_transaction_is_open(backend: Backend, base: &crate::test_support::TestBase) -> bool {
+        use sqlx::Connection;
+        let sqlite = crate::test_support::sqlite_url(base);
+        let postgres = match backend {
+            Backend::Sqlite => None,
+            Backend::Postgres => Some(crate::test_support::recorded_postgres_url(base)),
+        };
+        let ask = async move {
+            if let Some(url) = postgres {
+                let mut connection = sqlx::PgConnection::connect(&url).await.unwrap();
+                return sqlx::query_scalar::<_, crate::sql::Exists>(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                     WHERE datname = current_database() \
+                     AND state LIKE 'idle in transaction%')",
+                )
+                .fetch_one(&mut connection)
+                .await
+                .unwrap()
+                .into_bool();
+            }
+            let crate::DbConnectOptions::Sqlite(options) = sqlite else {
+                unreachable!("sqlite_url always yields Sqlite")
+            };
+            let options = options.busy_timeout(std::time::Duration::ZERO);
+            let mut connection = sqlx::SqliteConnection::connect_with(&options)
+                .await
+                .unwrap();
+            connection.begin_with("BEGIN IMMEDIATE").await.is_err()
+        };
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(ask)
+        })
+        .join()
+        .unwrap()
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_rejected_scope_has_rolled_back_when_it_returns(#[case] backend: Backend) {
+        let env = backend.setup().await;
+        let result = env
+            .write_scope()
+            .run(|_| Box::pin(async { Err::<(), _>("rejected") }))
+            .await;
+        assert!(!write_transaction_is_open(backend, &env.base));
+        assert!(matches!(
+            result,
+            Err(WriteScopeError::Operation("rejected"))
+        ));
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_failed_rollback_is_reported_and_keeps_the_operation_error(#[case] backend: Backend) {
+        let env = backend.setup().await;
+        let outcomes = Arc::new(RecordedOutcomes::default());
+        let subscriber =
+            tracing_subscriber::registry().with(WriteScopeRecorder(Arc::clone(&outcomes)));
+        let guard = tracing::subscriber::set_default(subscriber);
+        let result = env
+            .write_scope()
+            .run(move |transaction| {
+                Box::pin(async move {
+                    match backend {
+                        Backend::Sqlite => {
+                            let connection = sqlite_connection(transaction).unwrap();
+                            sqlx::query("ROLLBACK").execute(connection).await.unwrap();
+                        }
+                        Backend::Postgres => {
+                            let connection = postgres_connection(transaction).unwrap();
+                            sqlx::query("SELECT pg_terminate_backend(pg_backend_pid())")
+                                .execute(connection)
+                                .await
+                                .unwrap_err();
+                        }
+                    }
+                    Err::<(), _>("rejected")
+                })
+            })
+            .await;
+        drop(guard);
+
+        assert!(matches!(
+            result,
+            Err(WriteScopeError::Operation("rejected"))
+        ));
+        assert_eq!(
+            *outcomes.0.lock().expect("outcome recorder mutex"),
+            ["rollback_unconfirmed"]
+        );
+        assert_eq!(
+            *outcomes.1.lock().expect("report recorder mutex"),
+            ["storage.write_scope.rollback"]
         );
     }
 
