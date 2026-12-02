@@ -159,6 +159,12 @@ mod tests {
     }
 
     #[test]
+    fn simple_format_without_vp8x_drops_metadata_chunks() {
+        let input = webp(&[(b"VP8 ", b"bits"), (b"XMP ", b"<x:xmpmeta/>")]);
+        assert_eq!(strip(&input), Ok(webp(&[(b"VP8 ", b"bits")])));
+    }
+
+    #[test]
     fn malformed_webp_rejects() {
         let mut oversized = webp(&[(b"VP8 ", b"bits")]);
         oversized[4] = 0xFF;

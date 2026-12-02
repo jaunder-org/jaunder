@@ -462,8 +462,9 @@ mod tests {
         }
     }
 
-    /// Later box versions widen item IDs and counts; largesize and to-end
-    /// boxes address the same bytes as ordinary ones.
+    /// Later box versions widen item IDs and counts, `iloc` fields may be
+    /// 8 bytes, and largesize and to-end boxes address the same bytes as
+    /// ordinary ones.
     #[test]
     fn wide_versions_and_box_sizes_locate_the_same_payloads() {
         let exif = exif_payload();
@@ -489,9 +490,9 @@ mod tests {
                     *b"iloc",
                     2,
                     &[
-                        &[0x44, 0x44][..],
+                        &[0x84, 0x44][..],
                         &[0, 0, 0, 1, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1],
-                        &[0, 0, 0, 0, 0, 0, 0, 0],
+                        &[0; 12],
                         &length,
                     ]
                     .concat(),
