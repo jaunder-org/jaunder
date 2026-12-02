@@ -71,3 +71,23 @@ at `0xfcf`. A single sensitivity control guards the complete input hash and byte
 different image-data hash. It does not parse the format or alter this input. The
 64×64 coded extent, 32×24 clean aperture and nclx signaling are retained; this
 small fixture has no ICC profile or device-specific HDR claim.
+
+Two further BEFORE inputs give the #2247 container walkers' accepted
+simplifications something for the oracle to catch. Both are byte-level
+rearrangements of the admitted inputs above; no metadata was added or removed:
+
+| Input                           | SHA256                                                             |
+| ------------------------------- | ------------------------------------------------------------------ |
+| `jpeg-mpf-trailer-original.jpg` | `04c36fb484482428699f89abcc48793f0b1b0fc28986fe0b520dde62a807d509` |
+| `heic-idat-original.heic`       | `966f32ca665a6ef481d688d277ab91995a3fb890e444beb04b1736c7ee8f2417` |
+
+`jpeg-mpf-trailer-original.jpg` is `jpeg-original.jpg` with an APP2 MPF index
+inserted after its APPn segments, `jpeg-clean.jpg` appended after EOI as the
+indexed MPF preview, then the ASCII trailer `FIXTURE-VENDOR-TRAILER`. The oracle
+reports `MPF0:NumberOfImages` 2 and `MPImage2:PreviewImage`.
+
+`heic-idat-original.heic` is `heic-original.heic` with its `iloc` rewritten to
+version 1: the Exif and XMP items move from `mdat` into a new `meta`/`idat` box
+(construction method 1), and `mdat` keeps only the 63-byte `hvc1` item. The
+oracle reads the same private witnesses and the same SHA256 `ImageDataHash`
+(`7e182f80…e525`) as the original.

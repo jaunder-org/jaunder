@@ -1220,30 +1220,60 @@ async fn upload_then_serve_preserves_image_fidelity(
     );
 }
 
-#[apply(backends)]
+const VENDOR_TRAILER: &[u8] = b"FIXTURE-VENDOR-TRAILER";
+
+// #2247's simplifications need BEFORE witnesses the oracle can see: an MPF
+// preview and vendor trailer after JPEG EOI, and HEIF metadata items stored in
+// `idat` rather than `mdat`.
+#[apply(backends_matrix)]
+#[case::jpeg_mpf_trailer(
+    include_bytes!("../fixtures/image-privacy/jpeg-mpf-trailer-original.jpg").as_slice(),
+    "image/jpeg",
+    &["MPF0:NumberOfImages", "MPImage2:PreviewImage", "IFD0:Make", "XMP-dc:Description"]
+)]
+#[case::heic_idat(
+    include_bytes!("../fixtures/image-privacy/heic-idat-original.heic").as_slice(),
+    "image/heif",
+    &["IFD0:Make", "GPS:GPSLatitude", "XMP-dc:Description", "XMP-exif:GPSLatitude"]
+)]
 #[tokio::test]
-async fn upload_non_image_keeps_bytes_and_supplied_type(#[case] backend: Backend) {
+async fn upload_then_serve_drops_previews_trailers_and_idat_metadata(
+    backend: Backend,
+    #[case] original: &[u8],
+    #[case] mime: &str,
+    #[case] private: &[&str],
+) {
+    use crate::helpers::image_privacy::oracle_tags;
+    let before = oracle_tags(original, &[]);
+    for tag in private {
+        assert!(before.contains_key(*tag), "BEFORE witness absent: {tag}");
+    }
+    let encoded_arguments: &[&str] = if mime == "image/heif" {
+        &["-b", "-api", "ImageHashType=SHA256", "-ImageDataHash"]
+    } else {
+        assert!(original.ends_with(VENDOR_TRAILER), "BEFORE trailer witness");
+        &["-all=", "-o", "-"]
+    };
+    let encoded = jpeg_oracle_bytes(original, encoded_arguments);
+    assert!(!encoded.is_empty(), "independent encoded-content witness");
     let env = backend.setup().await;
-    let storage = TempDir::new().expect("media root");
+    let storage = TempDir::new().unwrap();
     let app = make_app!(&env, &storage);
     let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
-    // A detected non-image stays outside the raster policy even under a misleading
-    // image label. This is not document validation or a new attachment allowlist.
-    let bytes = b"%PDF-1.7\nsynthetic non-personal document\n";
     let (status, body) = post_multipart(
         app.clone(),
         <web::media::Upload as ServerFn>::PATH,
         MultipartFile {
-            filename: "document.pdf",
-            content_type: "image/jpeg",
-            bytes,
+            filename: "photo",
+            content_type: "application/octet-stream",
+            bytes: original,
         },
         Some(&session.cookie()),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "non-image upload failed: {body}");
+    assert_eq!(status, StatusCode::OK, "upload failed: {body}");
     let uploaded = confirmed_upload(&body);
-    assert_eq!(uploaded.content_type, "image/jpeg");
+    assert_eq!(uploaded.content_type.as_ref(), mime);
     let response = app
         .oneshot(
             Request::builder()
@@ -1253,15 +1283,90 @@ async fn upload_non_image_keeps_bytes_and_supplied_type(#[case] backend: Backend
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers().get(header::CONTENT_TYPE).unwrap(),
-        "image/jpeg"
-    );
     let served = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    assert_eq!(&served[..], bytes);
+    let after = oracle_tags(&served, &[]);
+    for tag in private {
+        assert!(!after.contains_key(*tag), "public bytes retain: {tag}");
+    }
+    assert!(
+        !served
+            .windows(VENDOR_TRAILER.len())
+            .any(|w| w == VENDOR_TRAILER),
+        "public bytes retain the trailer"
+    );
+    assert!(
+        encoded == jpeg_oracle_bytes(&served, encoded_arguments),
+        "encoded image content changed"
+    );
+    if mime == "image/heif" {
+        assert_eq!(served.len(), original.len(), "HEIF blanks in place");
+    }
+}
+
+#[apply(backends)]
+#[tokio::test]
+async fn upload_uncovered_input_keeps_bytes_and_supplied_type(#[case] backend: Backend) {
+    let env = backend.setup().await;
+    let storage = TempDir::new().expect("media root");
+    let app = make_app!(&env, &storage);
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    // Uncovered input stays outside the raster policy and is never parsed. This
+    // is not document validation or a new attachment allowlist.
+    let pdf = b"%PDF-1.7\nsynthetic non-personal document\n".as_slice();
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg'/>".as_slice();
+    for (filename, content_type, bytes) in [
+        ("document.pdf", "application/pdf", pdf),
+        ("logo.svg", "image/svg+xml", svg),
+    ] {
+        let (status, body) = post_multipart(
+            app.clone(),
+            <web::media::Upload as ServerFn>::PATH,
+            MultipartFile {
+                filename,
+                content_type,
+                bytes,
+            },
+            Some(&session.cookie()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "uncovered upload failed: {body}");
+        let uploaded = confirmed_upload(&body);
+        assert_eq!(uploaded.content_type, content_type);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uploaded.url.as_ref())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            content_type
+        );
+        let served = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&served[..], bytes);
+    }
+    // A covered-format label claims a raster the bytes are not (#2247).
+    let (status, body) = post_multipart(
+        app,
+        <web::media::Upload as ServerFn>::PATH,
+        MultipartFile {
+            filename: "document.pdf",
+            content_type: "image/jpeg",
+            bytes: pdf,
+        },
+        Some(&session.cookie()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
 #[apply(backends)]

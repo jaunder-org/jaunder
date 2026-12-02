@@ -105,8 +105,11 @@ executable, so the wire format needs no compatibility. Structural test fallout:
   `media_upload_boundaries` follows it.
 - The `media_handlers` assertion on `Native(_)` and its source chain, and the
   `process.rs` wire decoding tests, move to the remaining variants.
-- `atompub_media`'s broken-JPEG upload now returns 400 instead of 500. That is
-  the one assertion change not caused by a simplification below.
+- `atompub_media`'s broken-JPEG upload now returns 400 instead of 500.
+- `web_media`'s PDF uploaded under an `image/jpeg` label now rejects with 400
+  instead of passing through, as the label rule above requires.
+
+These are the only assertion changes not caused by a simplification below.
 
 **ADR-0223 amendment** (with its `docs/ARCHITECTURE.md` projection via
 `jaunder-adr-projection`). Replace the `exiftool-rs` source and selection text

@@ -4,6 +4,7 @@ mod backup_interop;
 mod cli_subprocess;
 mod client_telemetry;
 mod commands;
+mod image_strip_robustness;
 mod media_handlers;
 mod media_upload_boundaries;
 mod postgres;
