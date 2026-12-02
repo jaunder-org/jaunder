@@ -54,12 +54,17 @@ struct Claims {
 pub(super) fn strip(input: &[u8]) -> Result<Vec<u8>, Invalid> {
     let mut out = input.to_vec();
     let mut claims = Claims::default();
-    for top in boxes(input, 0)? {
+    let tops = boxes(input, 0)?;
+    claims.areas.extend(
+        tops.iter()
+            .filter(|top| &top.kind == b"mdat")
+            .map(IsoBox::range),
+    );
+    for top in &tops {
         match &top.kind {
-            b"ftyp" => {}
+            b"ftyp" | b"mdat" => {}
             b"free" | b"skip" => out[top.range()].fill(0),
-            b"mdat" => claims.areas.push(top.range()),
-            b"meta" => blank_meta(&top, &mut out, &mut claims)?,
+            b"meta" => blank_meta(top, &mut out, &mut claims)?,
             _ => return Err(Invalid),
         }
     }
@@ -90,6 +95,16 @@ fn blank_meta(meta: &IsoBox<'_>, out: &mut [u8], claims: &mut Claims) -> Result<
         return Err(Invalid);
     }
     let find = |kind: &[u8; 4]| children.iter().find(|child| &child.kind == kind);
+    // The handler must be an image handler; its free-text name is zeroed.
+    if let Some(hdlr) = find(b"hdlr") {
+        if hdlr.body.len() < 25 || &hdlr.body[8..12] != b"pict" {
+            return Err(Invalid);
+        }
+        out[hdlr.start + 24..hdlr.range().end].fill(0);
+    }
+    if let Some(dinf) = find(b"dinf") {
+        self_contained(dinf.body)?;
+    }
     if let Some(iprp) = find(b"iprp") {
         for container in boxes(iprp.body, iprp.start)? {
             if &container.kind == b"ipco"
@@ -113,23 +128,55 @@ fn blank_meta(meta: &IsoBox<'_>, out: &mut [u8], claims: &mut Claims) -> Result<
         Some(iinf) => items(iinf.body)?,
         None => Vec::new(),
     };
-    // Only declared items claim bytes; metadata items are blanked first.
+    // Only declared items claim bytes. A metadata item must lie wholly in
+    // `mdat`/`idat` and overlap no other, so blanking cannot rewrite the
+    // structure it was read from or depend on item order.
+    let mut blanked: Vec<Range<usize>> = Vec::new();
     for (id, target) in items {
         let mut found = false;
         for (_, location) in locations.iter().filter(|(item, _)| *item == id) {
-            match (file_ranges(location, idat, out.len())?, target) {
-                (Some(ranges), Some(target)) => {
-                    blank(out, &ranges, target)?;
-                    claims.claimed.extend(ranges);
+            let ranges = file_ranges(location, idat, out.len())?;
+            if let Some(target) = target {
+                let contained = ranges.iter().all(|range| {
+                    claims
+                        .areas
+                        .iter()
+                        .any(|area| area.start <= range.start && range.end <= area.end)
+                });
+                let overlaps = ranges.iter().any(|range| {
+                    blanked
+                        .iter()
+                        .any(|other| range.start < other.end && other.start < range.end)
+                });
+                if !contained || overlaps {
+                    return Err(Invalid);
                 }
-                (Some(ranges), None) => claims.claimed.extend(ranges),
-                (None, Some(_)) => return Err(Invalid),
-                (None, None) => {}
+                blank(out, &ranges, target)?;
+                blanked.extend(ranges.iter().cloned());
             }
+            claims.claimed.extend(ranges);
             found = true;
         }
         if target.is_some() && !found {
             return Err(Invalid);
+        }
+    }
+    Ok(())
+}
+
+/// Data references may only point at this file: a `url ` entry with the
+/// self-contained flag and no location string.
+fn self_contained(dinf: &[u8]) -> Result<(), Invalid> {
+    for dref in boxes(dinf, 0)? {
+        let mut reader = Reader::new(dref.body);
+        reader.take(8)?;
+        if &dref.kind != b"dref" {
+            return Err(Invalid);
+        }
+        for entry in boxes(reader.rest(), 0)? {
+            if &entry.kind != b"url " || entry.body != [0, 0, 0, 1] {
+                return Err(Invalid);
+            }
         }
     }
     Ok(())
@@ -260,17 +307,17 @@ fn sized(reader: &mut Reader<'_>, size: u16) -> Result<u64, Invalid> {
     }
 }
 
-/// The file ranges an item's payload occupies, or `None` when its data lives
-/// outside this file's `mdat`/`idat` (another file or other items).
+/// The file ranges an item's payload occupies. Data in another file or
+/// built from other items (construction method 2) rejects.
 fn file_ranges(
     location: &Location,
     idat: Option<usize>,
     file: usize,
-) -> Result<Option<Vec<Range<usize>>>, Invalid> {
+) -> Result<Vec<Range<usize>>, Invalid> {
     let origin = match (location.data_reference, location.method) {
         (0, 0) => 0,
         (0, 1) => idat.ok_or(Invalid)?,
-        _ => return Ok(None),
+        _ => return Err(Invalid),
     };
     location
         .extents
@@ -289,8 +336,7 @@ fn file_ranges(
                 .ok_or(Invalid)?;
             Ok(start..end)
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
+        .collect()
 }
 
 /// Overwrites one item's payload, which may span several extents, in place.
@@ -540,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn undeclared_meta_boxes_and_versions_reject_and_external_images_pass() {
+    fn undeclared_meta_boxes_versions_and_external_data_reject() {
         let inner = |child: Vec<u8>| [bx(*b"ftyp", b"heic"), full(*b"meta", 0, &child)].concat();
         for input in [
             inner(bx(*b"xml ", b"<x:xmpmeta/>")),
@@ -552,11 +598,54 @@ mod tests {
         let mut external = heif(&items(), &[], b"");
         let iloc = external.windows(4).position(|w| w == b"iloc").unwrap() + 4;
         external[iloc + 11] = 2;
-        let out = strip(&external).unwrap();
-        assert!(
-            !out.windows(4).any(|w| w == b"hevc"),
-            "unclaimed bytes zeroed"
-        );
+        assert_eq!(strip(&external), Err(Invalid), "image data built elsewhere");
+        let dref = |entry: Vec<u8>| {
+            inner(bx(
+                *b"dinf",
+                &full(*b"dref", 0, &[&[0, 0, 0, 1][..], &entry].concat()),
+            ))
+        };
+        let local = dref(bx(*b"url ", &[0, 0, 0, 1]));
+        assert_eq!(strip(&local), Ok(local.clone()));
+        let pict = |kind: &[u8; 4]| {
+            inner(full(
+                *b"hdlr",
+                0,
+                &[&[0; 4][..], kind, &[0; 12], b"named\0"].concat(),
+            ))
+        };
+        let named = strip(&pict(b"pict")).unwrap();
+        assert!(!named.windows(5).any(|w| w == b"named"));
+        assert_eq!(strip(&named), Ok(named.clone()));
+        for input in [
+            dref(bx(*b"url ", &[0, 0, 0, 0])),
+            dref(bx(*b"url ", b"\0\0\0\x01file:///home/secret")),
+            dref(bx(*b"urn ", &[0, 0, 0, 1])),
+            inner(bx(*b"dinf", &bx(*b"xxxx", &[0; 8]))),
+            inner(bx(*b"dinf", &bx(*b"dref", b"\0"))),
+            pict(b"vide"),
+            inner(full(*b"hdlr", 0, b"short")),
+        ] {
+            assert_eq!(strip(&input), Err(Invalid));
+        }
+    }
+
+    /// A metadata item that points into structure, or shares bytes with
+    /// another, rejects.
+    #[test]
+    fn metadata_extents_must_be_disjoint_payload() {
+        let valid = heif(&items(), &[], b"");
+        let iloc = valid.windows(4).position(|w| w == b"iloc").unwrap() + 4;
+        // Item 2's first Exif extent moved to offset 0 (into `ftyp`).
+        let mut into_structure = valid.clone();
+        into_structure[iloc + 40..iloc + 44].copy_from_slice(&0u32.to_be_bytes());
+        // Item 3 (XMP) moved from `idat` onto item 2's first Exif extent.
+        let mut shared = valid.clone();
+        shared[iloc + 51] = 0;
+        shared.copy_within(iloc + 40..iloc + 48, iloc + 60);
+        for input in [into_structure, shared] {
+            assert_eq!(strip(&input), Err(Invalid));
+        }
     }
 
     #[test]

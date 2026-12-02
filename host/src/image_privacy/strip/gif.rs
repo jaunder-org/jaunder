@@ -33,14 +33,19 @@ pub(super) fn strip(input: &[u8]) -> Result<Vec<u8>, Invalid> {
             0x21 => {
                 let label = reader.u8()?;
                 let blocks = sub_blocks(&mut reader)?;
-                // A graphic control is one block; a loop extension is its
-                // identifier plus one data block; an ICC profile spans many.
+                // A graphic control is one 4-byte block; a loop extension is
+                // its identifier plus one 3-byte data block; an ICC profile
+                // spans many.
                 let kept = match (label, blocks.first()) {
-                    (0xF9, _) => blocks.len().min(1),
+                    (0xF9, Some(control)) if control.len() == 4 => 1,
                     (0xFF, Some(&id)) if id == ICC => blocks.len(),
                     (0xFF, Some(&id)) if LOOPS.iter().any(|name| id == *name) => {
-                        blocks.len().min(2)
+                        if blocks.get(1).map(|data| data.len()) != Some(3) {
+                            return Err(Invalid);
+                        }
+                        2
                     }
+                    (0xF9, _) => return Err(Invalid),
                     _ => continue,
                 };
                 out.extend_from_slice(&[0x21, label]);
@@ -130,6 +135,13 @@ mod tests {
             [SCREEN, PALETTE, b"\x00"].concat(),
             [SCREEN, PALETTE, &FRAME[..12]].concat(),
             [SCREEN, PALETTE, b"\x21\xfe\x06sec"].concat(),
+            [SCREEN, PALETTE, b"\x21\xf9\x05\x05\x0a\0\0\0\0"].concat(),
+            [
+                SCREEN,
+                PALETTE,
+                b"\x21\xff\x0bNETSCAPE2.0\x04\x01\x02\0\0\0",
+            ]
+            .concat(),
             [SCREEN, PALETTE, FRAME].concat(),
         ];
         for input in cases {

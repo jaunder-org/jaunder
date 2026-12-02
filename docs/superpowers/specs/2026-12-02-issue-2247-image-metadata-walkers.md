@@ -63,18 +63,21 @@ EXIF block is dropped.
   original chunks, so the old restore-after-delete step goes away.
 - **GIF:** copy the header, palettes, image descriptors, LZW data and
   graphic-control extensions. Keep only the `NETSCAPE2.0`, `ANIMEXTS1.0` and
-  `ICCRGBG1` application extensions. Drop comment, plain-text and other
-  application extensions.
-- **WebP:** keep `VP8X ANIM ANMF VP8 VP8L ALPH ICCP`; inside each `ANMF` keep
-  only `ALPH VP8 VP8L` and fix its size. Rewrite `EXIF` (input may carry an
-  `Exif\0\0` prefix; output is a bare TIFF). Drop `XMP ` and unknown chunks. Fix
-  the VP8X EXIF/XMP flag bits and the RIFF size.
+  `ICCRGBG1` application extensions, rebuilt with only their defined sub-blocks
+  (a 4-byte graphic control, a 3-byte loop block; a wrong size rejects). Drop
+  comment, plain-text and other application extensions.
+- **WebP:** keep `VP8X ANIM ANMF VP8 VP8L ALPH ICCP`, with `VP8X` and `ANIM` cut
+  to their defined 10 and 6 bytes; inside each `ANMF` keep only `ALPH VP8 VP8L`
+  and fix its size. Rewrite `EXIF` (input may carry an `Exif\0\0` prefix; output
+  is a bare TIFF). Drop `XMP ` and unknown chunks. Fix the VP8X EXIF/XMP flag
+  bits and the RIFF size.
 - **HEIF:** offsets cannot move, so HEIF is blanked in place rather than
   rebuilt, and the walker bounds what it lets through:
   - Top-level boxes: only `ftyp meta mdat free skip`. Anything else (`moov` in
     sequence brands, `uuid`, …) rejects. `meta` (version 0) may hold only
     `hdlr pitm iloc iinf iref iprp idat dinf grpl`; `xml `, `bxml` and unknown
-    children reject.
+    children reject. `hdlr` must be `pict` and its name is zeroed; `dinf` may
+    hold only self-contained `url ` references.
   - Bytes in `mdat`, `idat`, `free` and `skip` that no `iinf`-declared item
     claims are zeroed in place.
   - Items (`iinf`): image and derived types
@@ -84,9 +87,12 @@ EXIF block is dropped.
   - Properties: `udes` (user description) rejects. Other properties, including
     `colr clap irot ispe hvcC`, are untouched. Unknown properties pass; the ADR
     records this as a remaining exposure.
-  - Exif blanking keeps the 4-byte header offset and the bytes it skips (for
-    example `Exif\0\0`). At 4+offset it writes a TIFF header with an empty IFD0,
-    then zeroes the rest. An offset outside the item rejects.
+  - A metadata item must lie wholly in `mdat`/`idat` and overlap no other
+    metadata item, or the file rejects.
+  - Exif blanking keeps the 4-byte header offset, and a skipped `Exif\0\0`
+    prefix (any other skipped bytes are zeroed). At 4+offset it writes a TIFF
+    header with an empty IFD0, then zeroes the rest. An offset outside the item
+    rejects.
   - XMP blanking writes `<x:xmpmeta xmlns:x="adobe:ns:meta/"/>` padded with
     spaces, or all spaces if the item is too short to hold it.
   - `iloc`: construction method 0 (`mdat`, file offsets) and 1 (`idat`) are
