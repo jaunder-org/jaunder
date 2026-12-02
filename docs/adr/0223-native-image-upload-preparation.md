@@ -3,6 +3,10 @@
 - Status: accepted
 - Date: 2026-10-19
 - Issue: [#1702](https://github.com/jaunder-org/jaunder/issues/1702)
+- Amended: 2026-12-02
+  ([#2244](https://github.com/jaunder-org/jaunder/issues/2244)) — build source
+  moved to the `jaunder-org/exiftool-rs` fork at the same commit; the decision
+  is otherwise unchanged.
 
 ## Context
 
