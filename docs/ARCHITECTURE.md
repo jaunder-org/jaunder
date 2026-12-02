@@ -684,9 +684,16 @@ Details in the testing section.
   102-method list, rejects unknown, missing, and duplicate declarations, and
   rejects production transaction starts that bypass the
   `WriteScope`/`WriteTransaction` composition. It excludes administrative
-  lifecycle work, dialect code, and internal helpers. Callback failure is
-  rollback-confirmed; a failed commit acknowledgement is commit-indeterminate.
-  Typed `MutationOutcome<T>` preserves that algebra through server responses and
+  lifecycle work, dialect code, and internal helpers. `run` holds a pooled
+  connection and issues the transaction's `BEGIN`, `COMMIT` and `ROLLBACK`
+  itself, so the transaction has ended when it returns: a callback failure, a
+  callback panic (which is then resumed) and a rejected `COMMIT` are rolled back
+  first, and a scope dropped mid-transaction closes its connection rather than
+  returning it to the pool. So nothing the callback's caller holds is released
+  while the transaction is open. A failed rollback is reported, recorded as
+  `rollback_unconfirmed`, leaves the callback's error unchanged, and closes the
+  connection. A failed commit acknowledgement is commit-indeterminate. Typed
+  `MutationOutcome<T>` preserves that algebra through server responses and
   client revalidation, while the owning scope span records the bounded outcome.
   SQLite scopes retain `BEGIN IMMEDIATE`; PostgreSQL operations retain their
   required row locks; and the post-tag plus media-reconciliation paths retain
