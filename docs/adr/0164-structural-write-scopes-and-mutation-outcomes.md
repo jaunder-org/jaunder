@@ -109,23 +109,37 @@ changing capability, exclusion or bypass rules. The original 48-method Decision
 above remained the historical record. Current state:
 [Storage](../ARCHITECTURE.md#storage).
 
-## Addendum (2026-12-01): awaited rollback (#2240)
+## Addendum (2026-12-02): a scope ends its transaction before it returns (#2240)
 
-The Decision above let a rejected scope roll back or drop its transaction. A
-drop only queued the rollback on its connection, so a caller could go on, and
-release what it held, with the transaction still open. The durable job runner
-(#2227) needed that release to wait, because a job's outcome could hold a
-resource that had to outlive the transaction. `run` was therefore changed to
-await the rollback before it returned `WriteScopeError::Operation`, for every
-caller. A rollback that failed was reported, left the callback's error
-unchanged, and was recorded as `rollback_unconfirmed` in place of
-`rollback_confirmed`.
+The Decision above let a rejected scope roll back or drop its transaction. With
+sqlx's `Transaction`, a drop only queued the rollback on the connection, which
+went back to the pool, so a caller could go on, and release what it held, with
+the transaction still open. A panic in the callback, a rejected `COMMIT` and a
+cancelled scope all ended that way. The durable job runner (#2227) needed that
+release to wait, because a job's outcome could hold a resource that had to
+outlive the transaction.
 
-Two cases kept the rollback on drop. A panic in the callback unwound past the
-await. A `COMMIT` that the database rejected was still returned as
-`CommitIndeterminate`, as the Decision required, with the rollback of a
-transaction left open by it queued on its connection. Current state:
-[Storage](../ARCHITECTURE.md#storage).
+`run` was therefore changed, for every caller, to hold a pooled connection
+itself and issue `BEGIN IMMEDIATE` (SQLite) or `BEGIN`, `COMMIT` and `ROLLBACK`
+on it, in place of sqlx's `Transaction`. Holding the connection, rather than
+lending it to a `Transaction`, let `run` wait for the end of the transaction on
+every path:
+
+- A callback error was rolled back before `WriteScopeError::Operation` was
+  returned.
+- A panic in the callback was caught, rolled back, then resumed.
+- A rejected `COMMIT` was rolled back, since SQLite keeps the transaction open
+  after a deferred constraint fails it. It was still returned as
+  `CommitIndeterminate`, as the Decision required.
+- A scope dropped with its transaction open closed its connection, instead of
+  returning it to the pool, so the database discarded the transaction.
+
+A rollback that failed was reported, left the callback's error unchanged, was
+recorded as `rollback_unconfirmed` in place of `rollback_confirmed`, and closed
+its connection. Keeping sqlx's `Transaction` and lending it the held connection
+was rejected: `WriteTransaction` would have needed a lifetime parameter, which
+every audited method declared through `async_trait` and `mockall` would have had
+to name. Current state: [Storage](../ARCHITECTURE.md#storage).
 
 <!--
 Shipping an ADR includes updating docs/ARCHITECTURE.md (and CONTEXT.md when
