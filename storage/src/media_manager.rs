@@ -492,12 +492,11 @@ impl MediaManager {
         let (max_file_size, user_quota) = self.get_limits().await?;
         let filename_type = media::detect_content_type(filename);
         let supplied_type = content_type.unwrap_or_else(|| filename_type.clone());
-        let image_labeled = [supplied_type.as_ref(), filename_type.as_ref()]
-            .iter()
-            .any(|mime| {
-                let bytes = mime.as_bytes();
-                bytes.len() >= 6 && bytes[..6].eq_ignore_ascii_case(b"image/")
-            });
+        // A covered-format claim makes non-matching bytes an invalid image;
+        // other labels (SVG, AVIF, …) pass through unparsed.
+        let covered_label = [supplied_type.as_ref(), filename_type.as_ref()]
+            .into_iter()
+            .any(host::image_privacy::is_covered_type);
         let mut attempt = self
             .preparer
             .admit(&self.storage_path)
@@ -520,7 +519,7 @@ impl MediaManager {
                 }
                 attempt.write(chunk)?;
             }
-            let detected = attempt.prepare(if image_labeled { "image/" } else { "application/octet-stream" }).await.map_err(Self::preparation_error)?;
+            let detected = attempt.prepare(if covered_label { "image/" } else { "application/octet-stream" }).await.map_err(Self::preparation_error)?;
             let output = attempt.output();
             let size = std::fs::metadata(output)?.len();
             if size > max_file_size.value().unsigned_abs() {
@@ -531,7 +530,7 @@ impl MediaManager {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(output, std::fs::Permissions::from_mode(0o600))?;
             }
-            // Identity and quota are derived only after native post-read success.
+            // Identity and quota describe only the prepared output.
             let bytes = std::fs::read(output)?;
             let metadata = UploadMetadata {
                 filename: filename.clone(),

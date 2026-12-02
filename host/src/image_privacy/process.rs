@@ -96,8 +96,8 @@ impl UploadPreparer {
             options.mode(0o600);
         }
         let file = options.open(input)?;
-        // The native writer replaces this file, but the enclosing private spool
-        // protects it even if a library temporary inherits a wider umask.
+        // The worker overwrites this file; the enclosing private spool protects
+        // it even if a rewrite inherits a wider umask.
         options.open(&output)?;
         #[cfg(any(test, feature = "test-utils"))]
         if let Some(control) = &self.test_control {
@@ -170,7 +170,7 @@ impl UploadPreparer {
         lease: &mut oneshot::Receiver<()>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> Result<Option<String>, PreparationError> {
-        // One clock includes spawn, edit, post-read, response and process exit.
+        // One clock includes spawn, stripping, response and process exit.
         let deadline = Instant::now() + DEADLINE;
         if *shutdown.borrow() {
             return Err(PreparationError::Stopping);
@@ -563,7 +563,7 @@ mod tests {
                 256,
             ),
             (
-                br#"{"version":1,"result":{"Err":"Verification"}}"#.as_slice(),
+                br#"{"version":1,"result":{"Err":"InvalidImage"}}"#.as_slice(),
                 0,
             ),
             (
@@ -583,24 +583,22 @@ mod tests {
         ));
         assert!(matches!(
             decode_response(
-                br#"{"version":1,"result":{"Err":"Verification"}}"#,
+                br#"{"version":1,"result":{"Err":"InvalidImage"}}"#,
                 ExitStatus::from_raw(256)
             ),
-            Err(PreparationError::Verification)
+            Err(PreparationError::InvalidImage)
         ));
     }
 
     #[test]
-    fn worker_wire_retains_the_underlying_native_io_cause() {
+    fn worker_wire_retains_the_underlying_io_cause() {
         let error = decode_response(
-            br#"{"version":1,"result":{"Err":{"NativeIo":{"kind":"PermissionDenied","os":13}}}}"#,
+            br#"{"version":1,"result":{"Err":{"Io":{"kind":"PermissionDenied","os":13}}}}"#,
             ExitStatus::from_raw(256),
         )
-        .expect_err("native write/check I/O must stay typed");
-        assert!(matches!(error, PreparationError::Native(_)));
+        .expect_err("worker I/O must stay typed");
+        assert!(matches!(error, PreparationError::Io(_)));
         let io = error
-            .source()
-            .unwrap()
             .source()
             .unwrap()
             .downcast_ref::<std::io::Error>()

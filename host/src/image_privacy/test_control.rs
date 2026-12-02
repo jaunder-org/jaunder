@@ -17,7 +17,7 @@ pub enum WorkerTestMode {
     Paused,
     OversizedResponse,
     ExpandedOutput,
-    VerificationFailure,
+    InvalidImage,
 }
 
 pub struct WorkerTestControl {
@@ -66,7 +66,7 @@ impl WorkerTestControl {
                 WorkerTestMode::Paused => b"pause",
                 WorkerTestMode::OversizedResponse => b"oversize",
                 WorkerTestMode::ExpandedOutput => b"expanded-output",
-                WorkerTestMode::VerificationFailure => b"verification-failure",
+                WorkerTestMode::InvalidImage => b"invalid-image",
             },
         )
     }
@@ -139,7 +139,7 @@ fn worker_override_with_pause_release(
             // The owner rejects at the bound by killing this still-live child.
             park_until_released(pause_release)
         }
-        "expanded-output" | "verification-failure" => {
+        "expanded-output" | "invalid-image" => {
             // Fixed fault witnesses in the real child, never alternate production
             // preparation. Expansion is exactly one byte, not a growth search.
             let result = if mode == "expanded-output" {
@@ -150,7 +150,7 @@ fn worker_override_with_pause_release(
                     .write_all(&[0])?;
                 Ok(Some("image/jpeg".to_owned()))
             } else {
-                Err(Failure::Verification)
+                Err(Failure::InvalidImage)
             };
             let succeeded = result.is_ok();
             serde_json::to_writer(&mut *output, &Status { version: 1, result })?;
@@ -204,9 +204,8 @@ mod tests {
     }
 
     #[test]
-    fn output_growth_and_verification_faults_use_the_worker_wire() {
-        for (mode, expected_success) in [("expanded-output", true), ("verification-failure", false)]
-        {
+    fn output_growth_and_invalid_image_faults_use_the_worker_wire() {
+        for (mode, expected_success) in [("expanded-output", true), ("invalid-image", false)] {
             let root = spool();
             set_mode(root.path(), mode);
             std::fs::write(root.path().join("input"), b"private image bytes")
@@ -225,7 +224,7 @@ mod tests {
                 );
                 assert_eq!(status["result"]["Ok"], "image/jpeg");
             } else {
-                assert_eq!(status["result"]["Err"], "Verification");
+                assert_eq!(status["result"]["Err"], "InvalidImage");
             }
         }
     }
@@ -320,7 +319,7 @@ mod tests {
         for mode in [
             WorkerTestMode::OversizedResponse,
             WorkerTestMode::ExpandedOutput,
-            WorkerTestMode::VerificationFailure,
+            WorkerTestMode::InvalidImage,
         ] {
             let control = WorkerTestControl::new(mode);
             let mut before_reap = pin!(control.before_reap());
@@ -338,7 +337,7 @@ mod tests {
             WorkerTestMode::Paused,
             WorkerTestMode::OversizedResponse,
             WorkerTestMode::ExpandedOutput,
-            WorkerTestMode::VerificationFailure,
+            WorkerTestMode::InvalidImage,
         ] {
             let root = spool();
             WorkerTestControl::new(mode)

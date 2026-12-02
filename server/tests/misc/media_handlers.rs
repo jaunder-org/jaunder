@@ -372,9 +372,9 @@ async fn image_cleanup_failure_retains_slot_until_owned_spool_is_removed() {
     );
 }
 
-// guard:no-backend — the actual application worker returns a typed native I/O cause.
+// guard:no-backend — the actual application worker returns a typed I/O cause.
 #[tokio::test]
-async fn image_worker_native_io_failure_retains_source_and_cleans_private_input() {
+async fn image_worker_io_failure_retains_source_and_cleans_private_input() {
     use host::image_privacy::{PreparationError, UploadPreparer};
     use std::error::Error as _;
     let root = TempDir::new().expect("media root");
@@ -386,12 +386,10 @@ async fn image_worker_native_io_failure_retains_source_and_cleans_private_input(
         .prepare("image/jpeg")
         .await
         .expect_err("worker must reject missing input");
-    assert!(matches!(error, PreparationError::Native(_)));
+    assert!(matches!(error, PreparationError::Io(_)));
     let source = error
         .source()
-        .expect("native source")
-        .source()
-        .expect("native I/O cause")
+        .expect("I/O cause")
         .downcast_ref::<std::io::Error>()
         .expect("typed I/O cause");
     assert_eq!(source.kind(), std::io::ErrorKind::NotFound);

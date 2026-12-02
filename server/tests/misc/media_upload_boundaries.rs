@@ -123,7 +123,7 @@ async fn unpublished(
 
 fn web_size_error(status: StatusCode, body: &str) {
     // The typed payload distinguishes the actual size policy from a
-    // native/editor failure, which the status alone does not.
+    // preparation failure, which the status alone does not.
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(body).unwrap(),
@@ -231,18 +231,16 @@ async fn sanitized_output_cap_rejects_a_real_child_output_larger_than_its_admitt
 
 #[apply(backends)]
 #[tokio::test]
-async fn reported_verification_failure_has_no_atompub_publication_or_charge(
-    #[case] backend: Backend,
-) {
+async fn reported_invalid_image_has_no_atompub_publication_or_charge(#[case] backend: Backend) {
     let env = backend.setup().await;
     let root = TempDir::new().unwrap();
-    let control = WorkerTestControl::new(WorkerTestMode::VerificationFailure);
+    let control = WorkerTestControl::new(WorkerTestMode::InvalidImage);
     let preparer =
         UploadPreparer::new_for_test(env!("CARGO_BIN_EXE_jaunder").into(), Arc::clone(&control));
     let app = make_app!(&env, &root; preparer = Arc::clone(&preparer));
     let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
     let (status, body) = upload(&app, &session, false, "rejected.jpg", "image/jpeg", JPEG).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(
         !body.contains(root.path().to_str().unwrap()),
         "private worker path escaped outward"

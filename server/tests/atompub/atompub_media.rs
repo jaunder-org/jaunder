@@ -232,7 +232,7 @@ async fn atompub_image_preparation_serves_sanitized_identity_and_rejects_invalid
         (b"not an image".as_slice(), StatusCode::BAD_REQUEST),
         (
             b"\xff\xd8\xff\xe1\x00\x20broken".as_slice(),
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_REQUEST,
         ),
     ] {
         let response = app
