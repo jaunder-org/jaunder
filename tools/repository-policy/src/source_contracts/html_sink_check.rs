@@ -50,10 +50,11 @@ use crate::source_contracts::ident_gate::{Gate, Report};
 
 /// Source roots scanned recursively for `.rs` files — the production `src` trees,
 /// not the `tests/` integration crates (whose fixtures inject freely). The sinks all
-/// live in `web` today; the roots are the same seven
+/// live in `web` today; the roots are the same eight
 /// [`crate::source_contracts::raw_html_door_check`] polices because the population is defined
 /// by the tree, not by where we expect a sink to appear.
 const POLICED_ROOTS: &[&str] = &[
+    "application/src",
     "common/src",
     "host/src",
     "storage/src",

@@ -47,8 +47,24 @@ application domain types. `web` and `csr` depend on `client`, never the reverse
 from all three, in `macros`
 ([ADR-0062](adr/0062-macros-crate-proc-macro-home.md)).
 
+`application` holds decisions and no effects. It depends on `common` only, never
+on `storage`, `host`, `server`, a database driver or an async runtime, and owns
+the plain input types its modules see. Modules connect through durable state,
+never through in-memory events. Its first module, `feed_publication`, decides
+what happens to a claimed group of feed events as plain `async` Rust over a
+trait of effect methods; whether that shape spreads is
+[#2218](https://github.com/jaunder-org/jaunder/issues/2218)'s decision
+([application core crate](adr/drafts/application-core-crate.md)). The feed
+worker claims and groups the events, then runs the module over the trait
+implementation in `server/src/feed/publication_operations.rs`. The snapshot,
+rendered row and publisher gate pass between steps as typed values, so a ping
+without the gate does not compile. The rest of the order, including holding the
+gate until the group ends, is kept by the module and its tests
+([ADR-0173](adr/0173-publisher-generation-gate.md)).
+
 | Crate          | Target      | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `application`  | host        | Application decisions, one module per workflow, whose effects `server` performs ([application core crate](adr/drafts/application-core-crate.md)).                                                                                                                                                                                                                                                                                                                        |
 | `common`       | host + wasm | Dual-target domain types and operations reached by CSR or another dual-target consumer: validated newtypes including `UtcInstant` over Jiff's `Timestamp`, `ProfferedPassword`, `RenderedHtml`, `PostFormat`, ETag, Org normalization, croner, `BackupSchedule`, and the Syndication Feed grammar (`FeedFormat`, `FeedSurface`, `canonicalize`); its optional host-only `sanitize` capability establishes the `RenderedHtml` invariant without entering the CSR closure. |
 | `storage`      | host        | Storage traits, record types, SQL migrations, and the SQLite/PostgreSQL backends ([ADR-0019](adr/0019-generic-storage-backend-via-dialect.md)).                                                                                                                                                                                                                                                                                                                          |
 | `server`       | host        | The `jaunder` binary: Axum router, CLI, background workers, integration tests.                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -168,10 +184,10 @@ producer sequence is unchanged. The host Rust performance command is retired:
 
 **Package-metadata ownership is deliberately partial.** The root
 `[workspace.package]` owns the version, edition, and license inherited by its
-ten members (`client`, `common`, `csr`, `host`, `macros`, `server`, `storage`,
-`test-support`, `ux-sandbox`, and `web`). The product workspace's Nix packages
-read that version from the root `Cargo.toml`, and the Nix Emacs package reads
-its version from `elisp/jaunder.el`'s `Version:` header
+eleven members (`application`, `client`, `common`, `csr`, `host`, `macros`,
+`server`, `storage`, `test-support`, `ux-sandbox`, and `web`). The product
+workspace's Nix packages read that version from the root `Cargo.toml`, and the
+Nix Emacs package reads its version from `elisp/jaunder.el`'s `Version:` header
 ([Emacs package output](adr/0191-emacs-protocol-client-flake-package-output.md)),
 so none repeats a literal. `tools/performance` is also an implicit root member,
 because `test-support` depends on it by path: it takes the root version in the
@@ -409,7 +425,7 @@ client-validation mapping
   (`storage/src/feed_events.rs:260`) is the reference implementation: one
   batched insert in its caller-owned transaction. Post mutation services call it
   inside the mutation's existing `WriteScope`; the feed worker calls it in
-  `ENQUEUE_CHUNK`-bounded transactions (`server/src/feed/worker.rs:108`), so
+  `ENQUEUE_CHUNK`-bounded transactions (`server/src/feed/worker.rs:136`), so
   batch size is capped by construction
   ([ADR-0092](adr/0092-sqlite-bounded-write-lock-occupancy.md)). Exact Manage
   Posts mutations are the narrow product-driven exception: the confirmed logical
@@ -1234,7 +1250,7 @@ grammar is exactly `FeedFormat`, `FeedSurface`, and `canonicalize`; the
 remaining Syndication Feed types and qualified rendering operations live in
 `host`. `server/src/feed/handlers.rs` serves the cached bytes, and
 `regenerate::feed` rebuilds them. Scheduled posts reach feeds through
-`FeedWorker::go_live_pass` (`server/src/feed/worker.rs:84`): both the
+`FeedWorker::go_live_pass` (`server/src/feed/worker.rs:112`): both the
 steady-state `(last_tick, now]` pass and feed-relative restart catch-up enqueue
 only non-deleted Public Posts after their publication time becomes due
 ([ADR-0027](adr/0027-scheduled-publishing-time-gated-visibility.md)).
