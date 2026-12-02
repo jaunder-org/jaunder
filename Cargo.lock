@@ -2825,7 +2825,7 @@ dependencies = [
 [[package]]
 name = "lettre"
 version = "0.11.24"
-source = "git+https://github.com/jaunder-org/lettre?rev=3e988d4215de802f3c1e34dec80835cb6db899fe#3e988d4215de802f3c1e34dec80835cb6db899fe"
+source = "git+https://github.com/jaunder-org/lettre?rev=0dab75d5fd5a1cdac0416c5b489e315a2b2eff8b#0dab75d5fd5a1cdac0416c5b489e315a2b2eff8b"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
