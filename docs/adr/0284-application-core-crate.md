@@ -1,6 +1,6 @@
-# ADR-DRAFT: Put application decisions in a host-only core crate
+# ADR-0284: Put application decisions in a host-only core crate
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-29
 - Issue: [#2217](https://github.com/jaunder-org/jaunder/issues/2217)
 
@@ -31,11 +31,11 @@ A module's decisions are ordinary functions, `async` where they wait on an
 effect. Each module defines the trait of effects it needs; there is no event or
 effect type shared between modules. A resource one effect returns and another
 needs, such as the publisher gate's guard
-([ADR-0173](../0173-publisher-generation-gate.md)), is an associated type of the
+([ADR-0173](0173-publisher-generation-gate.md)), is an associated type of the
 trait, passed as a value.
 
 `server` implements each trait in a type whose dependencies are constructor
-parameters ([ADR-0016](../0016-dependency-injection-and-appstate.md)). Modules
+parameters ([ADR-0016](0016-dependency-injection-and-appstate.md)). Modules
 connect only through durable state, never through in-memory events.
 
 Whether more workflows move here is decided separately by #2218. This decision

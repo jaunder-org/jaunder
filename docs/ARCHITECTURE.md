@@ -54,17 +54,17 @@ never through in-memory events. Its first module, `feed_publication`, decides
 what happens to a claimed group of feed events as plain `async` Rust over a
 trait of effect methods; whether that shape spreads is
 [#2218](https://github.com/jaunder-org/jaunder/issues/2218)'s decision
-([application core crate](adr/drafts/application-core-crate.md)). The feed
-worker claims and groups the events, then runs the module over the trait
-implementation in `server/src/feed/publication_operations.rs`. The snapshot,
-rendered row and publisher gate pass between steps as typed values, so a ping
-without the gate does not compile. The rest of the order, including holding the
-gate until the group ends, is kept by the module and its tests
+([application core crate](adr/0284-application-core-crate.md)). The feed worker
+claims and groups the events, then runs the module over the trait implementation
+in `server/src/feed/publication_operations.rs`. The snapshot, rendered row and
+publisher gate pass between steps as typed values, so a ping without the gate
+does not compile. The rest of the order, including holding the gate until the
+group ends, is kept by the module and its tests
 ([ADR-0173](adr/0173-publisher-generation-gate.md)).
 
 | Crate          | Target      | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `application`  | host        | Application decisions, one module per workflow, whose effects `server` performs ([application core crate](adr/drafts/application-core-crate.md)).                                                                                                                                                                                                                                                                                                                        |
+| `application`  | host        | Application decisions, one module per workflow, whose effects `server` performs ([application core crate](adr/0284-application-core-crate.md)).                                                                                                                                                                                                                                                                                                                          |
 | `common`       | host + wasm | Dual-target domain types and operations reached by CSR or another dual-target consumer: validated newtypes including `UtcInstant` over Jiff's `Timestamp`, `ProfferedPassword`, `RenderedHtml`, `PostFormat`, ETag, Org normalization, croner, `BackupSchedule`, and the Syndication Feed grammar (`FeedFormat`, `FeedSurface`, `canonicalize`); its optional host-only `sanitize` capability establishes the `RenderedHtml` invariant without entering the CSR closure. |
 | `storage`      | host        | Storage traits, record types, SQL migrations, and the SQLite/PostgreSQL backends ([ADR-0019](adr/0019-generic-storage-backend-via-dialect.md)).                                                                                                                                                                                                                                                                                                                          |
 | `server`       | host        | The `jaunder` binary: Axum router, CLI, background workers, integration tests.                                                                                                                                                                                                                                                                                                                                                                                           |
