@@ -116,6 +116,8 @@ let
     || relative == "server/tests/fixtures/image-privacy/webp-animation-original.webp"
     || relative == "server/tests/fixtures/image-privacy/heic-original.heic"
     || relative == "server/tests/fixtures/image-privacy/hdr-signal.png"
+    || relative == "server/tests/fixtures/image-privacy/jpeg-mpf-trailer-original.jpg"
+    || relative == "server/tests/fixtures/image-privacy/heic-idat-original.heic"
     || pkgs.lib.hasPrefix "server/tests/misc/backup_corpus/" relative;
   coverageSrc =
     # Pure source-filter negative case: excluded auxiliary assets cannot perturb
