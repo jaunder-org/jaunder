@@ -962,14 +962,15 @@ initialization seam and remain individual manager fields; no factory or parts
 bundle is retained. Test-only explicit parts preserve fault-injected ports and
 scopes through the existing test-support boundary. Byte detection governs
 covered image MIME, and hashing/size/quota, public placement and registration
-use only the checked result. The native adapter uses one upstream editor,
-temporarily Git-pinned at `b60a78446730bb7d25fdb367df4e1a7d9cb3c461` (package
-0.12.0). PNG ordinary text/tIME use group removal plus same-write restoration of
-only present Gamma/sRGB controls; fresh reads verify their supported numeric
-gamma and named intent representations. EXIF/XMP removal remains selective. This
-is not image re-encoding or a forensic cleanup policy. Successful removal with
-rendering and encoded-content preservation remains required for every covered
-format; a native capability gap is not an accepted format exclusion. See the
+use only the checked result. The native adapter uses one editor, upstream
+`exiftool-rs` v0.13.0 built from Jaunder's unpatched `jaunder-org/exiftool-rs`
+fork at commit `863f9b8eb47f995eddef657e006e1a22b3a28334`. PNG ordinary
+text/tIME use group removal plus same-write restoration of only present
+Gamma/sRGB controls; fresh reads verify their supported numeric gamma and named
+intent representations. EXIF/XMP removal remains selective. This is not image
+re-encoding or a forensic cleanup policy. Successful removal with rendering and
+encoded-content preservation remains required for every covered format; a native
+capability gap is not an accepted format exclusion. See the
 [private preparation decision](adr/0223-native-image-upload-preparation.md).
 
 A same-executable worker owns two immediate shared slots (503 when busy), one
