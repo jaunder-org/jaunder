@@ -6,6 +6,6 @@
 //! `server` implements, and a `run` that drives them. One that only decides has a
 //! `decide`.
 //!
-//! See docs/adr/drafts/application-core-crate.md.
+//! See docs/adr/0284-application-core-crate.md.
 
 pub mod feed_publication;
