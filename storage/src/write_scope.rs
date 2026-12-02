@@ -48,8 +48,11 @@ impl WriteTransaction {
         Ok(())
     }
 
-    /// Begins the transaction. A connection whose `BEGIN` failed holds no
-    /// transaction, so it goes back to the pool.
+    /// Begins the transaction. The transaction counts as open from the moment
+    /// `BEGIN` is sent: a scope cancelled while `BEGIN` waits for the write lock
+    /// leaves the connection to finish it, so the connection must be closed
+    /// rather than returned to the pool holding the lock. A connection whose
+    /// `BEGIN` failed holds no transaction, so it goes back to the pool.
     async fn begin(&mut self) -> Result<(), sqlx::Error> {
         let statement = match self.connection {
             HeldConnection::Sqlite(_) => "BEGIN IMMEDIATE",
@@ -57,9 +60,10 @@ impl WriteTransaction {
             #[cfg(any(test, feature = "test-utils"))]
             HeldConnection::Mock => "BEGIN",
         };
-        self.execute(statement).await?;
         self.open = true;
-        Ok(())
+        let begun = self.execute(statement).await;
+        self.open = begun.is_ok();
+        begun
     }
 
     async fn commit(&mut self) -> Result<(), sqlx::Error> {
@@ -709,6 +713,64 @@ mod tests {
             .contains(&pid)
     }
 
+    /// Whether `check` comes to hold within ten seconds, asking every 20 ms.
+    async fn eventually<F: Future<Output = bool>>(mut check: impl FnMut() -> F) -> bool {
+        use futures_util::StreamExt;
+        futures_util::stream::iter(0..500)
+            .then(|_| {
+                let checked = check();
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    checked.await
+                }
+            })
+            .any(|held| async move { held })
+            .await
+    }
+
+    // guard:no-backend — SQLite only: its BEGIN IMMEDIATE is what waits for the
+    // write lock, so only SQLite can be cancelled mid-BEGIN this way.
+    #[tokio::test]
+    async fn a_scope_cancelled_while_beginning_leaves_no_transaction_open() {
+        use sqlx::Connection;
+        let backend = Backend::Sqlite;
+        let env = backend.setup().await;
+        let crate::DbConnectOptions::Sqlite(options) = crate::test_support::sqlite_url(&env.base)
+        else {
+            unreachable!("sqlite_url always yields Sqlite")
+        };
+        let mut holder = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        sqlx::raw_sql("BEGIN IMMEDIATE")
+            .execute(&mut holder)
+            .await
+            .unwrap();
+
+        // The scope's BEGIN waits for the lock that `holder` keeps, until the
+        // scope is cancelled.
+        let scope = env.write_scope();
+        let cancelled = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            scope.run(|_| Box::pin(async { Ok::<_, &'static str>(()) })),
+        )
+        .await;
+        assert!(cancelled.is_err(), "the scope waits for the write lock");
+        sqlx::raw_sql("COMMIT").execute(&mut holder).await.unwrap();
+
+        // The cancelled BEGIN may still take the lock before its connection is
+        // closed, so wait for it to be released, and then for long enough that
+        // a BEGIN left running would have taken it again.
+        let released =
+            eventually(|| async { !write_transaction_is_open(backend, &env.base) }).await;
+        assert!(released, "the write lock was not released");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(
+            !write_transaction_is_open(backend, &env.base),
+            "a cancelled BEGIN left a transaction open"
+        );
+    }
+
     /// A callback that reports its connection's backend, if `PostgreSQL`, then
     /// waits until `release` is notified before it succeeds.
     fn report_then_wait(
@@ -752,17 +814,13 @@ mod tests {
 
         // The connection is closed in the background, so wait for it, within a
         // bound. A connection returned to the pool would stay connected.
-        let mut closed = false;
-        for _ in 0..500 {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            closed = !match pid {
+        let closed = eventually(|| async {
+            !match pid {
                 Some(pid) => backend_is_connected(&env.base, pid).await,
                 None => write_transaction_is_open(backend, &env.base),
-            };
-            if closed {
-                break;
             }
-        }
+        })
+        .await;
         assert!(closed, "the cancelled scope's connection was not closed");
 
         // The same callback, released, commits.
