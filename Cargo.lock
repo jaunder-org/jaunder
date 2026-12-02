@@ -1374,9 +1374,9 @@ dependencies = [
 
 [[package]]
 name = "email-encoding"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "420b9da095f052ea597503e39073b5b3c522f7db933fbac202d91d24492693fd"
+checksum = "9f690ae2169f2ceb3f45b28b6fcd8fa16839f2f5c8818546774b9425f5f71004"
 dependencies = [
  "base64 0.23.1",
  "memchr",
@@ -2824,8 +2824,8 @@ dependencies = [
 
 [[package]]
 name = "lettre"
-version = "0.11.23"
-source = "git+https://github.com/jaunder-org/lettre?rev=cb9e5747e5ed4012d41b5ff4bba8dd503fc148e2#cb9e5747e5ed4012d41b5ff4bba8dd503fc148e2"
+version = "0.11.24"
+source = "git+https://github.com/jaunder-org/lettre?rev=0dab75d5fd5a1cdac0416c5b489e315a2b2eff8b#0dab75d5fd5a1cdac0416c5b489e315a2b2eff8b"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5575,7 +5575,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

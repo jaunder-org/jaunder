@@ -5607,5 +5607,5 @@ dependencies = [
 
 [[patch.unused]]
 name = "lettre"
-version = "0.11.23"
-source = "git+https://github.com/jaunder-org/lettre?rev=cb9e5747e5ed4012d41b5ff4bba8dd503fc148e2#cb9e5747e5ed4012d41b5ff4bba8dd503fc148e2"
+version = "0.11.24"
+source = "git+https://github.com/jaunder-org/lettre?rev=0dab75d5fd5a1cdac0416c5b489e315a2b2eff8b#0dab75d5fd5a1cdac0416c5b489e315a2b2eff8b"
