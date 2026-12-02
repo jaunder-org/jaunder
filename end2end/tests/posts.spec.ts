@@ -200,14 +200,15 @@ test("published Org source blocks are distinct and readable on narrow screens", 
     url: "/app",
     ready: '.j-topbar h1:has-text("Home")',
   });
-  const homeCode = page.locator('article.j-post:has-text("Code sample") pre');
+  const homeBody = page.locator(
+    'article.j-post:has-text("Code sample") .j-post-body',
+  );
+  const homeCode = homeBody.locator("pre");
   await expect(homeCode).toContainText("(use-package consult");
   await expect(homeCode.locator('span[class^="j-syn-"]').first()).toBeVisible();
   await expect(homeCode).toHaveCSS("background-color", /.+/);
   await expect(homeCode).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await expectInlineCodeMonospace(
-    page.locator('article.j-post:has-text("Code sample") .j-post-body'),
-  );
+  await expectInlineCodeMonospace(homeBody);
 
   const anonymous = await tracedContext();
   try {
