@@ -178,7 +178,7 @@ async fn replacement_rehearsal_moves_current_references_but_retains_old_public_b
         (
             "legacy.jpg",
             "image/jpeg",
-            include_bytes!("../fixtures/image-privacy/jpeg-original.jpg"),
+            include_bytes!("../../../image-strip/tests/fixtures/jpeg-original.jpg"),
             &[
                 "IFD0:Make",
                 "GPS:GPSLatitude",
@@ -189,7 +189,7 @@ async fn replacement_rehearsal_moves_current_references_but_retains_old_public_b
         (
             "legacy.webp",
             "image/webp",
-            include_bytes!("../fixtures/image-privacy/webp-animation-original.webp"),
+            include_bytes!("../../../image-strip/tests/fixtures/webp-animation-original.webp"),
             &["IFD0:Make", "GPS:GPSLatitude", "XMP-dc:Description"],
         ),
     ];
@@ -394,7 +394,7 @@ async fn replacement_rehearsal_preserves_independent_sharing_and_refuses_legacy_
     let app = make_app!(&env, &root);
     let owner = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
     let other = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
-    let jpeg = include_bytes!("../fixtures/image-privacy/jpeg-original.jpg");
+    let jpeg = include_bytes!("../../../image-strip/tests/fixtures/jpeg-original.jpg");
     let shared = preexisting_image(
         &env,
         root.path(),
@@ -478,7 +478,7 @@ async fn replacement_rehearsal_preserves_independent_sharing_and_refuses_legacy_
         other_usage
     );
     assert_eq!(public_image(&app, &shared).await, jpeg);
-    let webp = include_bytes!("../fixtures/image-privacy/webp-animation-original.webp");
+    let webp = include_bytes!("../../../image-strip/tests/fixtures/webp-animation-original.webp");
     let legacy = preexisting_image(
         &env,
         root.path(),

@@ -20,7 +20,7 @@ use crate::helpers::{
     post_multipart,
 };
 
-const CLEAN_JPEG: &[u8] = include_bytes!("../fixtures/image-privacy/jpeg-clean.jpg");
+const CLEAN_JPEG: &[u8] = include_bytes!("../../../image-strip/tests/fixtures/jpeg-clean.jpg");
 
 #[test]
 fn private_image_worker_rejects_invalid_invocation_before_application_startup() {

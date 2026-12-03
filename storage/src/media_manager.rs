@@ -1324,8 +1324,7 @@ mod tests {
             .expect("canonical instance ID")
     }
 
-    const CLEAN_JPEG: &[u8] =
-        include_bytes!("../../server/tests/fixtures/image-privacy/jpeg-clean.jpg");
+    const CLEAN_JPEG: &[u8] = include_bytes!("../../image-strip/tests/fixtures/jpeg-clean.jpg");
 
     fn test_preparer() -> Arc<UploadPreparer> {
         let executable = PathBuf::from(

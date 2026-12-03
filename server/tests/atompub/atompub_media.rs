@@ -34,12 +34,12 @@ const PNG: &[u8] = &[
 
 #[apply(backends_matrix)]
 #[case::jpeg(
-    include_bytes!("../fixtures/image-privacy/jpeg-original.jpg").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/jpeg-original.jpg").as_slice(),
     "image/jpeg",
     &["IFD0:Make", "IFD0:Artist", "GPS:GPSLatitude", "GPS:GPSLongitude", "ExifIFD:DateTimeOriginal", "ExifIFD:UserComment", "IPTC:Caption-Abstract", "XMP-dc:Description", "IFD1:ThumbnailOffset"]
 )]
 #[case::png(
-    include_bytes!("../fixtures/image-privacy/png-original.png").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/png-original.png").as_slice(),
     "image/png",
     &["IFD0:Make", "IFD0:Artist", "GPS:GPSLatitude", "GPS:GPSLongitude", "PNG:Author", "PNG:Comment", "PNG:XMLcomadobexmp", "PNG:ModifyDate"]
 )]

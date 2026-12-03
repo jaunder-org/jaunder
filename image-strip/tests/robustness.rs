@@ -9,63 +9,54 @@ use image_strip::{Claim, strip};
 const FIXTURES: [(&str, &[u8]); 15] = [
     (
         "jpeg-original",
-        include_bytes!("../fixtures/image-privacy/jpeg-original.jpg"),
+        include_bytes!("fixtures/jpeg-original.jpg"),
     ),
-    (
-        "jpeg-clean",
-        include_bytes!("../fixtures/image-privacy/jpeg-clean.jpg"),
-    ),
+    ("jpeg-clean", include_bytes!("fixtures/jpeg-clean.jpg")),
     (
         "jpeg-mpf-trailer",
-        include_bytes!("../fixtures/image-privacy/jpeg-mpf-trailer-original.jpg"),
+        include_bytes!("fixtures/jpeg-mpf-trailer-original.jpg"),
     ),
-    (
-        "png-original",
-        include_bytes!("../fixtures/image-privacy/png-original.png"),
-    ),
+    ("png-original", include_bytes!("fixtures/png-original.png")),
     (
         "png-color",
-        include_bytes!("../fixtures/image-privacy/png-color-original.png"),
+        include_bytes!("fixtures/png-color-original.png"),
     ),
     (
         "apng-default",
-        include_bytes!("../fixtures/image-privacy/apng-default-original.png"),
+        include_bytes!("fixtures/apng-default-original.png"),
     ),
     (
         "apng-first",
-        include_bytes!("../fixtures/image-privacy/apng-first-original.png"),
+        include_bytes!("fixtures/apng-first-original.png"),
     ),
-    (
-        "hdr-signal",
-        include_bytes!("../fixtures/image-privacy/hdr-signal.png"),
-    ),
+    ("hdr-signal", include_bytes!("fixtures/hdr-signal.png")),
     (
         "gif-animation",
-        include_bytes!("../fixtures/image-privacy/gif-animation-original.gif"),
+        include_bytes!("fixtures/gif-animation-original.gif"),
     ),
     (
         "webp-animation",
-        include_bytes!("../fixtures/image-privacy/webp-animation-original.webp"),
+        include_bytes!("fixtures/webp-animation-original.webp"),
     ),
     (
         "heic-original",
-        include_bytes!("../fixtures/image-privacy/heic-original.heic"),
+        include_bytes!("fixtures/heic-original.heic"),
     ),
     (
         "heic-idat",
-        include_bytes!("../fixtures/image-privacy/heic-idat-original.heic"),
+        include_bytes!("fixtures/heic-idat-original.heic"),
     ),
     (
         "jpeg-gainmap-iso-original",
-        include_bytes!("../fixtures/image-privacy/jpeg-gainmap-iso-original.jpg"),
+        include_bytes!("fixtures/jpeg-gainmap-iso-original.jpg"),
     ),
     (
         "jpeg-gainmap-xmp-original",
-        include_bytes!("../fixtures/image-privacy/jpeg-gainmap-xmp-original.jpg"),
+        include_bytes!("fixtures/jpeg-gainmap-xmp-original.jpg"),
     ),
     (
         "heic-gainmap-density-original",
-        include_bytes!("../fixtures/image-privacy/heic-gainmap-density-original.heic"),
+        include_bytes!("fixtures/heic-gainmap-density-original.heic"),
     ),
 ];
 
@@ -86,8 +77,11 @@ impl SplitMix64 {
         z ^ (z >> 31)
     }
 
+    /// A value in `0..bound`. Every conversion here is lossless for these
+    /// inputs, so no fallback ever applies and the seeded sequence is fixed.
     fn below(&mut self, bound: usize) -> usize {
-        usize::try_from(self.next() % u64::try_from(bound).unwrap()).unwrap()
+        let bound = u64::try_from(bound).unwrap_or(u64::MAX);
+        usize::try_from(self.next() % bound).unwrap_or_default()
     }
 }
 
@@ -99,7 +93,7 @@ fn mutate(original: &[u8], random: &mut SplitMix64) -> Vec<u8> {
         1 => {
             for _ in 0..=random.below(3) {
                 let at = random.below(bytes.len());
-                bytes[at] ^= u8::try_from(random.below(255) + 1).unwrap();
+                bytes[at] ^= u8::try_from(random.below(255) + 1).unwrap_or(1);
             }
         }
         _ => {
@@ -111,8 +105,8 @@ fn mutate(original: &[u8], random: &mut SplitMix64) -> Vec<u8> {
                 8,
                 u32::MAX,
                 u32::MAX / 2,
-                u32::try_from(original.len()).unwrap(),
-                u32::try_from(random.below(1 << 16)).unwrap(),
+                u32::try_from(original.len()).unwrap_or(u32::MAX),
+                u32::try_from(random.below(1 << 16)).unwrap_or_default(),
             ];
             let value = candidates[random.below(candidates.len())];
             let encoded = if random.next().is_multiple_of(2) {
@@ -127,7 +121,6 @@ fn mutate(original: &[u8], random: &mut SplitMix64) -> Vec<u8> {
     bytes
 }
 
-// guard:no-backend — pure in-process walker robustness over committed fixtures.
 #[test]
 fn corrupted_fixtures_reject_or_strip_to_a_fixpoint() {
     let mut random = SplitMix64(0x2247);

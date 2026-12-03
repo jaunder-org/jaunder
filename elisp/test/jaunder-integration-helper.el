@@ -17,7 +17,7 @@
 
 (defconst jaunder-test--image-directory
   (or (getenv "JAUNDER_TEST_IMAGE_DIR")
-      (expand-file-name "../../server/tests/fixtures/image-privacy"
+      (expand-file-name "../../image-strip/tests/fixtures"
                         (file-name-directory load-file-name)))
   "Owned image inputs; the hermetic test composition supplies their store path.")
 

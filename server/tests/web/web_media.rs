@@ -35,7 +35,7 @@ use storage::test_support::{
     Backend, SeedRawPost, backends, backends_matrix, noop_mailer, seed_media,
 };
 
-const CLEAN_JPEG: &[u8] = include_bytes!("../fixtures/image-privacy/jpeg-clean.jpg");
+const CLEAN_JPEG: &[u8] = include_bytes!("../../../image-strip/tests/fixtures/jpeg-clean.jpg");
 
 async fn create_media(
     media: std::sync::Arc<dyn storage::MediaStorage>,
@@ -775,7 +775,7 @@ async fn delete_nested_request_force_can_break_owner_retained_history(#[case] ba
 #[apply(backends)]
 #[tokio::test]
 async fn upload_then_serve_removes_ordinary_jpeg_metadata(#[case] backend: Backend) {
-    let original = include_bytes!("../fixtures/image-privacy/jpeg-original.jpg");
+    let original = include_bytes!("../../../image-strip/tests/fixtures/jpeg-original.jpg");
     let before = jpeg_privacy_tags(original);
     let private_tags = [
         "IFD0:Make",
@@ -940,43 +940,43 @@ async fn upload_then_serve_removes_ordinary_jpeg_metadata(#[case] backend: Backe
 // list of descriptive tags; rendering controls are checked separately.
 #[apply(backends_matrix)]
 #[case::png(
-    include_bytes!("../fixtures/image-privacy/png-original.png").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/png-original.png").as_slice(),
     "image/png", true,
     &["IFD0:Make", "IFD0:Model", "IFD0:Artist", "IFD0:ImageDescription", "IFD0:ModifyDate", "GPS:GPSLatitude", "GPS:GPSLongitude", "PNG:Author", "PNG:Comment", "PNG:XMLcomadobexmp", "PNG:ModifyDate"],
     &[("PNG:ImageWidth", serde_json::json!(32)), ("PNG:ImageHeight", serde_json::json!(24)), ("IFD0:Orientation", serde_json::json!(6)), ("PNG:ColorType", serde_json::json!(6))]
 )]
 #[case::png_color(
-    include_bytes!("../fixtures/image-privacy/png-color-original.png").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/png-color-original.png").as_slice(),
     "image/png", false, &["PNG:Author", "PNG:Comment", "PNG:XMLcomadobexmp", "PNG:ModifyDate", "GPS:GPSLatitude"],
     &[("PNG:Gamma", serde_json::json!(2.2)), ("PNG:SRGBRendering", serde_json::json!(0)), ("IFD0:Orientation", serde_json::json!(6))]
 )]
 #[case::apng_default(
-    include_bytes!("../fixtures/image-privacy/apng-default-original.png").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/apng-default-original.png").as_slice(),
     "image/png", true, &["PNG:Author", "PNG:Comment", "PNG:XMLcomadobexmp", "PNG:ModifyDate", "GPS:GPSLatitude"],
     &[("PNG:AnimationFrames", serde_json::json!(3)), ("PNG:AnimationPlays", serde_json::json!(2)), ("IFD0:Orientation", serde_json::json!(6)), ("PNG:ColorType", serde_json::json!(6))]
 )]
 #[case::apng_first(
-    include_bytes!("../fixtures/image-privacy/apng-first-original.png").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/apng-first-original.png").as_slice(),
     "image/png", true, &["PNG:Author", "PNG:Comment", "PNG:XMLcomadobexmp", "PNG:ModifyDate", "GPS:GPSLatitude"],
     &[("PNG:AnimationFrames", serde_json::json!(3)), ("PNG:AnimationPlays", serde_json::json!(0)), ("IFD0:Orientation", serde_json::json!(6)), ("PNG:ColorType", serde_json::json!(6))]
 )]
 #[case::gif_animation(
-    include_bytes!("../fixtures/image-privacy/gif-animation-original.gif").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/gif-animation-original.gif").as_slice(),
     "image/gif", true, &["File:Comment"],
     &[("GIF:ImageWidth", serde_json::json!(12)), ("GIF:ImageHeight", serde_json::json!(10)), ("GIF:TransparentColor", serde_json::json!(0)), ("GIF:FrameCount", serde_json::json!(3)), ("GIF:AnimationIterations", serde_json::json!(2)), ("GIF:Duration", serde_json::json!(0.35))]
 )]
 #[case::webp_animation(
-    include_bytes!("../fixtures/image-privacy/webp-animation-original.webp").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/webp-animation-original.webp").as_slice(),
     "image/webp", true, &["IFD0:Make", "IFD0:Model", "IFD0:Artist", "IFD0:ImageDescription", "IFD0:ModifyDate", "GPS:GPSLatitude", "GPS:GPSLongitude", "XMP-dc:Description"],
     &[("RIFF:ImageWidth", serde_json::json!(32)), ("RIFF:ImageHeight", serde_json::json!(24)), ("IFD0:Orientation", serde_json::json!(6)), ("RIFF:AnimationLoopCount", serde_json::json!(2)), ("RIFF:Duration", serde_json::json!(0.35)), ("RIFF:BackgroundColor", serde_json::json!("29 19 9 39"))]
 )]
 #[case::heic(
-    include_bytes!("../fixtures/image-privacy/heic-original.heic").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/heic-original.heic").as_slice(),
     "image/heif", false, &["IFD0:Make", "IFD0:Model", "IFD0:Artist", "IFD0:ImageDescription", "ExifIFD:DateTimeOriginal", "GPS:GPSLatitude", "GPS:GPSLongitude", "XMP-dc:Description", "XMP-exif:GPSLatitude", "XMP-exif:GPSLongitude"],
     &[("File:FileType", serde_json::json!("HEIC")), ("File:ImageWidth", serde_json::json!(64)), ("File:ImageHeight", serde_json::json!(64)), ("QuickTime:CleanAperture", serde_json::json!("32 24 -16 -20")), ("QuickTime:ColorPrimaries", serde_json::json!(1)), ("QuickTime:TransferCharacteristics", serde_json::json!(13)), ("QuickTime:MatrixCoefficients", serde_json::json!(6)), ("QuickTime:VideoFullRangeFlag", serde_json::json!(1))]
 )]
 #[case::hdr_signal(
-    include_bytes!("../fixtures/image-privacy/hdr-signal.png").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/hdr-signal.png").as_slice(),
     "image/png", false, &["PNG:Comment"],
     &[("PNG:ImageWidth", serde_json::json!(2)), ("PNG:ImageHeight", serde_json::json!(2)), ("PNG-cICP:ColorPrimaries", serde_json::json!(9)), ("PNG-cICP:TransferCharacteristics", serde_json::json!(16)), ("PNG-cICP:MatrixCoefficients", serde_json::json!(0)), ("PNG-cICP:VideoFullRangeFlag", serde_json::json!(1))]
 )]
@@ -1225,12 +1225,12 @@ const VENDOR_TRAILER: &[u8] = b"FIXTURE-VENDOR-TRAILER";
 // `idat` rather than `mdat`.
 #[apply(backends_matrix)]
 #[case::jpeg_mpf_trailer(
-    include_bytes!("../fixtures/image-privacy/jpeg-mpf-trailer-original.jpg").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/jpeg-mpf-trailer-original.jpg").as_slice(),
     "image/jpeg",
     &["MPF0:NumberOfImages", "MPImage2:PreviewImage", "IFD0:Make", "XMP-dc:Description"]
 )]
 #[case::heic_idat(
-    include_bytes!("../fixtures/image-privacy/heic-idat-original.heic").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/heic-idat-original.heic").as_slice(),
     "image/heif",
     &["IFD0:Make", "GPS:GPSLatitude", "XMP-dc:Description", "XMP-exif:GPSLatitude"]
 )]
@@ -1357,19 +1357,19 @@ fn iso_blocks(bytes: &[u8]) -> Vec<&[u8]> {
 // while private witnesses go.
 #[apply(backends_matrix)]
 #[case::jpeg_gainmap_iso(
-    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-iso-original.jpg").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/jpeg-gainmap-iso-original.jpg").as_slice(),
     "image/jpeg",
     &["APP2:UniformResourceName"],
     &["IFD0:Make", "XMP-dc:Creator"]
 )]
 #[case::jpeg_gainmap_xmp(
-    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-xmp-original.jpg").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/jpeg-gainmap-xmp-original.jpg").as_slice(),
     "image/jpeg",
     &["XMP-hdrgm:Version"],
     &["IFD0:Make", "XMP-dc:Creator"]
 )]
 #[case::heic_gainmap_density(
-    include_bytes!("../fixtures/image-privacy/heic-gainmap-density-original.heic").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/heic-gainmap-density-original.heic").as_slice(),
     "image/heif",
     &["XMP-HDRGainMap:HDRGainMapVersion"],
     &["IFD0:Make", "GPS:GPSLatitude", "XMP-dc:Description", "XMP-exif:GPSLatitude"]
@@ -1422,13 +1422,13 @@ async fn upload_then_serve_keeps_display_size_and_gain_map_metadata(
 // metadata is stripped like the primary's.
 #[apply(backends_matrix)]
 #[case::iso(
-    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-iso-original.jpg").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/jpeg-gainmap-iso-original.jpg").as_slice(),
     &["IFD0:Make"],
     &[],
     false
 )]
 #[case::xmp(
-    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-xmp-original.jpg").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/jpeg-gainmap-xmp-original.jpg").as_slice(),
     &["IFD0:Make", "XMP-xmp:CreatorTool"],
     &["XMP-hdrgm:Version", "XMP-hdrgm:GainMapMax", "XMP-hdrgm:HDRCapacityMax"],
     true

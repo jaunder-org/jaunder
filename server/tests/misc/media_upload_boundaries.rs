@@ -24,7 +24,7 @@ use crate::helpers::{
     post_multipart,
 };
 
-const JPEG: &[u8] = include_bytes!("../fixtures/image-privacy/jpeg-clean.jpg");
+const JPEG: &[u8] = include_bytes!("../../../image-strip/tests/fixtures/jpeg-clean.jpg");
 
 async fn upload(
     app: &Router,

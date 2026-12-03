@@ -2356,7 +2356,6 @@ dependencies = [
  "http-body-util",
  "httpdate",
  "image",
- "image-strip",
  "jiff",
  "leptos",
  "leptos_axum",

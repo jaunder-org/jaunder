@@ -1,5 +1,9 @@
 # Image upload privacy fixtures
 
+These inputs live with the walkers they exercise: `image-strip`'s robustness
+test corrupts every one of them. The server's upload tests, the browser e2e
+suite and the live Emacs tests read the same files from here.
+
 `jpeg-original.jpg` is generated non-personal artwork with planted synthetic
 metadata, admitted as BEFORE data under JAU-1702-RESTART-001. SHA256:
 `944700d5ffc62c63ac6a93f75001bf24ab942ed2734c9e2b640399d4f0c7fc9c`.
