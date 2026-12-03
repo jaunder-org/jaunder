@@ -1,15 +1,15 @@
-# ADR-DRAFT: The host floor admits workspace leaf crates
+# ADR-0285: The host floor admits workspace leaf crates
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-03
 - Issue: [#2247](https://github.com/jaunder-org/jaunder/issues/2247)
 
 ## Context
 
-[ADR-0058](../0058-host-crate-layering.md) made `host` the workspace floor: it
+[ADR-0058](0058-host-crate-layering.md) made `host` the workspace floor: it
 depends on no workspace crate except `common`, so the crate graph stays acyclic
 and `host` never reaches up into `storage` or higher abstractions.
-[ADR-0159](../0159-common-host-target-closure.md) enforced that with a
+[ADR-0159](0159-common-host-target-closure.md) enforced that with a
 cargo-metadata gate that names `common` and build-time `macros` as the only
 allowed workspace edges.
 

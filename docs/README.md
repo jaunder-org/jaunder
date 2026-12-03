@@ -314,6 +314,7 @@ convention). See the Status column below for each ADR's current status.
 | [0282](adr/0282-scheduled-worker-loop.md)                                | Scheduled workers run one at a time on our own loop                                                          | accepted   |
 | [0283](adr/0283-github-delivery-authority.md)                            | GitHub is the delivery plan and ROADMAP is navigation                                                        | accepted   |
 | [0284](adr/0284-application-core-crate.md)                               | Put application decisions in a host-only core crate                                                          | accepted   |
+| [0285](adr/0285-host-floor-admits-workspace-leaves.md)                   | The host floor admits workspace leaf crates                                                                  | accepted   |
 
 <!-- adr-table:end -->
 
