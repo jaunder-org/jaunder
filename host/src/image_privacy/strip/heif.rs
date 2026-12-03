@@ -410,7 +410,7 @@ fn blank_xmp(length: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::super::exif::{EMPTY_TIFF, tests::tiff};
-    use super::{Invalid, XMP_PACKET, strip};
+    use super::{Invalid, XMP_PACKET, blank_exif, blank_xmp, strip};
 
     fn bx(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
         let size = u32::try_from(body.len() + 8).unwrap().to_be_bytes();
@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn short_xmp_becomes_spaces_and_files_without_metadata_pass() {
-        assert_eq!(super::blank_xmp(4), b"    ");
+        assert_eq!(blank_xmp(4), b"    ");
         // Payloads that iloc places but iinf never declares are unclaimed.
         let undeclared = heif(&[infe(1, *b"hvc1", b"")], &[], b"");
         let out = strip(&undeclared).unwrap();
@@ -672,7 +672,7 @@ mod tests {
         let payload = [&[0, 0, 0, 2, b'a', b'b'][..], &EMPTY_TIFF, b"tail"].concat();
         let mut expected = [&[0, 0, 0, 2, 0, 0][..], &EMPTY_TIFF].concat();
         expected.resize(payload.len(), 0);
-        assert_eq!(super::blank_exif(&payload), Ok(expected));
+        assert_eq!(blank_exif(&payload), Ok(expected));
     }
 
     /// Later box versions widen item IDs and counts, `iloc` fields may be

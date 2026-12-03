@@ -4,7 +4,7 @@
 //! generator is a fixed-seed `SplitMix64`, so a failure reproduces exactly.
 use std::time::{Duration, Instant};
 
-use host::image_privacy::Format;
+use host::image_privacy::{Claim, strip};
 
 const FIXTURES: [(&str, &[u8]); 12] = [
     (
@@ -120,16 +120,21 @@ fn mutate(original: &[u8], random: &mut SplitMix64) -> Vec<u8> {
 fn corrupted_fixtures_reject_or_strip_to_a_fixpoint() {
     let mut random = SplitMix64(0x2247);
     for (name, original) in FIXTURES {
-        let format = Format::detect(original).expect("every fixture is a covered format");
-        let clean = format.strip(original).expect("every fixture strips");
-        assert_eq!(format.strip(&clean).as_ref(), Ok(&clean), "{name} fixpoint");
+        let clean = strip(original, Claim::Covered)
+            .expect("every fixture strips")
+            .expect("every fixture is a covered format");
+        assert_eq!(
+            strip(&clean.bytes, Claim::Covered).as_ref(),
+            Ok(&Some(clean)),
+            "{name} fixpoint"
+        );
         for index in 0..MUTANTS_PER_FIXTURE {
             let mutant = mutate(original, &mut random);
             let started = Instant::now();
-            if let Ok(output) = format.strip(&mutant) {
+            if let Ok(Some(output)) = strip(&mutant, Claim::Covered) {
                 assert_eq!(
-                    format.strip(&output).as_ref(),
-                    Ok(&output),
+                    strip(&output.bytes, Claim::Covered).as_ref(),
+                    Ok(&Some(output)),
                     "{name} mutant {index} does not strip to a fixpoint"
                 );
             }

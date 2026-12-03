@@ -71,7 +71,7 @@ fn assert_image_worker_reaped(pid: u32) {
 #[tokio::test(flavor = "current_thread")]
 async fn real_worker_cancellation_and_shutdown_reap_before_cleanup(#[case] cancel: bool) {
     use host::image_privacy::{
-        PreparationError, UploadPreparer, WorkerTestControl, WorkerTestMode,
+        Claim, PreparationError, UploadPreparer, WorkerTestControl, WorkerTestMode,
     };
     let root = TempDir::new().unwrap();
     let control = WorkerTestControl::new(WorkerTestMode::Paused);
@@ -82,7 +82,7 @@ async fn real_worker_cancellation_and_shutdown_reap_before_cleanup(#[case] cance
     let spool = first.output().parent().unwrap().to_path_buf();
     let second = preparer.admit(root.path()).unwrap();
     let mut caller = Some(tokio::spawn(async move {
-        let result = first.prepare("image/jpeg").await;
+        let result = first.prepare(Claim::Covered).await;
         let cleanup = first.finish().await;
         (result, cleanup)
     }));
@@ -131,7 +131,7 @@ async fn real_worker_cancellation_and_shutdown_reap_before_cleanup(#[case] cance
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn real_worker_deadline_uses_thirty_seconds_and_retains_owned_resources() {
     use host::image_privacy::{
-        PreparationError, UploadPreparer, WorkerTestControl, WorkerTestMode,
+        Claim, PreparationError, UploadPreparer, WorkerTestControl, WorkerTestMode,
     };
     let root = TempDir::new().unwrap();
     let control = WorkerTestControl::new(WorkerTestMode::Paused);
@@ -143,7 +143,7 @@ async fn real_worker_deadline_uses_thirty_seconds_and_retains_owned_resources() 
     let second = preparer.admit(root.path()).unwrap();
     let started = tokio::time::Instant::now();
     let caller = tokio::spawn(async move {
-        let result = first.prepare("image/jpeg").await;
+        let result = first.prepare(Claim::Covered).await;
         let cleanup = first.finish().await;
         (result, cleanup)
     });
@@ -189,7 +189,7 @@ async fn real_worker_deadline_uses_thirty_seconds_and_retains_owned_resources() 
 #[tokio::test(flavor = "current_thread")]
 async fn real_worker_crash_retains_exit_status_and_cleans_owned_files() {
     use host::image_privacy::{
-        PreparationError, UploadPreparer, WorkerTestControl, WorkerTestMode,
+        Claim, PreparationError, UploadPreparer, WorkerTestControl, WorkerTestMode,
     };
     use std::os::unix::process::ExitStatusExt;
     let root = TempDir::new().unwrap();
@@ -200,7 +200,7 @@ async fn real_worker_crash_retains_exit_status_and_cleans_owned_files() {
     attempt.write(CLEAN_JPEG).unwrap();
     let spool = attempt.output().parent().unwrap().to_path_buf();
     let caller = tokio::spawn(async move {
-        let result = attempt.prepare("image/jpeg").await;
+        let result = attempt.prepare(Claim::Covered).await;
         let cleanup = attempt.finish().await;
         (result, cleanup)
     });
@@ -224,7 +224,7 @@ async fn real_worker_crash_retains_exit_status_and_cleans_owned_files() {
 #[tokio::test]
 async fn real_worker_response_bound_rejects_and_reaps_before_cleanup() {
     use host::image_privacy::{
-        PreparationError, UploadPreparer, WorkerTestControl, WorkerTestMode,
+        Claim, PreparationError, UploadPreparer, WorkerTestControl, WorkerTestMode,
     };
     let root = TempDir::new().unwrap();
     let control = WorkerTestControl::new(WorkerTestMode::OversizedResponse);
@@ -232,7 +232,7 @@ async fn real_worker_response_bound_rejects_and_reaps_before_cleanup() {
         UploadPreparer::new_for_test(env!("CARGO_BIN_EXE_jaunder").into(), Arc::clone(&control));
     let mut attempt = preparer.admit(root.path()).unwrap();
     attempt.write(CLEAN_JPEG).unwrap();
-    let result = attempt.prepare("image/jpeg").await;
+    let result = attempt.prepare(Claim::Covered).await;
     let pid = control.started().await.unwrap();
     assert!(matches!(result, Err(PreparationError::Protocol)));
     attempt.finish().await.unwrap();
@@ -249,12 +249,12 @@ async fn real_worker_response_bound_rejects_and_reaps_before_cleanup() {
 // guard:no-backend — current-thread scheduling fixes start/stop ordering without sleeps.
 #[tokio::test(flavor = "current_thread")]
 async fn queued_image_preparation_returns_stopping_before_shutdown_waits_for_lease() {
-    use host::image_privacy::{PreparationError, UploadPreparer};
+    use host::image_privacy::{Claim, PreparationError, UploadPreparer};
     let root = TempDir::new().expect("media root");
     let preparer = UploadPreparer::new(env!("CARGO_BIN_EXE_jaunder").into());
     let mut attempt = preparer.admit(root.path()).expect("admitted attempt");
     attempt.write(CLEAN_JPEG).expect("private input");
-    let mut preparing = Box::pin(attempt.prepare("image/jpeg"));
+    let mut preparing = Box::pin(attempt.prepare(Claim::Covered));
     // The current-thread owner cannot run until we yield. This poll queues the
     // start message; stop is made ready before the owner's first selection.
     assert!(futures_util::poll!(&mut preparing).is_pending());
@@ -375,7 +375,7 @@ async fn image_cleanup_failure_retains_slot_until_owned_spool_is_removed() {
 // guard:no-backend — the actual application worker returns a typed I/O cause.
 #[tokio::test]
 async fn image_worker_io_failure_retains_source_and_cleans_private_input() {
-    use host::image_privacy::{PreparationError, UploadPreparer};
+    use host::image_privacy::{Claim, PreparationError, UploadPreparer};
     use std::error::Error as _;
     let root = TempDir::new().expect("media root");
     let preparer = UploadPreparer::new(env!("CARGO_BIN_EXE_jaunder").into());
@@ -383,7 +383,7 @@ async fn image_worker_io_failure_retains_source_and_cleans_private_input() {
     attempt.write(CLEAN_JPEG).expect("private input");
     std::fs::remove_file(attempt.output().with_file_name("input")).expect("inject missing input");
     let error = attempt
-        .prepare("image/jpeg")
+        .prepare(Claim::Covered)
         .await
         .expect_err("worker must reject missing input");
     assert!(matches!(error, PreparationError::Io(_)));

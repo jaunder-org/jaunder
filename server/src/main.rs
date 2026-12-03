@@ -1,4 +1,7 @@
+use std::path::Path;
+
 use clap::Parser;
+use host::image_privacy::{Claim, WORKER_ARGUMENT, run_worker};
 use jaunder::cli::Cli;
 
 fn inherited(name: &str) -> Result<Option<String>, std::env::VarError> {
@@ -29,17 +32,15 @@ async fn main() -> anyhow::Result<()> {
     // Only the metadata-only worker may precede the cheap-KDF guard. This mode
     // cannot open application storage, authenticate, serve HTTP or start logging.
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    if arguments
-        .first()
-        .is_some_and(|arg| arg == host::image_privacy::WORKER_ARGUMENT)
-    {
+    if arguments.first().is_some_and(|arg| arg == WORKER_ARGUMENT) {
         if arguments.len() != 3 {
             anyhow::bail!("invalid private image worker invocation");
         }
-        let mime = arguments[2]
+        let claim = arguments[2]
             .to_str()
-            .ok_or_else(|| anyhow::anyhow!("invalid worker type"))?;
-        if !host::image_privacy::run_worker(std::path::Path::new(&arguments[1]), mime)? {
+            .and_then(Claim::from_arg)
+            .ok_or_else(|| anyhow::anyhow!("invalid worker claim"))?;
+        if !run_worker(Path::new(&arguments[1]), claim)? {
             std::process::exit(1);
         }
         return Ok(());
@@ -622,7 +623,7 @@ mod tests {
         );
     }
 
-    fn serve_runtime_is_ready(path: &std::path::Path) -> anyhow::Result<bool> {
+    fn serve_runtime_is_ready(path: &Path) -> anyhow::Result<bool> {
         #[derive(serde::Deserialize)]
         struct RuntimeAddress {
             port: u16,

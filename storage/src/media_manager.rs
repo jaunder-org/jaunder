@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
-use host::image_privacy::{PreparationError, UploadAttempt, UploadPreparer};
+use host::image_privacy::{Claim, PreparationError, UploadAttempt, UploadPreparer};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::fs;
@@ -492,11 +492,7 @@ impl MediaManager {
         let (max_file_size, user_quota) = self.get_limits().await?;
         let filename_type = media::detect_content_type(filename);
         let supplied_type = content_type.unwrap_or_else(|| filename_type.clone());
-        // A covered-format claim makes non-matching bytes an invalid image;
-        // other labels (SVG, AVIF, …) pass through unparsed.
-        let covered_label = [supplied_type.as_ref(), filename_type.as_ref()]
-            .into_iter()
-            .any(host::image_privacy::is_covered_type);
+        let claim = Claim::from_types([supplied_type.as_ref(), filename_type.as_ref()]);
         let mut attempt = self
             .preparer
             .admit(&self.storage_path)
@@ -519,7 +515,7 @@ impl MediaManager {
                 }
                 attempt.write(chunk)?;
             }
-            let detected = attempt.prepare(if covered_label { "image/" } else { "application/octet-stream" }).await.map_err(Self::preparation_error)?;
+            let detected = attempt.prepare(claim).await.map_err(Self::preparation_error)?;
             let output = attempt.output();
             let size = std::fs::metadata(output)?.len();
             if size > max_file_size.value().unsigned_abs() {

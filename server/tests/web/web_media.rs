@@ -8,7 +8,7 @@ use axum::{
 use server_fn::ServerFn;
 use tempfile::TempDir;
 use tower::ServiceExt;
-use web::media::{Item, MediaDeletion, UsageData};
+use web::media::{Item, MediaDeletion, Upload, UsageData};
 
 use common::pagination::{PageOffset, RowLimit};
 use common::time::UtcInstant;
@@ -799,7 +799,7 @@ async fn upload_then_serve_removes_ordinary_jpeg_metadata(#[case] backend: Backe
     let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
     let (status, body) = post_multipart(
         app.clone(),
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename: "photo.jpg",
             content_type: "image/jpeg",
@@ -879,7 +879,7 @@ async fn upload_then_serve_removes_ordinary_jpeg_metadata(#[case] backend: Backe
     for bytes in [original.as_slice(), served.as_ref()] {
         let (status, body) = post_multipart(
             app.clone(),
-            <web::media::Upload as ServerFn>::PATH,
+            <Upload as ServerFn>::PATH,
             MultipartFile {
                 filename: "photo.jpg",
                 content_type: "image/jpeg",
@@ -903,7 +903,7 @@ async fn upload_then_serve_removes_ordinary_jpeg_metadata(#[case] backend: Backe
     for content_type in ["image/jpeg", "IMAGE/JPEG", "text/plain"] {
         let (status, body) = post_multipart(
             app.clone(),
-            <web::media::Upload as ServerFn>::PATH,
+            <Upload as ServerFn>::PATH,
             MultipartFile {
                 filename: "invalid.jpg",
                 content_type,
@@ -1074,7 +1074,7 @@ async fn upload_then_serve_preserves_image_fidelity(
     let filename = "misleading.jpg";
     let (status, body) = post_multipart(
         app.clone(),
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename,
             content_type: "application/octet-stream",
@@ -1172,7 +1172,7 @@ async fn upload_then_serve_preserves_image_fidelity(
     for bytes in [original, served.as_ref()] {
         let (status, body) = post_multipart(
             app.clone(),
-            <web::media::Upload as ServerFn>::PATH,
+            <Upload as ServerFn>::PATH,
             MultipartFile {
                 filename,
                 content_type: "image/jpeg",
@@ -1262,7 +1262,7 @@ async fn upload_then_serve_drops_previews_trailers_and_idat_metadata(
     let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
     let (status, body) = post_multipart(
         app.clone(),
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename: "photo",
             content_type: "application/octet-stream",
@@ -1328,7 +1328,7 @@ async fn upload_uncovered_input_keeps_bytes_and_supplied_type(#[case] backend: B
     ] {
         let (status, body) = post_multipart(
             app.clone(),
-            <web::media::Upload as ServerFn>::PATH,
+            <Upload as ServerFn>::PATH,
             MultipartFile {
                 filename,
                 content_type,
@@ -1363,7 +1363,7 @@ async fn upload_uncovered_input_keeps_bytes_and_supplied_type(#[case] backend: B
     // A covered-format label claims a raster the bytes are not (#2247).
     let (status, body) = post_multipart(
         app,
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename: "document.pdf",
             content_type: "image/jpeg",
@@ -1392,7 +1392,7 @@ async fn upload_media_stores_file_and_returns_metadata(#[case] backend: Backend)
     // A real writable root so the upload lands on disk (separate from the DB backend).
     let (status, body) = post_multipart(
         app.clone(),
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename: "photo.jpg",
             content_type: "image/jpeg",
@@ -1432,7 +1432,7 @@ async fn upload_media_detects_content_type_when_field_omits_it(#[case] backend: 
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(<web::media::Upload as ServerFn>::PATH)
+                .uri(<Upload as ServerFn>::PATH)
                 .header(
                     header::CONTENT_TYPE,
                     format!("multipart/form-data; boundary={boundary}"),
@@ -1469,7 +1469,7 @@ async fn upload_then_serve_round_trips_a_filename_needing_encoding(#[case] backe
     // `RootRelativeUrl` cannot even represent a raw space (#675).
     let (status, body) = post_multipart(
         app.clone(),
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename: "my photo.jpg",
             content_type: "image/jpeg",
@@ -1554,7 +1554,7 @@ async fn upload_then_serve_survives_a_name_too_long_to_store(#[case] backend: Ba
     let long_name = format!("{}.jpg", "ä".repeat(200));
     let (status, body) = post_multipart(
         app.clone(),
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename: &long_name,
             content_type: "image/jpeg",
@@ -1596,7 +1596,7 @@ async fn upload_media_rejects_unauthenticated_request(#[case] backend: Backend) 
     let app = make_app!(&env, &storage);
     let (status, body) = post_multipart(
         app.clone(),
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename: "photo.jpg",
             content_type: "image/jpeg",
@@ -1625,7 +1625,7 @@ async fn disabled_upload_is_forbidden_without_media_mutation(#[case] backend: Ba
     let cookie = session.cookie();
     let (status, body) = post_multipart(
         app.clone(),
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename: "blocked.png",
             content_type: "image/png",
@@ -1686,7 +1686,7 @@ async fn upload_media_rejects_invalid_filename(#[case] backend: Backend) {
     // BadRequest arm (projected to `WebError::Validation`).
     let (status, body) = post_multipart(
         app.clone(),
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename: "..",
             content_type: "image/jpeg",
@@ -1720,7 +1720,7 @@ async fn upload_media_rejects_oversized_file(#[case] backend: Backend) {
     let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
     let (status, body) = post_multipart(
         app,
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename: "big.jpg",
             content_type: "image/jpeg",
@@ -1778,7 +1778,7 @@ async fn upload_media_rejects_over_quota_file(#[case] backend: Backend) {
     let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
     let (status, body) = post_multipart(
         app,
-        <web::media::Upload as ServerFn>::PATH,
+        <Upload as ServerFn>::PATH,
         MultipartFile {
             filename: "big.jpg",
             content_type: "image/jpeg",
@@ -1845,7 +1845,7 @@ async fn upload_media_rejects_missing_file_field(#[case] backend: Backend) {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(<web::media::Upload as ServerFn>::PATH)
+                .uri(<Upload as ServerFn>::PATH)
                 .header(
                     header::CONTENT_TYPE,
                     format!("multipart/form-data; boundary={boundary}"),

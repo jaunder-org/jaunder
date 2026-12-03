@@ -2,7 +2,9 @@
 //! `eXIf` shrinks to Orientation. Text, time and unknown ancillary chunks are
 //! dropped. An unknown critical chunk could change decoding, so it rejects
 //! rather than being dropped or copied.
-use super::exif;
+use crc32fast::Hasher;
+
+use super::exif::orientation_only;
 use super::reader::{Invalid, Reader};
 
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -27,7 +29,7 @@ pub(super) fn strip(input: &[u8]) -> Result<Vec<u8>, Invalid> {
             return Err(Invalid);
         }
         if &kind == b"eXIf" {
-            if let Some(tiff) = exif::orientation_only(data)? {
+            if let Some(tiff) = orientation_only(data)? {
                 chunk(&mut out, kind, &tiff)?;
             }
         } else if KEPT.contains(&&kind) {
@@ -42,7 +44,7 @@ pub(super) fn strip(input: &[u8]) -> Result<Vec<u8>, Invalid> {
 }
 
 fn checksum(kind: [u8; 4], data: &[u8]) -> u32 {
-    let mut hasher = crc32fast::Hasher::new();
+    let mut hasher = Hasher::new();
     hasher.update(&kind);
     hasher.update(data);
     hasher.finalize()
@@ -62,7 +64,7 @@ fn chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) -> Result<(), Invalid> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::exif::tests::tiff;
+    use super::super::exif::{EMPTY_TIFF, orientation_only, tests::tiff};
     use super::{Invalid, SIGNATURE, chunk, strip};
 
     fn png(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
@@ -92,7 +94,7 @@ mod tests {
         ]);
         let trailing = [input.as_slice(), b"after end"].concat();
         let out = strip(&trailing).unwrap();
-        let rebuilt = super::exif::orientation_only(&exif).unwrap().unwrap();
+        let rebuilt = orientation_only(&exif).unwrap().unwrap();
         assert_eq!(
             out,
             png(&[
@@ -111,7 +113,7 @@ mod tests {
 
     #[test]
     fn orientation_free_exif_is_dropped() {
-        let input = png(&[(b"eXIf", &super::exif::EMPTY_TIFF), (b"IEND", b"")]);
+        let input = png(&[(b"eXIf", &EMPTY_TIFF), (b"IEND", b"")]);
         assert_eq!(strip(&input), Ok(png(&[(b"IEND", b"")])));
     }
 

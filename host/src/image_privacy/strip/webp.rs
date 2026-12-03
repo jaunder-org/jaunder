@@ -2,7 +2,7 @@
 //! bitstream and alpha inside each animation frame; `EXIF` shrinks to
 //! Orientation. `XMP ` and unknown chunks are dropped, then the VP8X feature
 //! flags and RIFF size are made to describe what remains.
-use super::exif;
+use super::exif::orientation_only;
 use super::reader::{Invalid, Reader};
 
 const EXIF_FLAG: u8 = 0x08;
@@ -35,7 +35,7 @@ pub(super) fn strip(input: &[u8]) -> Result<Vec<u8>, Invalid> {
             b"ANMF" => put(&mut out, kind, &frame(data)?)?,
             b"EXIF" => {
                 let tiff = data.strip_prefix(b"Exif\0\0").unwrap_or(data);
-                if let Some(tiff) = exif::orientation_only(tiff)? {
+                if let Some(tiff) = orientation_only(tiff)? {
                     has_exif = true;
                     put(&mut out, kind, &tiff)?;
                 }
@@ -89,7 +89,7 @@ fn put(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) -> Result<(), Invalid> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::exif::tests::tiff;
+    use super::super::exif::{EMPTY_TIFF, orientation_only, tests::tiff};
     use super::{Invalid, put, strip};
 
     fn webp(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
@@ -128,9 +128,7 @@ mod tests {
         ]);
         let trailing = [input.as_slice(), b"after riff"].concat();
         let out = strip(&trailing).unwrap();
-        let rebuilt = super::exif::orientation_only(&tiff(true, 6))
-            .unwrap()
-            .unwrap();
+        let rebuilt = orientation_only(&tiff(true, 6)).unwrap().unwrap();
         let mut flags = VP8X;
         flags[0] = 0x3A;
         assert_eq!(
@@ -148,11 +146,7 @@ mod tests {
 
     #[test]
     fn orientation_free_exif_clears_the_flag() {
-        let input = webp(&[
-            (b"VP8X", &VP8X),
-            (b"EXIF", &super::super::exif::EMPTY_TIFF),
-            (b"VP8 ", b"bits"),
-        ]);
+        let input = webp(&[(b"VP8X", &VP8X), (b"EXIF", &EMPTY_TIFF), (b"VP8 ", b"bits")]);
         let mut flags = VP8X;
         flags[0] = 0x32;
         assert_eq!(

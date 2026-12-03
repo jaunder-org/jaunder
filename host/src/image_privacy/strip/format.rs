@@ -1,16 +1,8 @@
-//! The covered raster formats, recognised by their bytes alone. An author's
-//! filename or supplied type only decides whether unrecognised bytes reject.
+//! The covered raster formats, recognised by their bytes alone.
+use std::ops::Range;
+
 use super::reader::Invalid;
 use super::{gif, heif, jpeg, png, webp};
-
-const COVERED_TYPES: [&str; 6] = [
-    "image/jpeg",
-    "image/png",
-    "image/gif",
-    "image/webp",
-    "image/heic",
-    "image/heif",
-];
 
 /// HEIF still-image major brands. AVIF lists `mif1` only as a compatible
 /// brand, so it stays outside this policy.
@@ -26,9 +18,11 @@ pub enum Format {
 }
 
 impl Format {
+    pub const ALL: [Self; 5] = [Self::Jpeg, Self::Png, Self::Gif, Self::WebP, Self::Heif];
+
     #[must_use]
     pub fn detect(bytes: &[u8]) -> Option<Self> {
-        let at = |range: std::ops::Range<usize>| bytes.get(range).unwrap_or_default();
+        let at = |range: Range<usize>| bytes.get(range).unwrap_or_default();
         if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
             Some(Self::Jpeg)
         } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -72,19 +66,9 @@ impl Format {
     }
 }
 
-/// Whether a supplied or filename-derived type claims a covered format, so
-/// bytes that are not one must reject rather than pass through.
-#[must_use]
-pub fn is_covered_type(mime: &str) -> bool {
-    let essence = mime.split(';').next().unwrap_or_default().trim();
-    COVERED_TYPES
-        .iter()
-        .any(|covered| essence.eq_ignore_ascii_case(covered))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Format, is_covered_type};
+    use super::Format;
 
     #[test]
     fn detects_covered_formats_by_magic_only() {
@@ -106,35 +90,15 @@ mod tests {
 
     #[test]
     fn every_format_names_its_mime_and_rejects_foreign_bytes() {
-        for (format, mime) in [
-            (Format::Jpeg, "image/jpeg"),
-            (Format::Png, "image/png"),
-            (Format::Gif, "image/gif"),
-            (Format::WebP, "image/webp"),
-            (Format::Heif, "image/heif"),
-        ] {
+        for (format, mime) in Format::ALL.into_iter().zip([
+            "image/jpeg",
+            "image/png",
+            "image/gif",
+            "image/webp",
+            "image/heif",
+        ]) {
             assert_eq!(format.mime(), mime);
             assert!(format.strip(b"\x01not this format").is_err());
-        }
-    }
-
-    #[test]
-    fn covered_labels_ignore_case_and_parameters() {
-        for covered in [
-            "image/jpeg",
-            "IMAGE/JPEG",
-            "image/heic; q=1",
-            " image/webp ",
-        ] {
-            assert!(is_covered_type(covered), "{covered}");
-        }
-        for other in [
-            "image/svg+xml",
-            "image/avif",
-            "application/octet-stream",
-            "",
-        ] {
-            assert!(!is_covered_type(other), "{other}");
         }
     }
 }

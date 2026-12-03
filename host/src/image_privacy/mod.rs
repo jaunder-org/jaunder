@@ -10,7 +10,7 @@ mod wire;
 
 pub use native::{WORKER_ARGUMENT, run_worker};
 pub use process::{UploadAttempt, UploadPreparer};
-pub use strip::{Format, Invalid, is_covered_type};
+pub use strip::{Claim, Invalid, Stripped, strip};
 #[cfg(any(test, feature = "test-utils"))]
 pub use test_control::{READY_FILE, WorkerTestControl, WorkerTestMode};
 pub use wire::PreparationError;

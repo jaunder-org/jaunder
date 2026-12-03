@@ -3,7 +3,7 @@
 //! and COM is dropped, wherever it appears (progressive files may interleave
 //! segments between scans), and output ends at the first EOI, so MPF previews,
 //! gain maps and vendor trailers never survive.
-use super::exif;
+use super::exif::orientation_only;
 use super::reader::{Invalid, Reader};
 
 const EXIF: &[u8] = b"Exif\0\0";
@@ -49,7 +49,7 @@ fn keep(marker: u8, payload: &[u8]) -> Result<Option<Vec<u8>>, Invalid> {
     Ok(match marker {
         0xE0 => jfif(payload),
         0xE1 => match payload.strip_prefix(EXIF) {
-            Some(tiff) => exif::orientation_only(tiff)?.map(|tiff| [EXIF, &tiff].concat()),
+            Some(tiff) => orientation_only(tiff)?.map(|tiff| [EXIF, &tiff].concat()),
             None => None,
         },
         0xE2 if payload.starts_with(b"ICC_PROFILE\0") => Some(payload.to_vec()),

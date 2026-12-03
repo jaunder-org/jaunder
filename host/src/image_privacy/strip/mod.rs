@@ -8,8 +8,10 @@ mod gif;
 mod heif;
 mod jpeg;
 mod png;
+mod policy;
 mod reader;
 mod webp;
 
-pub use format::{Format, is_covered_type};
+pub(super) use format::Format;
+pub use policy::{Claim, Stripped, strip};
 pub use reader::Invalid;

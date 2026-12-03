@@ -14,6 +14,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
 
 use super::native::WORKER_ARGUMENT;
+use super::strip::{Claim, Format};
 use super::wire::{PreparationError, Status, private_io};
 
 const RESPONSE_LIMIT: u64 = 128 * 1024;
@@ -126,9 +127,9 @@ impl UploadPreparer {
                 _ = &mut lease_rx => None,
                 start = start_rx => start.ok(),
             };
-            if let Some(mime) = job {
+            if let Some(claim) = job {
                 let prepared = owner
-                    .process(spool.path(), mime, &mut lease_rx, &mut shutdown)
+                    .process(spool.path(), claim, &mut lease_rx, &mut shutdown)
                     .await;
                 let succeeded = prepared.is_ok();
                 if let Some(sender) = result_tx.take() {
@@ -166,7 +167,7 @@ impl UploadPreparer {
     async fn process(
         &self,
         spool: &Path,
-        mime: String,
+        claim: Claim,
         lease: &mut oneshot::Receiver<()>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> Result<Option<String>, PreparationError> {
@@ -178,7 +179,7 @@ impl UploadPreparer {
         let mut child = Command::new(&self.executable)
             .arg(WORKER_ARGUMENT)
             .arg(spool)
-            .arg(mime)
+            .arg(claim.arg())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -413,17 +414,9 @@ fn decode_response(
     }
     match (exit.success(), status.result) {
         (true, Ok(mime))
-            if mime.as_deref().is_none_or(|value| {
-                matches!(
-                    value,
-                    "image/jpeg"
-                        | "image/png"
-                        | "image/gif"
-                        | "image/webp"
-                        | "image/heic"
-                        | "image/heif"
-                )
-            }) =>
+            if mime
+                .as_deref()
+                .is_none_or(|value| Format::ALL.iter().any(|format| format.mime() == value)) =>
         {
             Ok(mime)
         }
@@ -434,7 +427,7 @@ fn decode_response(
 
 pub struct UploadAttempt {
     file: Option<std::fs::File>,
-    start: Option<oneshot::Sender<String>>,
+    start: Option<oneshot::Sender<Claim>>,
     lease: Option<oneshot::Sender<()>>,
     result: Option<oneshot::Receiver<Result<Option<String>, PreparationError>>>,
     done: Option<oneshot::Receiver<io::Result<()>>>,
@@ -468,14 +461,14 @@ impl UploadAttempt {
     ///
     /// Returns the worker's typed processing failure, or a protocol/stopping error
     /// if the owned worker cannot complete a valid response.
-    pub async fn prepare(&mut self, mime: &str) -> Result<Option<String>, PreparationError> {
+    pub async fn prepare(&mut self, claim: Claim) -> Result<Option<String>, PreparationError> {
         if let Some(mut file) = self.file.take() {
             file.flush()?;
         }
         self.start
             .take()
             .ok_or(PreparationError::Protocol)?
-            .send(mime.to_owned())
+            .send(claim)
             .map_err(|_| PreparationError::Stopping)?;
         self.result
             .take()
@@ -518,9 +511,10 @@ impl Drop for UploadAttempt {
 #[cfg(all(test, unix))]
 mod tests {
     use super::{
-        PreparationError, UploadAttempt, UploadPreparer, decode_response, initial_reap_state,
-        join_finalizations, preserve_first_reap_failure, preserve_primary_after_reap,
-        reap_until_exit, reap_wait_result, report_unobserved_cleanup_if_needed,
+        Claim, PreparationError, UploadAttempt, UploadPreparer, decode_response,
+        initial_reap_state, join_finalizations, preserve_first_reap_failure,
+        preserve_primary_after_reap, reap_until_exit, reap_wait_result,
+        report_unobserved_cleanup_if_needed,
     };
     use std::error::Error as _;
     use std::os::unix::process::ExitStatusExt;
@@ -691,7 +685,7 @@ mod tests {
         let error = preparer
             .process(
                 std::path::Path::new("unused spool"),
-                "image/jpeg".into(),
+                Claim::Covered,
                 &mut lease,
                 &mut shutdown,
             )
@@ -937,6 +931,6 @@ mod tests {
             output: std::path::PathBuf::new(),
             stopping: tokio::sync::watch::channel(false).1,
         };
-        assert_eq!(attempt.prepare("image/jpeg").await.unwrap(), None);
+        assert_eq!(attempt.prepare(Claim::Covered).await.unwrap(), None);
     }
 }
