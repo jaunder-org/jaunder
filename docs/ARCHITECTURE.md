@@ -71,6 +71,7 @@ group ends, is kept by the module and its tests
 | `web`          | host + wasm | Leptos components and `#[server]` functions — the UI and its server halves, split host/wasm at the file level ([ADR-0070](adr/0070-web-vertical-wasm-only-component-files.md)).                                                                                                                                                                                                                                                                                          |
 | `csr`          | wasm        | The client-side-rendering entry point: mounts `web` in the browser ([ADR-0041](adr/0041-public-projector-and-csr-client.md)).                                                                                                                                                                                                                                                                                                                                            |
 | `host`         | host        | Strictly-host-focused shared code: error carrier, capture dir, auth/token parsing, `Password`/`StoredPasswordHash` and hash operations, rendering/`RenderOutput`/media extraction/ETag construction, AtomPub wholesale, host-only Syndication Feed machinery, `SiteConfigKey`/`UserConfigKey`, invites, process telemetry, metrics, and SMTP relay configuration.                                                                                                        |
+| `image-strip`  | host        | Upload metadata removal: I/O-free per-format container walkers behind `strip` and its covered `Claim`, run by `host`'s preparation worker ([private preparation decision](adr/0223-native-image-upload-preparation.md)).                                                                                                                                                                                                                                                 |
 | `client`       | host + wasm | Browser infrastructure: `localStorage`, dialogs, DOM/file-upload glue, reactive revalidation, CSR performance marks, and bounded client telemetry ([ADR-0069](adr/0069-client-crate-wasm-only-home.md)).                                                                                                                                                                                                                                                                 |
 | `macros`       | build-time  | The workspace's proc-macro home: newtype, `text_enum`, sqlx-bridge and server-fn derives ([ADR-0062](adr/0062-macros-crate-proc-macro-home.md)).                                                                                                                                                                                                                                                                                                                         |
 | `test-support` | host        | A seed binary linking `storage` for out-of-process e2e seeding ([ADR-0046](adr/0046-test-support-seed-binary.md)).                                                                                                                                                                                                                                                                                                                                                       |
@@ -969,15 +970,16 @@ initialization seam and remain individual manager fields; no factory or parts
 bundle is retained. Test-only explicit parts preserve fault-injected ports and
 scopes through the existing test-support boundary. Byte detection governs
 covered image MIME, and hashing/size/quota, public placement and registration
-use only the checked result. The native adapter uses one editor, upstream
-`exiftool-rs` v0.13.0 built from Jaunder's unpatched `jaunder-org/exiftool-rs`
-fork at commit `863f9b8eb47f995eddef657e006e1a22b3a28334`. PNG ordinary
-text/tIME use group removal plus same-write restoration of only present
-Gamma/sRGB controls; fresh reads verify their supported numeric gamma and named
-intent representations. EXIF/XMP removal remains selective. This is not image
-re-encoding or a forensic cleanup policy. Successful removal with rendering and
-encoded-content preservation remains required for every covered format; a native
-capability gap is not an accepted format exclusion. See the
+use only the stripped result. In-tree container walkers, one per covered format
+(JPEG, PNG, GIF, WebP, HEIF), live in the I/O-free `image-strip` crate and copy
+only kept image and rendering parts byte for byte. They rebuild EXIF as
+Orientation and display-size tags only, and keep JPEG gain maps (regenerated MPF
+index, ISO 21496-1 blocks and gain-map-only XMP), which browsers use to size and
+HDR-render the image. They rewrite HEIF Exif/XMP items in place. Any structure
+they cannot account for rejects as an invalid image. Unrecognised bytes reject
+only under a covered supplied or filename type; SVG, AVIF and other uncovered
+input pass through unparsed. This is not image re-encoding or a forensic cleanup
+policy, and the accepted simplifications are listed in the
 [private preparation decision](adr/0223-native-image-upload-preparation.md).
 
 A same-executable worker owns two immediate shared slots (503 when busy), one
@@ -5744,14 +5746,17 @@ reached by CSR or another dual-target consumer, while `host` owns the unconsumed
 `common` machinery; this does not make all server- or storage-only code `host`
 code. `client` is the browser-infrastructure peer
 ([ADR-0069](adr/0069-client-crate-wasm-only-home.md)). `host` has no runtime
-workspace dependency other than `common`; `macros` is its existing build-time
-exception. Two optional `common` capabilities are deliberate host-only
-exceptions to its otherwise dual-target dependency purity: `common/sqlx`,
-required by orphan-rule trait ownership, and `common/sanitize`, which keeps
-`ammonia` behind the host rendering path. External dependencies remain allowed.
-A cargo-metadata gate enforces the host invariant and rejects `common/sqlx` in
-the exact target/feature-resolved CSR closure. That closure is also expected to
-omit `common/sanitize` and `ammonia`; the wasm build and size gate exercise the
+workspace dependency other than `common` and workspace leaf crates such as
+`macros` and `image-strip`, which have no runtime workspace dependency of their
+own
+([host floor admits leaves](adr/drafts/host-floor-admits-workspace-leaves.md)).
+Two optional `common` capabilities are deliberate host-only exceptions to its
+otherwise dual-target dependency purity: `common/sqlx`, required by orphan-rule
+trait ownership, and `common/sanitize`, which keeps `ammonia` behind the host
+rendering path. External dependencies remain allowed. A cargo-metadata gate
+enforces the host invariant and rejects `common/sqlx` in the exact
+target/feature-resolved CSR closure. That closure is also expected to omit
+`common/sanitize` and `ammonia`; the wasm build and size gate exercise the
 resulting browser artifact. The graph gate cannot classify an external
 dependency's semantics, so review owns keeping sanitization host-only. The
 `macros` proc-macro crate is orthogonal to that runtime trio — build-time

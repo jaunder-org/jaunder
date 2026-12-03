@@ -1,4 +1,8 @@
+use std::path::Path;
+
+use anyhow::{Result, anyhow, bail};
 use clap::Parser;
+use host::image_privacy::{Claim, WORKER_ARGUMENT, run_worker};
 use jaunder::cli::Cli;
 
 fn inherited(name: &str) -> Result<Option<String>, std::env::VarError> {
@@ -25,21 +29,19 @@ fn telemetry_config(verbose: bool) -> host::telemetry::TelemetryConfig {
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> Result<()> {
     // Only the metadata-only worker may precede the cheap-KDF guard. This mode
     // cannot open application storage, authenticate, serve HTTP or start logging.
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    if arguments
-        .first()
-        .is_some_and(|arg| arg == host::image_privacy::WORKER_ARGUMENT)
-    {
+    if arguments.first().is_some_and(|arg| arg == WORKER_ARGUMENT) {
         if arguments.len() != 3 {
-            anyhow::bail!("invalid private image worker invocation");
+            bail!("invalid private image worker invocation");
         }
-        let mime = arguments[2]
+        let claim = arguments[2]
             .to_str()
-            .ok_or_else(|| anyhow::anyhow!("invalid worker type"))?;
-        if !host::image_privacy::run_worker(std::path::Path::new(&arguments[1]), mime)? {
+            .and_then(Claim::from_arg)
+            .ok_or_else(|| anyhow!("invalid worker claim"))?;
+        if !run_worker(Path::new(&arguments[1]), claim)? {
             std::process::exit(1);
         }
         return Ok(());
@@ -65,7 +67,7 @@ async fn main() -> anyhow::Result<()> {
 /// # Errors
 ///
 /// Returns an error if the command execution fails.
-pub async fn run(cli: Cli) -> anyhow::Result<()> {
+pub async fn run(cli: Cli) -> Result<()> {
     let Some(command) = cli.command else {
         // `jaunder` with no subcommand is not runnable — re-parse to trigger
         // clap's built-in help/usage, which prints and exits.
@@ -106,6 +108,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Error;
     use common::test_support::{parse_email, parse_session_label};
     use host::config_key::SiteConfigKey;
     use jaunder::cli::{
@@ -491,7 +494,7 @@ mod tests {
         let ready = async {
             loop {
                 if serve_runtime_is_ready(&runtime_path)? {
-                    return Ok::<(), anyhow::Error>(());
+                    return Ok::<(), Error>(());
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }
@@ -622,7 +625,7 @@ mod tests {
         );
     }
 
-    fn serve_runtime_is_ready(path: &std::path::Path) -> anyhow::Result<bool> {
+    fn serve_runtime_is_ready(path: &Path) -> Result<bool> {
         #[derive(serde::Deserialize)]
         struct RuntimeAddress {
             port: u16,
@@ -673,7 +676,7 @@ mod tests {
         let ready = async {
             loop {
                 if serve_runtime_is_ready(&runtime_path)? {
-                    return Ok::<(), anyhow::Error>(());
+                    return Ok::<(), Error>(());
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }

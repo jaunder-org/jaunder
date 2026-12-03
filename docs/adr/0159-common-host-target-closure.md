@@ -83,3 +83,10 @@ decision claims no bundle-size benefit.
   [ADR-0112](0112-role-tagged-site-urls.md) remain historical records; their
   dated notes identify the current ownership. The current view is
   [ARCHITECTURE.md](../ARCHITECTURE.md).
+
+> **Annotation (2026-12-03).** As of #2247, the host-floor check also admitted
+> workspace leaf crates, which have no runtime workspace dependency of their own
+> ([host floor admits leaves](drafts/host-floor-admits-workspace-leaves.md)).
+> `macros` qualified as such a leaf, so its separate exception was retired. The
+> CSR closure invariant was unchanged. Current ownership:
+> [ARCHITECTURE.md](../ARCHITECTURE.md).

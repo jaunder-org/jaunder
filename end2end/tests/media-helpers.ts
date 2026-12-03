@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 
 export const imageFixtureDirectory =
   process.env.JAUNDER_TEST_IMAGE_DIR ??
-  resolve(__dirname, "../../server/tests/fixtures/image-privacy");
+  resolve(__dirname, "../../image-strip/tests/fixtures");
 // This is an already-clean INPUT, not a golden output of the native editor.
 // Read only during a test: hermetic census imports run before fixture binding.
 export function cleanImage(): Buffer {

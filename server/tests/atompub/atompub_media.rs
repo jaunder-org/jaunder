@@ -34,12 +34,12 @@ const PNG: &[u8] = &[
 
 #[apply(backends_matrix)]
 #[case::jpeg(
-    include_bytes!("../fixtures/image-privacy/jpeg-original.jpg").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/jpeg-original.jpg").as_slice(),
     "image/jpeg",
     &["IFD0:Make", "IFD0:Artist", "GPS:GPSLatitude", "GPS:GPSLongitude", "ExifIFD:DateTimeOriginal", "ExifIFD:UserComment", "IPTC:Caption-Abstract", "XMP-dc:Description", "IFD1:ThumbnailOffset"]
 )]
 #[case::png(
-    include_bytes!("../fixtures/image-privacy/png-original.png").as_slice(),
+    include_bytes!("../../../image-strip/tests/fixtures/png-original.png").as_slice(),
     "image/png",
     &["IFD0:Make", "IFD0:Artist", "GPS:GPSLatitude", "GPS:GPSLongitude", "PNG:Author", "PNG:Comment", "PNG:XMLcomadobexmp", "PNG:ModifyDate"]
 )]
@@ -232,7 +232,7 @@ async fn atompub_image_preparation_serves_sanitized_identity_and_rejects_invalid
         (b"not an image".as_slice(), StatusCode::BAD_REQUEST),
         (
             b"\xff\xd8\xff\xe1\x00\x20broken".as_slice(),
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_REQUEST,
         ),
     ] {
         let response = app

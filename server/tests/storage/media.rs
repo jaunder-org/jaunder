@@ -23,7 +23,7 @@ use storage::{
     perform_post_creation_with_media_ownership,
 };
 
-const CLEAN_JPEG: &[u8] = include_bytes!("../fixtures/image-privacy/jpeg-clean.jpg");
+const CLEAN_JPEG: &[u8] = include_bytes!("../../../image-strip/tests/fixtures/jpeg-clean.jpg");
 
 struct LocalMediaResolver;
 

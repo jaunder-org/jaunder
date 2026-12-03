@@ -919,6 +919,7 @@ const WORKSPACE_SOURCE_ROOTS: &[&str] = &[
     "common/src",
     "csr/src",
     "host/src",
+    "image-strip/src",
     "macros/src",
     "server/src",
     "storage/src",

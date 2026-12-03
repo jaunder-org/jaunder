@@ -6,9 +6,6 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-# Upstream v0.13.0 release commit, built from our fork (ADR-0223, #2244); the
-# fork's `jaunder-pin-863f9b8e` tag keeps it reachable.
-exiftool-rs = { git = "https://github.com/jaunder-org/exiftool-rs", rev = "863f9b8eb47f995eddef657e006e1a22b3a28334" }
 atom_syndication = { version = "0.13.0", default-features = false }
 argon2.workspace = true
 base64.workspace = true
@@ -26,7 +23,7 @@ sqlx.workspace = true
 tracing.workspace = true
 rss = { version = "2.1.1", default-features = false, features = ["builders", "atom"] }
 orgize.workspace = true
-quick-xml = "0.42.0"
+quick-xml.workspace = true
 strum.workspace = true
 pulldown-cmark.workspace = true
 tree-sitter = "=0.27.0"
@@ -87,6 +84,7 @@ opentelemetry-otlp.workspace = true
 thiserror.workspace = true
 common = { path = "../common", features = ["sanitize"] }
 macros = { path = "../macros" }
+image-strip = { path = "../image-strip" }
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 serde_jcs = { version = "0.2.0", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "avif-native"] }

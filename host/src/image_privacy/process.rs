@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use image_strip::{Claim, is_stripped_mime};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::{Semaphore, oneshot, watch};
@@ -96,8 +97,8 @@ impl UploadPreparer {
             options.mode(0o600);
         }
         let file = options.open(input)?;
-        // The native writer replaces this file, but the enclosing private spool
-        // protects it even if a library temporary inherits a wider umask.
+        // The worker overwrites this file; the enclosing private spool protects
+        // it even if a rewrite inherits a wider umask.
         options.open(&output)?;
         #[cfg(any(test, feature = "test-utils"))]
         if let Some(control) = &self.test_control {
@@ -126,9 +127,9 @@ impl UploadPreparer {
                 _ = &mut lease_rx => None,
                 start = start_rx => start.ok(),
             };
-            if let Some(mime) = job {
+            if let Some(claim) = job {
                 let prepared = owner
-                    .process(spool.path(), mime, &mut lease_rx, &mut shutdown)
+                    .process(spool.path(), claim, &mut lease_rx, &mut shutdown)
                     .await;
                 let succeeded = prepared.is_ok();
                 if let Some(sender) = result_tx.take() {
@@ -166,11 +167,11 @@ impl UploadPreparer {
     async fn process(
         &self,
         spool: &Path,
-        mime: String,
+        claim: Claim,
         lease: &mut oneshot::Receiver<()>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> Result<Option<String>, PreparationError> {
-        // One clock includes spawn, edit, post-read, response and process exit.
+        // One clock includes spawn, stripping, response and process exit.
         let deadline = Instant::now() + DEADLINE;
         if *shutdown.borrow() {
             return Err(PreparationError::Stopping);
@@ -178,7 +179,7 @@ impl UploadPreparer {
         let mut child = Command::new(&self.executable)
             .arg(WORKER_ARGUMENT)
             .arg(spool)
-            .arg(mime)
+            .arg(claim.arg())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -412,21 +413,7 @@ fn decode_response(
         return Err(PreparationError::Protocol);
     }
     match (exit.success(), status.result) {
-        (true, Ok(mime))
-            if mime.as_deref().is_none_or(|value| {
-                matches!(
-                    value,
-                    "image/jpeg"
-                        | "image/png"
-                        | "image/gif"
-                        | "image/webp"
-                        | "image/heic"
-                        | "image/heif"
-                )
-            }) =>
-        {
-            Ok(mime)
-        }
+        (true, Ok(mime)) if mime.as_deref().is_none_or(is_stripped_mime) => Ok(mime),
         (false, Err(error)) => Err(error.into()),
         _ => Err(PreparationError::Protocol),
     }
@@ -434,7 +421,7 @@ fn decode_response(
 
 pub struct UploadAttempt {
     file: Option<std::fs::File>,
-    start: Option<oneshot::Sender<String>>,
+    start: Option<oneshot::Sender<Claim>>,
     lease: Option<oneshot::Sender<()>>,
     result: Option<oneshot::Receiver<Result<Option<String>, PreparationError>>>,
     done: Option<oneshot::Receiver<io::Result<()>>>,
@@ -468,14 +455,14 @@ impl UploadAttempt {
     ///
     /// Returns the worker's typed processing failure, or a protocol/stopping error
     /// if the owned worker cannot complete a valid response.
-    pub async fn prepare(&mut self, mime: &str) -> Result<Option<String>, PreparationError> {
+    pub async fn prepare(&mut self, claim: Claim) -> Result<Option<String>, PreparationError> {
         if let Some(mut file) = self.file.take() {
             file.flush()?;
         }
         self.start
             .take()
             .ok_or(PreparationError::Protocol)?
-            .send(mime.to_owned())
+            .send(claim)
             .map_err(|_| PreparationError::Stopping)?;
         self.result
             .take()
@@ -518,9 +505,10 @@ impl Drop for UploadAttempt {
 #[cfg(all(test, unix))]
 mod tests {
     use super::{
-        PreparationError, UploadAttempt, UploadPreparer, decode_response, initial_reap_state,
-        join_finalizations, preserve_first_reap_failure, preserve_primary_after_reap,
-        reap_until_exit, reap_wait_result, report_unobserved_cleanup_if_needed,
+        Claim, PreparationError, UploadAttempt, UploadPreparer, decode_response,
+        initial_reap_state, join_finalizations, preserve_first_reap_failure,
+        preserve_primary_after_reap, reap_until_exit, reap_wait_result,
+        report_unobserved_cleanup_if_needed,
     };
     use std::error::Error as _;
     use std::os::unix::process::ExitStatusExt;
@@ -563,7 +551,7 @@ mod tests {
                 256,
             ),
             (
-                br#"{"version":1,"result":{"Err":"Verification"}}"#.as_slice(),
+                br#"{"version":1,"result":{"Err":"InvalidImage"}}"#.as_slice(),
                 0,
             ),
             (
@@ -583,24 +571,22 @@ mod tests {
         ));
         assert!(matches!(
             decode_response(
-                br#"{"version":1,"result":{"Err":"Verification"}}"#,
+                br#"{"version":1,"result":{"Err":"InvalidImage"}}"#,
                 ExitStatus::from_raw(256)
             ),
-            Err(PreparationError::Verification)
+            Err(PreparationError::InvalidImage)
         ));
     }
 
     #[test]
-    fn worker_wire_retains_the_underlying_native_io_cause() {
+    fn worker_wire_retains_the_underlying_io_cause() {
         let error = decode_response(
-            br#"{"version":1,"result":{"Err":{"NativeIo":{"kind":"PermissionDenied","os":13}}}}"#,
+            br#"{"version":1,"result":{"Err":{"Io":{"kind":"PermissionDenied","os":13}}}}"#,
             ExitStatus::from_raw(256),
         )
-        .expect_err("native write/check I/O must stay typed");
-        assert!(matches!(error, PreparationError::Native(_)));
+        .expect_err("worker I/O must stay typed");
+        assert!(matches!(error, PreparationError::Io(_)));
         let io = error
-            .source()
-            .unwrap()
             .source()
             .unwrap()
             .downcast_ref::<std::io::Error>()
@@ -693,7 +679,7 @@ mod tests {
         let error = preparer
             .process(
                 std::path::Path::new("unused spool"),
-                "image/jpeg".into(),
+                Claim::Covered,
                 &mut lease,
                 &mut shutdown,
             )
@@ -939,6 +925,6 @@ mod tests {
             output: std::path::PathBuf::new(),
             stopping: tokio::sync::watch::channel(false).1,
         };
-        assert_eq!(attempt.prepare("image/jpeg").await.unwrap(), None);
+        assert_eq!(attempt.prepare(Claim::Covered).await.unwrap(), None);
     }
 }

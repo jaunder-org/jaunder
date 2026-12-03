@@ -106,16 +106,21 @@ let
     || pkgs.lib.hasPrefix "storage/migrations/" relative
     || pkgs.lib.hasPrefix "host/system_theme_sources/" relative
     || relative == "testdata/theme-repository/minimal/preview.png"
-    || relative == "server/tests/fixtures/image-privacy/jpeg-original.jpg"
-    || relative == "server/tests/fixtures/image-privacy/jpeg-clean.jpg"
-    || relative == "server/tests/fixtures/image-privacy/png-original.png"
-    || relative == "server/tests/fixtures/image-privacy/png-color-original.png"
-    || relative == "server/tests/fixtures/image-privacy/apng-default-original.png"
-    || relative == "server/tests/fixtures/image-privacy/apng-first-original.png"
-    || relative == "server/tests/fixtures/image-privacy/gif-animation-original.gif"
-    || relative == "server/tests/fixtures/image-privacy/webp-animation-original.webp"
-    || relative == "server/tests/fixtures/image-privacy/heic-original.heic"
-    || relative == "server/tests/fixtures/image-privacy/hdr-signal.png"
+    || relative == "image-strip/tests/fixtures/jpeg-original.jpg"
+    || relative == "image-strip/tests/fixtures/jpeg-clean.jpg"
+    || relative == "image-strip/tests/fixtures/png-original.png"
+    || relative == "image-strip/tests/fixtures/png-color-original.png"
+    || relative == "image-strip/tests/fixtures/apng-default-original.png"
+    || relative == "image-strip/tests/fixtures/apng-first-original.png"
+    || relative == "image-strip/tests/fixtures/gif-animation-original.gif"
+    || relative == "image-strip/tests/fixtures/webp-animation-original.webp"
+    || relative == "image-strip/tests/fixtures/heic-original.heic"
+    || relative == "image-strip/tests/fixtures/hdr-signal.png"
+    || relative == "image-strip/tests/fixtures/jpeg-mpf-trailer-original.jpg"
+    || relative == "image-strip/tests/fixtures/heic-idat-original.heic"
+    || relative == "image-strip/tests/fixtures/jpeg-gainmap-iso-original.jpg"
+    || relative == "image-strip/tests/fixtures/jpeg-gainmap-xmp-original.jpg"
+    || relative == "image-strip/tests/fixtures/heic-gainmap-density-original.heic"
     || pkgs.lib.hasPrefix "server/tests/misc/backup_corpus/" relative;
   coverageSrc =
     # Pure source-filter negative case: excluded auxiliary assets cannot perturb
@@ -582,7 +587,7 @@ e2ePlaywrightEnv =
           + " PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
           + " FONTCONFIG_FILE=${visualFontConfig}"
           + ${instancesEnv}
-          + " JAUNDER_TEST_IMAGE_DIR=${../server/tests/fixtures/image-privacy}"
+          + " JAUNDER_TEST_IMAGE_DIR=${../image-strip/tests/fixtures}"
           + " JAUNDER_TEST_EXECUTABLE=${jaunderExecutable}"'';
 
 # Where the upgrade check's two phases hand over the baseline state and the
@@ -3598,7 +3603,7 @@ e2eGateChecks
       machine.succeed("mkdir -p /tmp/elisp-coverage")
       machine.succeed(
           "JAUNDER_TEST_BINARY=${jaunderBin}/bin/jaunder "
-          + "JAUNDER_TEST_IMAGE_DIR=${../server/tests/fixtures/image-privacy} "
+          + "JAUNDER_TEST_IMAGE_DIR=${../image-strip/tests/fixtures} "
           + "JAUNDER_ELISP_COVERAGE_DIR=/tmp/elisp-coverage "
           + "emacs --batch -Q -l ${emacsSrc}/scripts/run-coverage.el"
       )

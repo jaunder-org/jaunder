@@ -1,8 +1,7 @@
-//! Bounded worker status with typed, privacy-safe causes. Raw library text may
-//! contain metadata, so only its variant and non-personal numeric details cross.
+//! Bounded worker status with typed, privacy-safe causes. I/O text may carry
+//! private paths, so only its kind and OS code cross.
 use std::io;
 
-use exiftool_rs::Error as NativeError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -14,18 +13,14 @@ pub enum PreparationError {
     Stopping,
     #[error("image processing deadline exceeded")]
     Deadline,
-    #[error("image-labelled input is not a recognized image")]
+    #[error("image input is not a well-formed covered image")]
     InvalidImage,
-    #[error("image metadata verification failed")]
-    Verification,
     #[error("invalid image worker response")]
     Protocol,
     #[error("image worker exited: {0}")]
     WorkerExit(std::process::ExitStatus),
     #[error("image processing I/O failed")]
     Io(#[from] io::Error),
-    #[error("native metadata processing failed")]
-    Native(#[source] NativeError),
     #[error("image job owner failed")]
     Owner(#[from] tokio::task::JoinError),
     #[error("worker exit acknowledgement failed after an operation failure")]
@@ -47,18 +42,7 @@ pub(super) struct Status {
 #[serde(deny_unknown_fields)]
 pub(super) enum Failure {
     InvalidImage,
-    Verification,
     Io { kind: String, os: Option<i32> },
-    NativeIo { kind: String, os: Option<i32> },
-    Unsupported,
-    InvalidData,
-    TagNotFound,
-    InvalidTiffHeader,
-    InvalidExif,
-    InvalidIptc,
-    InvalidXmp,
-    TruncatedData { expected: usize, actual: usize },
-    Conversion,
     Protocol,
 }
 
@@ -81,14 +65,11 @@ pub(super) fn private_io(error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), "private image filesystem operation failed")
 }
 
-fn io_failure(error: &io::Error, native: bool) -> Failure {
+fn io_failure(error: &io::Error) -> Failure {
     let error = private_io(error);
-    let kind = format!("{:?}", error.kind());
-    let os = error.raw_os_error();
-    if native {
-        Failure::NativeIo { kind, os }
-    } else {
-        Failure::Io { kind, os }
+    Failure::Io {
+        kind: format!("{:?}", error.kind()),
+        os: error.raw_os_error(),
     }
 }
 
@@ -131,23 +112,7 @@ impl From<PreparationError> for Failure {
     fn from(error: PreparationError) -> Self {
         match error {
             PreparationError::InvalidImage => Self::InvalidImage,
-            PreparationError::Verification => Self::Verification,
-            PreparationError::Io(error) => io_failure(&error, false),
-            PreparationError::Native(error) => match error {
-                NativeError::Io(error) => io_failure(&error, true),
-                NativeError::UnsupportedFileType(_) => Self::Unsupported,
-                NativeError::InvalidData(_) => Self::InvalidData,
-                NativeError::TagNotFound(_) => Self::TagNotFound,
-                NativeError::InvalidTiffHeader => Self::InvalidTiffHeader,
-                NativeError::InvalidExif(_) => Self::InvalidExif,
-                NativeError::InvalidIptc(_) => Self::InvalidIptc,
-                NativeError::InvalidXmp(_) => Self::InvalidXmp,
-                NativeError::TruncatedData { expected, actual } => {
-                    Self::TruncatedData { expected, actual }
-                }
-                NativeError::ConversionError(_) => Self::Conversion,
-                _ => unreachable!("review new native variants against the pinned worker protocol"),
-            },
+            PreparationError::Io(error) => io_failure(&error),
             _ => Self::Protocol,
         }
     }
@@ -155,41 +120,20 @@ impl From<PreparationError> for Failure {
 
 impl From<Failure> for PreparationError {
     fn from(error: Failure) -> Self {
-        const DETAIL: &str = "private image metadata processing";
-        let native = match error {
-            Failure::InvalidImage => return Self::InvalidImage,
-            Failure::Verification => return Self::Verification,
-            Failure::Protocol => return Self::Protocol,
-            Failure::Io { kind, os } => {
-                return match restore_io(&kind, os) {
-                    Ok(error) => Self::Io(error),
-                    Err(error) => error,
-                };
-            }
-            Failure::NativeIo { kind, os } => match restore_io(&kind, os) {
-                Ok(error) => NativeError::Io(error),
-                Err(error) => return error,
+        match error {
+            Failure::InvalidImage => Self::InvalidImage,
+            Failure::Protocol => Self::Protocol,
+            Failure::Io { kind, os } => match restore_io(&kind, os) {
+                Ok(error) => Self::Io(error),
+                Err(error) => error,
             },
-            Failure::Unsupported => NativeError::UnsupportedFileType(DETAIL.into()),
-            Failure::InvalidData => NativeError::InvalidData(DETAIL.into()),
-            Failure::TagNotFound => NativeError::TagNotFound(DETAIL.into()),
-            Failure::InvalidTiffHeader => NativeError::InvalidTiffHeader,
-            Failure::InvalidExif => NativeError::InvalidExif(DETAIL.into()),
-            Failure::InvalidIptc => NativeError::InvalidIptc(DETAIL.into()),
-            Failure::InvalidXmp => NativeError::InvalidXmp(DETAIL.into()),
-            Failure::TruncatedData { expected, actual } => {
-                NativeError::TruncatedData { expected, actual }
-            }
-            Failure::Conversion => NativeError::ConversionError(DETAIL.into()),
-        };
-        Self::Native(native)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Failure, PreparationError, io_failure, private_io};
-    use exiftool_rs::Error as NativeError;
     use serde_json::{Value as JsonValue, json};
     use std::io;
 
@@ -202,56 +146,9 @@ mod tests {
         let private = "private /media/tmp/upload-secret";
         let cases = [
             (PreparationError::InvalidImage, json!("InvalidImage")),
-            (PreparationError::Verification, json!("Verification")),
             (
                 PreparationError::Io(io::Error::new(io::ErrorKind::PermissionDenied, private)),
                 json!({"Io": {"kind": "PermissionDenied", "os": null}}),
-            ),
-            (
-                PreparationError::Native(NativeError::Io(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    private,
-                ))),
-                json!({"NativeIo": {"kind": "NotFound", "os": null}}),
-            ),
-            (
-                PreparationError::Native(NativeError::UnsupportedFileType(private.into())),
-                json!("Unsupported"),
-            ),
-            (
-                PreparationError::Native(NativeError::InvalidData(private.into())),
-                json!("InvalidData"),
-            ),
-            (
-                PreparationError::Native(NativeError::TagNotFound(private.into())),
-                json!("TagNotFound"),
-            ),
-            (
-                PreparationError::Native(NativeError::InvalidTiffHeader),
-                json!("InvalidTiffHeader"),
-            ),
-            (
-                PreparationError::Native(NativeError::InvalidExif(private.into())),
-                json!("InvalidExif"),
-            ),
-            (
-                PreparationError::Native(NativeError::InvalidIptc(private.into())),
-                json!("InvalidIptc"),
-            ),
-            (
-                PreparationError::Native(NativeError::InvalidXmp(private.into())),
-                json!("InvalidXmp"),
-            ),
-            (
-                PreparationError::Native(NativeError::TruncatedData {
-                    expected: 20,
-                    actual: 12,
-                }),
-                json!({"TruncatedData": {"expected": 20, "actual": 12}}),
-            ),
-            (
-                PreparationError::Native(NativeError::ConversionError(private.into())),
-                json!("Conversion"),
             ),
             (PreparationError::Busy, json!("Protocol")),
             (PreparationError::Stopping, json!("Protocol")),
@@ -343,80 +240,33 @@ mod tests {
                 ),
                 "ordinary {name} must restore its I/O kind"
             );
-
-            let native = Failure::NativeIo {
-                kind: name.into(),
-                os: None,
-            };
-            assert!(
-                matches!(
-                    PreparationError::from(native),
-                    PreparationError::Native(NativeError::Io(error))
-                        if error.kind() == expected_kind
-                ),
-                "native {name} must restore its I/O kind"
-            );
         }
 
-        for failure in [
-            Failure::Io {
+        assert!(matches!(
+            PreparationError::from(Failure::Io {
                 kind: "FutureKind".into(),
                 os: None,
-            },
-            Failure::NativeIo {
-                kind: "FutureKind".into(),
-                os: None,
-            },
-        ] {
-            assert!(matches!(
-                PreparationError::from(failure),
-                PreparationError::Protocol
-            ));
-        }
+            }),
+            PreparationError::Protocol
+        ));
     }
 
     #[test]
     fn worker_failures_restore_their_typed_causes() {
-        let cases = [
-            Failure::InvalidImage,
-            Failure::Verification,
-            Failure::Protocol,
-            Failure::Unsupported,
-            Failure::InvalidData,
-            Failure::TagNotFound,
-            Failure::InvalidTiffHeader,
-            Failure::InvalidExif,
-            Failure::InvalidIptc,
-            Failure::InvalidXmp,
-            Failure::TruncatedData {
-                expected: 20,
-                actual: 12,
-            },
-            Failure::Conversion,
-        ];
-        for failure in cases {
-            let restored = PreparationError::from(failure);
-            assert!(matches!(
-                restored,
-                PreparationError::InvalidImage
-                    | PreparationError::Verification
-                    | PreparationError::Protocol
-                    | PreparationError::Native(_)
-            ));
-        }
+        assert!(matches!(
+            PreparationError::from(Failure::InvalidImage),
+            PreparationError::InvalidImage
+        ));
+        assert!(matches!(
+            PreparationError::from(Failure::Protocol),
+            PreparationError::Protocol
+        ));
         assert!(matches!(
             PreparationError::from(Failure::Io {
                 kind: "PermissionDenied".into(),
                 os: Some(13),
             }),
             PreparationError::Io(error) if error.raw_os_error() == Some(13)
-        ));
-        assert!(matches!(
-            PreparationError::from(Failure::NativeIo {
-                kind: "PermissionDenied".into(),
-                os: Some(13),
-            }),
-            PreparationError::Native(NativeError::Io(error)) if error.raw_os_error() == Some(13)
         ));
     }
 
@@ -426,7 +276,7 @@ mod tests {
             io::ErrorKind::PermissionDenied,
             "private spool /media/tmp/upload-secret",
         );
-        let failure = io_failure(&error, false);
+        let failure = io_failure(&error);
         let serialized = wire_value(failure);
 
         assert_eq!(error.to_string(), "private spool /media/tmp/upload-secret");

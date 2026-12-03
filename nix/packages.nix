@@ -78,6 +78,7 @@ let
     "common"
     "csr"
     "host"
+    "image-strip"
     "macros"
     "server"
     "storage"
@@ -885,7 +886,7 @@ let
     || pkgs.lib.hasPrefix "host/system_theme_sources/" relative
     || pkgs.lib.hasPrefix "storage/migrations/" relative
     || sqlxSqlitePatchSource path
-    || cargoMemberSource [ "common" "host" "macros" "storage" ] path type
+    || cargoMemberSource [ "common" "host" "image-strip" "macros" "storage" ] path type
     || pkgs.lib.hasPrefix "tools/doctests/testdata/" relative
     || (
       pkgs.lib.hasPrefix "tools/" relative

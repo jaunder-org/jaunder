@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
-use host::image_privacy::{PreparationError, UploadAttempt, UploadPreparer};
+use host::image_privacy::{Claim, PreparationError, UploadAttempt, UploadPreparer};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::fs;
@@ -492,12 +492,7 @@ impl MediaManager {
         let (max_file_size, user_quota) = self.get_limits().await?;
         let filename_type = media::detect_content_type(filename);
         let supplied_type = content_type.unwrap_or_else(|| filename_type.clone());
-        let image_labeled = [supplied_type.as_ref(), filename_type.as_ref()]
-            .iter()
-            .any(|mime| {
-                let bytes = mime.as_bytes();
-                bytes.len() >= 6 && bytes[..6].eq_ignore_ascii_case(b"image/")
-            });
+        let claim = Claim::from_types([supplied_type.as_ref(), filename_type.as_ref()]);
         let mut attempt = self
             .preparer
             .admit(&self.storage_path)
@@ -520,7 +515,7 @@ impl MediaManager {
                 }
                 attempt.write(chunk)?;
             }
-            let detected = attempt.prepare(if image_labeled { "image/" } else { "application/octet-stream" }).await.map_err(Self::preparation_error)?;
+            let detected = attempt.prepare(claim).await.map_err(Self::preparation_error)?;
             let output = attempt.output();
             let size = std::fs::metadata(output)?.len();
             if size > max_file_size.value().unsigned_abs() {
@@ -531,7 +526,7 @@ impl MediaManager {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(output, std::fs::Permissions::from_mode(0o600))?;
             }
-            // Identity and quota are derived only after native post-read success.
+            // Identity and quota describe only the prepared output.
             let bytes = std::fs::read(output)?;
             let metadata = UploadMetadata {
                 filename: filename.clone(),
@@ -1329,8 +1324,7 @@ mod tests {
             .expect("canonical instance ID")
     }
 
-    const CLEAN_JPEG: &[u8] =
-        include_bytes!("../../server/tests/fixtures/image-privacy/jpeg-clean.jpg");
+    const CLEAN_JPEG: &[u8] = include_bytes!("../../image-strip/tests/fixtures/jpeg-clean.jpg");
 
     fn test_preparer() -> Arc<UploadPreparer> {
         let executable = PathBuf::from(
