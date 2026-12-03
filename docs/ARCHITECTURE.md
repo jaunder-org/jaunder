@@ -5749,7 +5749,7 @@ code. `client` is the browser-infrastructure peer
 workspace dependency other than `common` and workspace leaf crates such as
 `macros` and `image-strip`, which have no runtime workspace dependency of their
 own
-([host floor admits leaves](adr/drafts/host-floor-admits-workspace-leaves.md)).
+([host floor admits leaves](adr/0285-host-floor-admits-workspace-leaves.md)).
 Two optional `common` capabilities are deliberate host-only exceptions to its
 otherwise dual-target dependency purity: `common/sqlx`, required by orphan-rule
 trait ownership, and `common/sanitize`, which keeps `ammonia` behind the host
