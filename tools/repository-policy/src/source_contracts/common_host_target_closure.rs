@@ -28,7 +28,6 @@ struct Graph {
 struct Package {
     name: String,
     workspace: bool,
-    proc_macro: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -43,21 +42,28 @@ struct Dependency {
     runtime: bool,
 }
 
-/// Whether a workspace package sits below the host floor: it has no runtime
-/// workspace dependency, so `host` depending on it can neither cycle nor reach
-/// up into higher workspace abstractions.
-fn is_workspace_leaf(graph: &Graph, package: &str) -> bool {
-    graph.nodes.get(package).is_some_and(|node| {
-        node.dependencies
-            .iter()
-            .filter(|dependency| dependency.runtime)
-            .all(|dependency| {
-                graph
-                    .packages
-                    .get(&dependency.package)
-                    .is_some_and(|package| !package.workspace)
-            })
-    })
+/// The first runtime workspace dependency of `package`, if any. A workspace
+/// package without one is a leaf below the host floor: `host` depending on it
+/// can neither cycle nor reach up into higher workspace abstractions.
+fn upward_edge(graph: &Graph, package: &str) -> std::result::Result<Option<String>, String> {
+    let node = graph
+        .nodes
+        .get(package)
+        .ok_or_else(|| format!("Cargo metadata omitted resolve node `{package}`"))?;
+    for dependency in node
+        .dependencies
+        .iter()
+        .filter(|dependency| dependency.runtime)
+    {
+        let found = graph
+            .packages
+            .get(&dependency.package)
+            .ok_or_else(|| format!("Cargo metadata omitted package `{}`", dependency.package))?;
+        if found.workspace {
+            return Ok(Some(found.name.clone()));
+        }
+    }
+    Ok(None)
 }
 
 /// Evaluates the two target-resolved crate-boundary invariants.
@@ -80,14 +86,13 @@ fn evaluate(host_graph: &Graph, csr: &Graph) -> std::result::Result<(), String> 
             .packages
             .get(&dependency.package)
             .ok_or_else(|| format!("Cargo metadata omitted package `{}`", dependency.package))?;
-        if package.workspace
-            && package.name != "common"
-            && !(package.name == "macros" && package.proc_macro)
-            && !is_workspace_leaf(host_graph, &dependency.package)
-        {
+        if !package.workspace || package.name == "common" {
+            continue;
+        }
+        if let Some(upward) = upward_edge(host_graph, &dependency.package)? {
             return Err(format!(
-                "host runtime workspace dependency violates the host floor: host -> {} \
-                 (only `common`, build-time `macros` and workspace leaf crates)",
+                "host runtime workspace dependency violates the host floor: host -> {} -> \
+                 {upward} (only `common` and workspace leaf crates)",
                 package.name
             ));
         }
@@ -150,12 +155,6 @@ struct CargoPackage {
     id: String,
     name: String,
     source: Option<String>,
-    targets: Vec<CargoTarget>,
-}
-
-#[derive(Deserialize)]
-struct CargoTarget {
-    kind: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -194,10 +193,6 @@ fn graph_from_metadata(metadata: CargoMetadata, root_name: &str) -> Result<Graph
             Package {
                 name: package.name,
                 workspace: package.source.is_none(),
-                proc_macro: package
-                    .targets
-                    .iter()
-                    .any(|target| target.kind.iter().any(|kind| kind == "proc-macro")),
             },
         );
     }
@@ -543,24 +538,23 @@ members = [\"host\"]
 
     fn graph(root: &str, edges: &[(&str, &str)], common_features: &[&str]) -> Graph {
         let packages = [
-            ("csr", true, false),
-            ("web", true, false),
-            ("common", true, false),
-            ("host", true, false),
-            ("storage", true, false),
-            ("server", true, false),
-            ("macros", true, true),
-            ("leaf", true, false),
-            ("external", false, false),
+            ("csr", true),
+            ("web", true),
+            ("common", true),
+            ("host", true),
+            ("storage", true),
+            ("server", true),
+            ("macros", true),
+            ("leaf", true),
+            ("external", false),
         ]
         .into_iter()
-        .map(|(name, workspace, proc_macro)| {
+        .map(|(name, workspace)| {
             (
                 name.to_owned(),
                 Package {
                     name: name.to_owned(),
                     workspace,
-                    proc_macro,
                 },
             )
         })
@@ -633,18 +627,37 @@ members = [\"host\"]
             let host = graph("host", &[("host", "leaf"), ("leaf", upward)], &[]);
             let error = evaluate(&host, &clean_csr())
                 .expect_err("a crate with workspace dependencies is not below host");
-            assert!(error.contains("host -> leaf"), "{upward}: {error}");
+            assert!(
+                error.contains(&format!("host -> leaf -> {upward}")),
+                "{error}"
+            );
         }
     }
 
     #[test]
-    fn rejects_a_dependency_whose_resolve_is_missing() {
+    fn a_leaf_may_have_non_runtime_workspace_dependencies() {
+        let mut host = graph("host", &[("host", "leaf")], &[]);
+        host.nodes
+            .get_mut("leaf")
+            .unwrap()
+            .dependencies
+            .push(Dependency {
+                package: "common".to_owned(),
+                runtime: false,
+            });
+        evaluate(&host, &clean_csr()).expect("a build- or dev-only edge does not climb");
+    }
+
+    #[test]
+    fn reports_missing_leaf_metadata_as_an_omission() {
         let mut host = graph("host", &[("host", "leaf"), ("leaf", "external")], &[]);
         host.nodes.remove("leaf");
-        assert!(evaluate(&host, &clean_csr()).is_err());
+        let error = evaluate(&host, &clean_csr()).expect_err("missing node fails closed");
+        assert!(error.contains("omitted resolve node `leaf`"), "{error}");
         let mut host = graph("host", &[("host", "leaf"), ("leaf", "external")], &[]);
         host.packages.remove("external");
-        assert!(evaluate(&host, &clean_csr()).is_err());
+        let error = evaluate(&host, &clean_csr()).expect_err("missing package fails closed");
+        assert!(error.contains("omitted package `external`"), "{error}");
     }
 
     #[test]

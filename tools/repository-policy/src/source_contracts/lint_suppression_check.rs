@@ -27,6 +27,7 @@ const POLICED_ROOTS: &[&str] = &[
     "common/src",
     "csr/src",
     "host/src",
+    "image-strip/src",
     "macros/src",
     "macros/tests",
     "server/src",

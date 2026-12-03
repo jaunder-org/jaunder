@@ -5746,9 +5746,9 @@ reached by CSR or another dual-target consumer, while `host` owns the unconsumed
 `common` machinery; this does not make all server- or storage-only code `host`
 code. `client` is the browser-infrastructure peer
 ([ADR-0069](adr/0069-client-crate-wasm-only-home.md)). `host` has no runtime
-workspace dependency other than `common` and workspace leaf crates, which have
-no runtime workspace dependency of their own, such as `image-strip`; `macros` is
-its existing build-time exception
+workspace dependency other than `common` and workspace leaf crates such as
+`macros` and `image-strip`, which have no runtime workspace dependency of their
+own
 ([host floor admits leaves](adr/drafts/host-floor-admits-workspace-leaves.md)).
 Two optional `common` capabilities are deliberate host-only exceptions to its
 otherwise dual-target dependency purity: `common/sqlx`, required by orphan-rule
