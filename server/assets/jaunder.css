@@ -1119,8 +1119,11 @@ body {
   line-height: 1.5;
 }
 
+/* `.j-root *` gives every element the body font, overriding the browser's
+ * monospace default for `code`, so restore it for both block and inline code. */
 .j-post-body pre,
-.j-post-body pre * {
+.j-post-body pre *,
+.j-post-body code {
   font-family: var(--font-mono);
 }
 
