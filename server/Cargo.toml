@@ -85,6 +85,8 @@ brotli = "8.0.4"
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 # Independent pixel observations use the existing pinned decoder, never upload editing.
 image = { version = "0.25.10", default-features = false, features = ["png", "webp"] }
+# The strip robustness test drives the walkers directly over the shared fixtures.
+image-strip = { path = "../image-strip" }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 opentelemetry-proto = { version = "=0.32.0", default-features = false, features = ["gen-tonic", "logs", "trace", "metrics"] }
 tonic = { version = "=0.14.6", default-features = false, features = ["transport", "router"] }

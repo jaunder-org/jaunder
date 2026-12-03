@@ -18,6 +18,7 @@ pub const WORKSPACE: &[&str] = &[
     "common",
     "csr",
     "host",
+    "image-strip",
     "macros",
     "server",
     "storage",

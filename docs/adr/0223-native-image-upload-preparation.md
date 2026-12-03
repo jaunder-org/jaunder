@@ -27,12 +27,15 @@ database WriteScope across native or filesystem work.
 ## Decision
 
 _Amended by #2247._ Metadata is removed by small in-tree container walkers, one
-per covered format (JPEG, PNG, GIF, WebP, HEIF), in the
-[strip module](../../host/src/image_privacy/strip/mod.rs). No maintained
-library, or pair of libraries, edits all five losslessly (#2245), and every one
-is a length-prefixed container: a walker copies the parts it keeps byte for byte
-and drops the rest, never decoding pixels or interpreting what it drops. No
-third-party metadata editor participates in production preparation.
+per covered format (JPEG, PNG, GIF, WebP, HEIF), in their own
+[`image-strip` crate](../../image-strip/src/lib.rs). The crate is pure bytes in,
+bytes out: it does no I/O, depends on no workspace crate, and its interface is
+`strip` over a covered `Claim`; `host` runs it inside the preparation worker,
+and the compiler, not review, keeps the walkers and the worker apart. No
+maintained library, or pair of libraries, edits all five losslessly (#2245), and
+every one is a length-prefixed container: a walker copies the parts it keeps
+byte for byte and drops the rest, never decoding pixels or interpreting what it
+drops. No third-party metadata editor participates in production preparation.
 
 The shared [MediaManager](../../storage/src/media_manager.rs) requires an
 explicitly injected upload preparer at composition; streamed Web and in-memory

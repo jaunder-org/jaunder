@@ -4,7 +4,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-use super::strip::{Claim, Stripped, strip};
+use image_strip::{Claim, Stripped, strip};
+
 #[cfg(any(test, feature = "test-utils"))]
 use super::test_control::worker_override;
 use super::wire::{PreparationError, Status};

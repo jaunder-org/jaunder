@@ -43,6 +43,23 @@ struct Dependency {
     runtime: bool,
 }
 
+/// Whether a workspace package sits below the host floor: it has no runtime
+/// workspace dependency, so `host` depending on it can neither cycle nor reach
+/// up into higher workspace abstractions.
+fn is_workspace_leaf(graph: &Graph, package: &str) -> bool {
+    graph.nodes.get(package).is_some_and(|node| {
+        node.dependencies
+            .iter()
+            .filter(|dependency| dependency.runtime)
+            .all(|dependency| {
+                graph
+                    .packages
+                    .get(&dependency.package)
+                    .is_some_and(|package| !package.workspace)
+            })
+    })
+}
+
 /// Evaluates the two target-resolved crate-boundary invariants.
 ///
 /// The resolves are deliberately isolated: host-only feature activation must not
@@ -66,9 +83,11 @@ fn evaluate(host_graph: &Graph, csr: &Graph) -> std::result::Result<(), String> 
         if package.workspace
             && package.name != "common"
             && !(package.name == "macros" && package.proc_macro)
+            && !is_workspace_leaf(host_graph, &dependency.package)
         {
             return Err(format!(
-                "host runtime workspace dependency violates the host floor: host -> {}",
+                "host runtime workspace dependency violates the host floor: host -> {} \
+                 (only `common`, build-time `macros` and workspace leaf crates)",
                 package.name
             ));
         }
@@ -531,6 +550,7 @@ members = [\"host\"]
             ("storage", true, false),
             ("server", true, false),
             ("macros", true, true),
+            ("leaf", true, false),
             ("external", false, false),
         ]
         .into_iter()
@@ -591,9 +611,40 @@ members = [\"host\"]
 
     #[test]
     fn rejects_host_runtime_workspace_dependency_with_its_edge() {
-        let error = evaluate(&graph("host", &[("host", "storage")], &[]), &clean_csr())
-            .expect_err("host must remain the workspace floor");
+        let host = graph("host", &[("host", "storage"), ("storage", "common")], &[]);
+        let error =
+            evaluate(&host, &clean_csr()).expect_err("host must remain the workspace floor");
         assert!(error.contains("host -> storage"));
+    }
+
+    #[test]
+    fn permits_a_workspace_leaf_below_host() {
+        let host = graph(
+            "host",
+            &[("host", "common"), ("host", "leaf"), ("leaf", "external")],
+            &[],
+        );
+        evaluate(&host, &clean_csr()).expect("a leaf crate is below the host floor");
+    }
+
+    #[test]
+    fn rejects_a_workspace_crate_that_depends_on_the_workspace() {
+        for upward in ["common", "storage"] {
+            let host = graph("host", &[("host", "leaf"), ("leaf", upward)], &[]);
+            let error = evaluate(&host, &clean_csr())
+                .expect_err("a crate with workspace dependencies is not below host");
+            assert!(error.contains("host -> leaf"), "{upward}: {error}");
+        }
+    }
+
+    #[test]
+    fn rejects_a_dependency_whose_resolve_is_missing() {
+        let mut host = graph("host", &[("host", "leaf"), ("leaf", "external")], &[]);
+        host.nodes.remove("leaf");
+        assert!(evaluate(&host, &clean_csr()).is_err());
+        let mut host = graph("host", &[("host", "leaf"), ("leaf", "external")], &[]);
+        host.packages.remove("external");
+        assert!(evaluate(&host, &clean_csr()).is_err());
     }
 
     #[test]

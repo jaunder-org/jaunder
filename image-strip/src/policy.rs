@@ -68,6 +68,12 @@ pub fn strip(input: &[u8], claim: Claim) -> Result<Option<Stripped>, Invalid> {
     }
 }
 
+/// Whether `mime` is a label [`strip`] gives its output.
+#[must_use]
+pub fn is_stripped_mime(mime: &str) -> bool {
+    Format::ALL.iter().any(|format| format.mime() == mime)
+}
+
 fn is_covered_type(mime: &str) -> bool {
     let essence = mime.split(';').next().unwrap_or_default().trim();
     essence.eq_ignore_ascii_case(HEIC)
@@ -78,7 +84,7 @@ fn is_covered_type(mime: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Claim, Invalid, Stripped, strip};
+    use super::{Claim, Invalid, Stripped, is_stripped_mime, strip};
 
     #[test]
     fn covered_claims_ignore_case_and_parameters() {
@@ -128,5 +134,21 @@ mod tests {
         assert_eq!(strip(svg, Claim::Uncovered), Ok(None));
         assert_eq!(strip(svg, Claim::Covered), Err(Invalid));
         assert_eq!(strip(b"GIF89a\x01", Claim::Uncovered), Err(Invalid));
+    }
+
+    #[test]
+    fn only_output_labels_are_stripped_mimes() {
+        for mime in [
+            "image/jpeg",
+            "image/png",
+            "image/gif",
+            "image/webp",
+            "image/heif",
+        ] {
+            assert!(is_stripped_mime(mime), "{mime}");
+        }
+        for other in ["image/heic", "IMAGE/JPEG", "image/svg+xml", ""] {
+            assert!(!is_stripped_mime(other), "{other}");
+        }
     }
 }

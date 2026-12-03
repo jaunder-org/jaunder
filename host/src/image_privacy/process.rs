@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use image_strip::{Claim, is_stripped_mime};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::{Semaphore, oneshot, watch};
@@ -14,7 +15,6 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
 
 use super::native::WORKER_ARGUMENT;
-use super::strip::{Claim, Format};
 use super::wire::{PreparationError, Status, private_io};
 
 const RESPONSE_LIMIT: u64 = 128 * 1024;
@@ -413,13 +413,7 @@ fn decode_response(
         return Err(PreparationError::Protocol);
     }
     match (exit.success(), status.result) {
-        (true, Ok(mime))
-            if mime
-                .as_deref()
-                .is_none_or(|value| Format::ALL.iter().any(|format| format.mime() == value)) =>
-        {
-            Ok(mime)
-        }
+        (true, Ok(mime)) if mime.as_deref().is_none_or(is_stripped_mime) => Ok(mime),
         (false, Err(error)) => Err(error.into()),
         _ => Err(PreparationError::Protocol),
     }

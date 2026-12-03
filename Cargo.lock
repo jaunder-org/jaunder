@@ -1865,11 +1865,11 @@ dependencies = [
  "atom_syndication 0.13.0",
  "base64 0.23.1",
  "common",
- "crc32fast",
  "html-escape",
  "html5ever 0.39.0",
  "http",
  "image",
+ "image-strip",
  "jiff",
  "lightningcss",
  "log",
@@ -2256,6 +2256,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "image-strip"
+version = "1.0.0"
+dependencies = [
+ "crc32fast",
+ "quick-xml 0.42.0",
+]
+
+[[package]]
 name = "image-webp"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2348,6 +2356,7 @@ dependencies = [
  "http-body-util",
  "httpdate",
  "image",
+ "image-strip",
  "jiff",
  "leptos",
  "leptos_axum",

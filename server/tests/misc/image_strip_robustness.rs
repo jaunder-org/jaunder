@@ -4,7 +4,7 @@
 //! generator is a fixed-seed `SplitMix64`, so a failure reproduces exactly.
 use std::time::{Duration, Instant};
 
-use host::image_privacy::{Claim, strip};
+use image_strip::{Claim, strip};
 
 const FIXTURES: [(&str, &[u8]); 15] = [
     (
