@@ -688,22 +688,22 @@ Details in the testing section.
   connection and issues the transaction's `BEGIN`, `COMMIT` and `ROLLBACK`
   itself, so the transaction has ended when it returns: a callback failure, a
   callback panic (which is then resumed) and a rejected `COMMIT` are rolled back
-  first, and a scope dropped mid-transaction closes its connection rather than
-  returning it to the pool. So nothing the callback's caller holds is released
-  while the transaction is open. A failed rollback is reported, recorded as
-  `rollback_unconfirmed`, leaves the callback's error unchanged, and closes the
-  connection. A failed commit acknowledgement is commit-indeterminate. Typed
-  `MutationOutcome<T>` preserves that algebra through server responses and
-  client revalidation, while the owning scope span records the bounded outcome.
-  SQLite scopes retain `BEGIN IMMEDIATE`; PostgreSQL operations retain their
-  required row locks; and the post-tag plus media-reconciliation paths retain
-  their ordering, rollback-on-drop, and injected-error behaviour. A separately
-  injected, cross-process `MediaContentLocks` capability serializes media
-  placement and reclamation with Post create/update for each content hash, in
-  stable order for multi-reference Posts. Writers acquire it before their short
-  database identity-lock scopes and retain it through filesystem cleanup, so no
-  database transaction spans filesystem I/O and no Post reference can race file
-  removal.
+  first, and a scope dropped mid-transaction, or while its `BEGIN` waits for the
+  write lock, closes its connection rather than returning it to the pool. So
+  nothing the callback's caller holds is released while the transaction is open.
+  A failed rollback is reported, recorded as `rollback_unconfirmed`, leaves the
+  callback's error unchanged, and closes the connection. A failed commit
+  acknowledgement is commit-indeterminate. Typed `MutationOutcome<T>` preserves
+  that algebra through server responses and client revalidation, while the
+  owning scope span records the bounded outcome. SQLite scopes retain
+  `BEGIN IMMEDIATE`; PostgreSQL operations retain their required row locks; and
+  the post-tag plus media-reconciliation paths retain their ordering,
+  rollback-on-drop, and injected-error behaviour. A separately injected,
+  cross-process `MediaContentLocks` capability serializes media placement and
+  reclamation with Post create/update for each content hash, in stable order for
+  multi-reference Posts. Writers acquire it before their short database
+  identity-lock scopes and retain it through filesystem cleanup, so no database
+  transaction spans filesystem I/O and no Post reference can race file removal.
 
 ## Content model
 
