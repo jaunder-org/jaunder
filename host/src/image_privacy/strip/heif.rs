@@ -1,14 +1,17 @@
-//! HEIF item data is addressed by absolute offsets, so metadata is blanked in
-//! place at its existing length rather than removed: no box or offset moves,
-//! and image items and their properties are untouched. What passes through
+//! HEIF item data is addressed by absolute offsets, so metadata is rewritten
+//! in place at its existing length rather than removed: no box or offset
+//! moves, and image items and their properties are untouched. An Exif item
+//! keeps only its display tags and an XMP item only its gain-map properties,
+//! each zero- or space-padded. What passes through
 //! is bounded instead: only known top-level and `meta` boxes, image or
 //! metadata items, and no user-description property. Bytes no item claims, in
 //! `mdat`, `idat`, `free` or `skip`, are zeroed. Unknown item properties and
 //! image items such as thumbnails still pass (ADR-0223's recorded exposure).
 use std::ops::Range;
 
-use super::exif::EMPTY_TIFF;
+use super::exif::{EMPTY_TIFF, display_only};
 use super::reader::{Invalid, Reader};
+use super::xmp::gain_map_properties;
 
 const META_CHILDREN: [&[u8; 4]; 9] = [
     b"hdlr", b"pitm", b"iloc", b"iinf", b"iref", b"iprp", b"idat", b"dinf", b"grpl",
@@ -367,7 +370,7 @@ fn blank(out: &mut [u8], ranges: &[Range<usize>], target: Target) -> Result<(), 
         .collect();
     let blanked = match target {
         Target::Exif => blank_exif(&payload)?,
-        Target::Xmp => blank_xmp(payload.len()),
+        Target::Xmp => blank_xmp(&payload),
     };
     let mut rest = blanked.as_slice();
     for range in ranges {
@@ -378,38 +381,50 @@ fn blank(out: &mut [u8], ranges: &[Range<usize>], target: Target) -> Result<(), 
     Ok(())
 }
 
-/// Keeps the item's TIFF-header offset so it still points at the now-empty
-/// TIFF. The skipped prefix is zeroed except a conventional `Exif\0\0`.
+/// Keeps the item's TIFF-header offset so it still points at the rebuilt
+/// TIFF, which holds only the display tags; when they would not fit in place,
+/// or the TIFF does not parse, it is empty. The skipped prefix is zeroed
+/// except a conventional `Exif\0\0`.
 fn blank_exif(payload: &[u8]) -> Result<Vec<u8>, Invalid> {
     const HEADER: &[u8] = b"Exif\0\0";
     let skip = usize::try_from(Reader::new(payload).u32_be()?).map_err(|_| Invalid)?;
     let tiff = skip.checked_add(4).ok_or(Invalid)?;
-    let end = tiff
-        .checked_add(EMPTY_TIFF.len())
-        .filter(|&end| end <= payload.len())
+    let room = payload
+        .len()
+        .checked_sub(tiff)
+        .filter(|&room| room >= EMPTY_TIFF.len())
         .ok_or(Invalid)?;
+    let rebuilt = display_only(&payload[tiff..])
+        .ok()
+        .flatten()
+        .filter(|rebuilt| rebuilt.len() <= room)
+        .unwrap_or_else(|| EMPTY_TIFF.to_vec());
     let mut out = vec![0; payload.len()];
     out[..4].copy_from_slice(&payload[..4]);
     if &payload[4..tiff] == HEADER {
         out[4..tiff].copy_from_slice(HEADER);
     }
-    out[tiff..end].copy_from_slice(&EMPTY_TIFF);
+    out[tiff..tiff + rebuilt.len()].copy_from_slice(&rebuilt);
     Ok(out)
 }
 
-fn blank_xmp(length: usize) -> Vec<u8> {
-    let mut out = if length >= XMP_PACKET.len() {
-        XMP_PACKET.to_vec()
-    } else {
-        Vec::new()
-    };
-    out.resize(length, b' ');
+/// Rewrites an XMP item as its gain-map properties when they fit in place,
+/// otherwise as an empty packet, padded with spaces to the item's length.
+fn blank_xmp(payload: &[u8]) -> Vec<u8> {
+    let properties = gain_map_properties(payload);
+    let mut out = Some(properties)
+        .filter(|properties| !properties.is_empty())
+        .map(|properties| properties.write(None))
+        .filter(|packet| packet.len() <= payload.len())
+        .or_else(|| (payload.len() >= XMP_PACKET.len()).then(|| XMP_PACKET.to_vec()))
+        .unwrap_or_default();
+    out.resize(payload.len(), b' ');
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::exif::{EMPTY_TIFF, tests::tiff};
+    use super::super::exif::{EMPTY_TIFF, display_only, tests::tiff};
     use super::{Invalid, XMP_PACKET, blank_exif, blank_xmp, strip};
 
     fn bx(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
@@ -499,14 +514,15 @@ mod tests {
     }
 
     #[test]
-    fn blanks_exif_and_xmp_in_place_and_leaves_images_alone() {
+    fn rewrites_exif_and_xmp_in_place_and_leaves_images_alone() {
         let input = heif(&items(), &[bx(*b"colr", b"nclx")], b"");
         let out = strip(&input).unwrap();
         assert_eq!(out.len(), input.len());
         assert!(!out.windows(6).any(|w| w == b"secret"));
         let exif = exif_payload();
         let at = input.windows(exif.len()).position(|w| w == exif).unwrap();
-        let mut blanked = [&[0, 0, 0, 6][..], b"Exif\0\0", &EMPTY_TIFF].concat();
+        let display = display_only(&tiff(false, 6)).unwrap().unwrap();
+        let mut blanked = [&[0, 0, 0, 6][..], b"Exif\0\0", &display].concat();
         blanked.resize(exif.len(), 0);
         assert_eq!(&out[at..at + exif.len()], blanked);
         let xmp_at = input.windows(XMP.len()).position(|w| w == XMP).unwrap();
@@ -518,7 +534,7 @@ mod tests {
 
     #[test]
     fn short_xmp_becomes_spaces_and_files_without_metadata_pass() {
-        assert_eq!(blank_xmp(4), b"    ");
+        assert_eq!(blank_xmp(b"<x/>"), b"    ");
         // Payloads that iloc places but iinf never declares are unclaimed.
         let undeclared = heif(&[infe(1, *b"hvc1", b"")], &[], b"");
         let out = strip(&undeclared).unwrap();
@@ -665,6 +681,33 @@ mod tests {
         for input in [into_structure, shared] {
             assert_eq!(strip(&input), Err(Invalid));
         }
+    }
+
+    #[test]
+    fn gain_map_xmp_is_rewritten_in_place_when_it_fits() {
+        let packet = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:HDRGainMap="http://ns.apple.com/HDRGainMap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" HDRGainMap:HDRGainMapVersion="65536" dc:format="secret-secret-secret-secret-secret-secret-secret-secret-secret-secret-secret-secret-secret-secret-secret-secret-secret-secret"/></rdf:RDF></x:xmpmeta>"#;
+        let out = blank_xmp(packet);
+        assert_eq!(out.len(), packet.len());
+        assert!(!out.windows(6).any(|w| w == b"secret"));
+        assert!(out.windows(19).any(|w| w == b"HDRGainMapVersion=\""));
+        assert_eq!(blank_xmp(&out), out);
+        // Well-formed, but shorter than the canonical packet it would become.
+        let cramped = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:H="http://ns.apple.com/HDRGainMap/1.0/" H:HDRGainMapVersion="1"/></rdf:RDF>"#;
+        let out = blank_xmp(cramped);
+        assert!(out.starts_with(XMP_PACKET) && out.len() == cramped.len());
+    }
+
+    #[test]
+    fn display_exif_that_would_not_fit_is_emptied() {
+        // XResolution and YResolution share one value, so the rebuilt TIFF,
+        // which gives each its own, is 8 bytes longer than the original.
+        let shared: &[u8] = b"MM\0*\0\0\0\x08\0\x02\
+\x01\x1a\0\x05\0\0\0\x01\0\0\0\x26\x01\x1b\0\x05\0\0\0\x01\0\0\0\x26\0\0\0\0\0\0\0\x90\0\0\0\x01";
+        assert!(display_only(shared).unwrap().unwrap().len() > shared.len());
+        let payload = [&[0, 0, 0, 0][..], shared].concat();
+        let mut expected = [&[0, 0, 0, 0][..], &EMPTY_TIFF].concat();
+        expected.resize(payload.len(), 0);
+        assert_eq!(blank_exif(&payload), Ok(expected));
     }
 
     #[test]

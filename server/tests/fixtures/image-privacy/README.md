@@ -91,3 +91,38 @@ version 1: the Exif and XMP items move from `mdat` into a new `meta`/`idat` box
 (construction method 1), and `mdat` keeps only the 63-byte `hvc1` item. The
 oracle reads the same private witnesses and the same SHA256 `ImageDataHash`
 (`7e182f80…e525`) as the original.
+
+Three BEFORE inputs carry display metadata that browsers use, which the walkers
+must keep beside private witnesses they must drop:
+
+| Input                                | SHA256                                                             |
+| ------------------------------------ | ------------------------------------------------------------------ |
+| `jpeg-gainmap-iso-original.jpg`      | `89a4b0816830e5971f7ad980cb2beb84cbc98b9ec62c7d9f561ede4f795131f6` |
+| `jpeg-gainmap-xmp-original.jpg`      | `958dfad0a9fcb638aa3271aaee7befb3069223c379b77d1cdb3720f3e0ac4d57` |
+| `heic-gainmap-density-original.heic` | `4f571c05dc3f82e8e4714ecf716651c02f70189c4054ab52be95f2aa7a1d5d6b` |
+
+Both JPEGs start from one libultrahdr 1.4.0 encode
+(`ultrahdr_app -m 0 -a 5 -w 64 -h 64 -q 90`) of a synthetic 64×64 RGBA1010102
+HLG gradient with a bright patch. That gives an MPF primary and gain map with
+ISO 21496-1 APP2 blocks. A byte-level script then inserts witnesses and patches
+the MPF entry sizes:
+
+- **Both:** a big-endian EXIF with `Make` `WitnessCam`, `XResolution` and
+  `YResolution` 144, `ResolutionUnit` inches and an Exif IFD with
+  `PixelXDimension`/`PixelYDimension` 64. It goes into the primary and the gain
+  map, so the density tags make browsers draw the image at 32×32 CSS pixels.
+- **`-iso-`:** keeps the encoder's ISO blocks and adds an XMP `dc:creator`
+  `WitnessAuthor` to the primary.
+- **`-xmp-`:** the Ultra HDR 1.0 layout.
+  - The ISO blocks are removed.
+  - The primary gets XMP with `hdrgm:Version="1.0"`, a GContainer directory
+    giving the gain map's length, and `dc:creator` `WitnessAuthor`.
+  - The gain map gets XMP with `GainMapMax`/`HDRCapacityMax` 2.3 and the other
+    `hdrgm` fields, plus `xmp:CreatorTool` `WitnessTool`.
+
+  libultrahdr decodes it with `maxContentBoost` 4.92458 (2^2.3).
+
+`heic-gainmap-density-original.heic` is `heic-original.heic` rewritten by Perl
+ExifTool 13.60 with
+`-XResolution=144 -YResolution=144 -ResolutionUnit=inches -ExifImageWidth=64 -ExifImageHeight=64 -XMP-HDRGainMap:HDRGainMapVersion=65536`.
+It keeps every private witness of its source.

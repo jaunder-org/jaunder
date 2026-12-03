@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use host::image_privacy::{Claim, strip};
 
-const FIXTURES: [(&str, &[u8]); 12] = [
+const FIXTURES: [(&str, &[u8]); 15] = [
     (
         "jpeg-original",
         include_bytes!("../fixtures/image-privacy/jpeg-original.jpg"),
@@ -54,6 +54,18 @@ const FIXTURES: [(&str, &[u8]); 12] = [
     (
         "heic-idat",
         include_bytes!("../fixtures/image-privacy/heic-idat-original.heic"),
+    ),
+    (
+        "jpeg-gainmap-iso-original",
+        include_bytes!("../fixtures/image-privacy/jpeg-gainmap-iso-original.jpg"),
+    ),
+    (
+        "jpeg-gainmap-xmp-original",
+        include_bytes!("../fixtures/image-privacy/jpeg-gainmap-xmp-original.jpg"),
+    ),
+    (
+        "heic-gainmap-density-original",
+        include_bytes!("../fixtures/image-privacy/heic-gainmap-density-original.heic"),
     ),
 ];
 

@@ -7,7 +7,8 @@
   ([#2244](https://github.com/jaunder-org/jaunder/issues/2244)) — build source
   moved to the `jaunder-org/exiftool-rs` fork at the same commit; the decision
   is otherwise unchanged.
-- Amended: 2026-12-02 — in-tree container walkers replace `exiftool-rs` (#2247)
+- Amended: 2026-12-02 — in-tree container walkers replace `exiftool-rs` (#2247),
+  at browser display parity with it
 
 ## Context
 
@@ -52,35 +53,60 @@ bytes reject as an invalid image only when the supplied or filename-derived type
 names a covered format; any other input (SVG, AVIF, TIFF, non-image) is outside
 this raster policy and keeps its bytes and supplied type unparsed.
 
-Each walker keeps a list, not a delete list: only parts it recognises as image
-data or rendering controls survive, an unknown structure that could change
-decoding rejects, and EXIF is rebuilt holding only IFD0 Orientation. ICC
-profiles, PNG gamma/sRGB/cICP and other colour chunks, transparency, animation
-controls and encoded image/frame content are copied unchanged; nothing is
-re-encoded, resized or converted. HEIF item data is addressed by absolute
-offsets, so its Exif and XMP items are blanked in place at their existing
-length; only known top-level and `meta` boxes and image or metadata items pass,
-a user-description (`udes`) property rejects, and bytes no declared item claims
+Each walker keeps a list, not a delete list. Only parts it recognises as image
+data or rendering controls survive, and an unknown structure that could change
+decoding rejects.
+
+The walkers must not display any upload worse in a mainstream browser than the
+`exiftool-rs` adapter did. That bar was measured against it and read from the
+browser sources, and it decides what survives:
+
+- **EXIF** is rebuilt holding only Orientation and the density tags
+  (`XResolution`, `YResolution`, `ResolutionUnit`,
+  `PixelXDimension`/`PixelYDimension`), from which browsers derive an image's
+  displayed size.
+- **JPEG gain maps** keep HDR rendering.
+  - The first multi-picture image that marks itself as a gain map is stripped
+    the same way and appended. It is marked by an ISO 21496-1 block, `hdrgm`
+    XMP, or Apple's hdrgainmap auxiliary type.
+  - The MPF index is regenerated to point at that gain map alone.
+  - ISO 21496-1 blocks are cut to the size their flags define.
+- **XMP** is rebuilt holding only Adobe `hdrgm` and Apple `HDRGainMap`/`apdi`
+  gain-map properties with numeric, boolean or URN values, plus a regenerated
+  GContainer directory on a JPEG primary.
+
+ICC profiles, PNG gamma/sRGB/cICP and other colour chunks, transparency,
+animation controls and encoded image/frame content are copied unchanged; nothing
+is re-encoded, resized or converted. HEIF item data is addressed by absolute
+offsets, so its Exif and XMP items are rewritten in place at their existing
+length, keeping the same display tags and gain-map properties when they fit;
+only known top-level and `meta` boxes and image or metadata items pass, a
+user-description (`udes`) property rejects, and bytes no declared item claims
 (in `mdat`, `idat`, `free` or `skip`) are zeroed. Any bad length, CRC, box size,
 unsupported structure version or truncation rejects through the typed
 invalid-image path (HTTP 400), never an original fallback. Output is assembled
 only from chosen parts, so there is no production read-back; independent proof
 belongs to tests.
 
-This first implementation accepts these simplifications, each to be evaluated
-for restoration by the add-back follow-up:
+The walkers accept these losses and simplifications, none of which changes
+browser display:
 
-1. EXIF is reduced to Orientation in JPEG, PNG and WebP, and emptied in HEIF,
-   whose orientation lives in `irot`.
-2. All XMP is dropped, which loses Ultra HDR gain-map discoverability.
-3. JPEG output ends at the first end-of-image marker: MPF secondary and preview
-   images, gain maps and trailers are dropped.
-4. HEIF Exif and XMP items are blanked in place rather than removed. Unknown
-   HEIF item properties and every image item, including thumbnails and other
-   auxiliary images, still pass through: a recorded exposure, unlike JPEG, whose
+1. **EXIF colour tags are dropped.** ColorSpace, white point, primaries and
+   YCbCr coefficients are ignored by Chrome and Firefox, which use the kept ICC
+   profile instead. Apple MakerNote HDR headroom is dropped too, as the adapter
+   also did.
+2. **XMP keeps only gain-map properties.**
+3. **JPEG keeps one gain map.** MPF previews, stereo and other multi-picture
+   secondaries, vendor trailers and a gain map listed only in GContainer are
+   dropped; browsers show only the primary, and find gain maps through MPF.
+4. **HEIF metadata is rewritten in place, not removed.** Unknown HEIF item
+   properties and every image item, including thumbnails and other auxiliary
+   images, still pass through. This is a recorded exposure, unlike JPEG, whose
    MPF previews are dropped.
-5. Fail-closed parsing replaces a post-edit read, and malformed covered input is
-   a client error rather than a server error.
+5. **Parsing fails closed instead of a post-edit read.** Malformed covered input
+   is a client error rather than a server error. Unreadable metadata within a
+   well-formed container (an EXIF value pointer, XMP, an MPF index or secondary)
+   keeps nothing from that metadata rather than rejecting the image.
 
 Receive privately, enforce the positive input/output Media size policy and strip
 before assigning authoritative hash/URL/ETag/size/quota, public placement or a

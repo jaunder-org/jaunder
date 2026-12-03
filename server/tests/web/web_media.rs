@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::{
-    body::Body,
+    body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
 use server_fn::ServerFn;
@@ -833,7 +833,7 @@ async fn upload_then_serve_removes_ordinary_jpeg_metadata(#[case] backend: Backe
             .unwrap(),
         host::etag::from_content_hash(&uploaded.sha256).as_ref()
     );
-    let served = axum::body::to_bytes(response.into_body(), usize::MAX)
+    let served = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("public bytes");
     {
@@ -1103,9 +1103,7 @@ async fn upload_then_serve_preserves_image_fidelity(
         response.headers().get(header::ETAG).unwrap(),
         host::etag::from_content_hash(&uploaded.sha256).as_ref()
     );
-    let served = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let served = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let hash = common::media::ContentHash::from_digest(Sha256::digest(&served).into());
     assert_eq!(uploaded.sha256, hash);
     assert_eq!(
@@ -1283,9 +1281,7 @@ async fn upload_then_serve_drops_previews_trailers_and_idat_metadata(
         )
         .await
         .unwrap();
-    let served = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let served = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let after = oracle_tags(&served, &[]);
     for tag in private {
         assert!(!after.contains_key(*tag), "public bytes retain: {tag}");
@@ -1302,6 +1298,131 @@ async fn upload_then_serve_drops_previews_trailers_and_idat_metadata(
     );
     if mime == "image/heif" {
         assert_eq!(served.len(), original.len(), "HEIF blanks in place");
+    }
+}
+
+const DENSITY: [&str; 5] = [
+    "IFD0:XResolution",
+    "IFD0:YResolution",
+    "IFD0:ResolutionUnit",
+    "ExifIFD:ExifImageWidth",
+    "ExifIFD:ExifImageHeight",
+];
+
+// Browser display parity with the exiftool-rs adapter (#2247): EXIF density
+// sets the drawn size, and an MPF gain map with its ISO 21496-1 or `hdrgm`
+// metadata renders HDR. The gain map itself is stripped like the primary.
+#[apply(backends_matrix)]
+#[case::jpeg_gainmap_iso(
+    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-iso-original.jpg").as_slice(),
+    "image/jpeg",
+    &["APP2:UniformResourceName"],
+    &["IFD0:Make", "XMP-dc:Creator"]
+)]
+#[case::jpeg_gainmap_xmp(
+    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-xmp-original.jpg").as_slice(),
+    "image/jpeg",
+    &["XMP-hdrgm:Version"],
+    &["IFD0:Make", "XMP-dc:Creator"]
+)]
+#[case::heic_gainmap_density(
+    include_bytes!("../fixtures/image-privacy/heic-gainmap-density-original.heic").as_slice(),
+    "image/heif",
+    &["XMP-HDRGainMap:HDRGainMapVersion"],
+    &["IFD0:Make", "GPS:GPSLatitude", "XMP-dc:Description", "XMP-exif:GPSLatitude"]
+)]
+#[tokio::test]
+async fn upload_then_serve_keeps_display_size_and_gain_maps(
+    backend: Backend,
+    #[case] original: &[u8],
+    #[case] mime: &str,
+    #[case] display: &[&str],
+    #[case] private: &[&str],
+) {
+    use crate::helpers::image_privacy::oracle_tags;
+    let kept: Vec<&str> = DENSITY.iter().chain(display).copied().collect();
+    let before = oracle_tags(original, &[]);
+    for tag in kept.iter().chain(private) {
+        assert!(before.contains_key(*tag), "BEFORE witness absent: {tag}");
+    }
+    let hash = ["-b", "-api", "ImageHashType=SHA256", "-ImageDataHash"];
+    let encoded = jpeg_oracle_bytes(original, &hash);
+    let env = backend.setup().await;
+    let storage = TempDir::new().unwrap();
+    let app = make_app!(&env, &storage);
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let (status, body) = post_multipart(
+        app.clone(),
+        <Upload as ServerFn>::PATH,
+        MultipartFile {
+            filename: "photo",
+            content_type: "application/octet-stream",
+            bytes: original,
+        },
+        Some(&session.cookie()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "upload failed: {body}");
+    let uploaded = confirmed_upload(&body);
+    assert_eq!(uploaded.content_type.as_ref(), mime);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(uploaded.url.as_ref())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let served = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let after = oracle_tags(&served, &[]);
+    for tag in &kept {
+        assert_eq!(
+            after.get(*tag),
+            before.get(*tag),
+            "display tag changed: {tag}"
+        );
+    }
+    for tag in private {
+        assert!(!after.contains_key(*tag), "public bytes retain: {tag}");
+    }
+    assert!(
+        encoded == jpeg_oracle_bytes(&served, &hash),
+        "encoded image content changed"
+    );
+    if mime == "image/jpeg" {
+        let gain_map = jpeg_oracle_bytes(&served, &["-b", "-MPImage2"]);
+        assert!(
+            served.ends_with(&gain_map),
+            "MPF entry 2 is the appended gain map"
+        );
+        let original_gain_map = jpeg_oracle_bytes(original, &["-b", "-MPImage2"]);
+        let (before, after) = (
+            oracle_tags(&original_gain_map, &[]),
+            oracle_tags(&gain_map, &[]),
+        );
+        assert!(before.contains_key("IFD0:Make"), "BEFORE gain-map witness");
+        assert!(!after.contains_key("IFD0:Make"), "gain map retains Make");
+        assert!(
+            !after.contains_key("XMP-xmp:CreatorTool"),
+            "gain map retains CreatorTool"
+        );
+        for tag in [
+            "APP2:UniformResourceName",
+            "XMP-hdrgm:GainMapMax",
+            "XMP-hdrgm:HDRCapacityMax",
+        ] {
+            assert_eq!(
+                after.get(tag),
+                before.get(tag),
+                "gain-map metadata changed: {tag}"
+            );
+        }
+        assert_eq!(
+            jpeg_oracle_bytes(&gain_map, &hash),
+            jpeg_oracle_bytes(&original_gain_map, &hash),
+            "gain-map image content changed"
+        );
     }
 }
 
@@ -1355,9 +1476,7 @@ async fn upload_uncovered_input_keeps_bytes_and_supplied_type(#[case] backend: B
             response.headers().get(header::CONTENT_TYPE).unwrap(),
             content_type
         );
-        let served = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let served = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert_eq!(&served[..], bytes);
     }
     // A covered-format label claims a raster the bytes are not (#2247).
@@ -1529,7 +1648,7 @@ async fn upload_then_serve_round_trips_a_filename_needing_encoding(#[case] backe
         .expect("failed to build request");
     let response = app.oneshot(request).await.expect("router oneshot failed");
     assert_eq!(response.status(), StatusCode::OK, "serving {}", resp.url);
-    let served = axum::body::to_bytes(response.into_body(), usize::MAX)
+    let served = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body should be readable");
     assert_eq!(&served[..], CLEAN_JPEG);
@@ -1582,7 +1701,7 @@ async fn upload_then_serve_survives_a_name_too_long_to_store(#[case] backend: Ba
         .expect("failed to build request");
     let response = app.oneshot(request).await.expect("router oneshot failed");
     assert_eq!(response.status(), StatusCode::OK, "serving {}", resp.url);
-    let served = axum::body::to_bytes(response.into_body(), usize::MAX)
+    let served = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body should be readable");
     assert_eq!(&served[..], CLEAN_JPEG);
