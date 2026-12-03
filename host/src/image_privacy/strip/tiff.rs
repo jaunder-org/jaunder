@@ -15,11 +15,18 @@ pub(super) enum Order {
 }
 
 impl Order {
-    pub(super) const fn mark(self) -> &'static [u8; 2] {
+    const fn mark(self) -> &'static [u8; 2] {
         match self {
             Self::Little => b"II",
             Self::Big => b"MM",
         }
+    }
+
+    fn from_mark(mark: [u8; 2]) -> Result<Self, Invalid> {
+        [Self::Little, Self::Big]
+            .into_iter()
+            .find(|order| *order.mark() == mark)
+            .ok_or(Invalid)
     }
 
     pub(super) fn u16(self, bytes: [u8; 2]) -> u16 {
@@ -34,6 +41,11 @@ impl Order {
             Self::Little => u32::from_le_bytes(bytes),
             Self::Big => u32::from_be_bytes(bytes),
         }
+    }
+
+    /// The u32 at `at` in `bytes`, if they hold it.
+    pub(super) fn u32_at(self, bytes: &[u8], at: usize) -> Option<u32> {
+        Some(self.u32(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
     }
 
     pub(super) fn put16(self, value: u16) -> [u8; 2] {
@@ -53,6 +65,12 @@ impl Order {
     /// A TIFF header whose IFD0 follows it directly, at offset 8.
     pub(super) fn header(self) -> Vec<u8> {
         [self.mark().as_slice(), &self.put16(42), &self.put32(8)].concat()
+    }
+
+    /// A SHORT stored inline in an entry's 4-byte value field.
+    pub(super) fn short(self, value: u16) -> [u8; 4] {
+        let [first, second] = self.put16(value);
+        [first, second, 0, 0]
     }
 
     /// One IFD entry; `value` is the inline value or the offset of its data.
@@ -97,11 +115,7 @@ pub(super) struct Tiff<'a> {
 impl<'a> Tiff<'a> {
     pub(super) fn parse(data: &'a [u8]) -> Result<Self, Invalid> {
         let mut header = Reader::new(data);
-        let order = match &header.array::<2>()? {
-            b"II" => Order::Little,
-            b"MM" => Order::Big,
-            _ => return Err(Invalid),
-        };
+        let order = Order::from_mark(header.array()?)?;
         if order.u16(header.array()?) != 42 {
             return Err(Invalid);
         }

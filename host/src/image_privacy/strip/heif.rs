@@ -382,8 +382,10 @@ fn blank(out: &mut [u8], ranges: &[Range<usize>], target: Target) -> Result<(), 
 }
 
 /// Keeps the item's TIFF-header offset so it still points at the rebuilt
-/// TIFF, which holds only the display tags; when they would not fit in place,
-/// or the TIFF does not parse, it is empty. The skipped prefix is zeroed
+/// TIFF, which holds only the display tags. When they would not fit in place,
+/// or the TIFF does not parse, it is empty rather than rejected: the item is
+/// overwritten whole, so nothing unparsed survives, whereas the other walkers
+/// copy the TIFF they rebuild from and must reject what they cannot read. The skipped prefix is zeroed
 /// except a conventional `Exif\0\0`.
 fn blank_exif(payload: &[u8]) -> Result<Vec<u8>, Invalid> {
     const HEADER: &[u8] = b"Exif\0\0";

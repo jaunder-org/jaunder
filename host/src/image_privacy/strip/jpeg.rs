@@ -10,7 +10,7 @@
 //! stay with it, and every other secondary image or trailer is dropped. MPF
 //! previews, stereo pairs and vendor trailers never survive.
 use super::exif::display_only;
-use super::mpf::{MPF, MPF_HEADER_OFFSET, gain_map_index, secondaries};
+use super::mpf::{INDEX_LENGTH, index_segment, index_source, secondaries};
 use super::reader::{Invalid, Reader};
 use super::xmp::{Properties, gain_map_properties};
 
@@ -24,7 +24,8 @@ enum Part {
     Kept(Vec<u8>),
     /// An ISO 21496-1 block cut to its defined size, without the URN.
     Iso(Vec<u8>),
-    /// Gain-map XMP properties, written only with a gain map.
+    /// Gain-map XMP properties, written only with a gain map. Boxed because
+    /// they dwarf the other variants.
     Xmp(Box<Properties>),
     /// Where the primary's multi-picture index sits.
     Mpf,
@@ -87,8 +88,10 @@ fn walk(input: &[u8]) -> Result<Image<'_>, Invalid> {
         let length = usize::from(reader.u16_be()?);
         let at = reader.position();
         let payload = reader.take(length.checked_sub(2).ok_or(Invalid)?)?;
-        if marker == 0xE2 && payload.starts_with(MPF) && image.mpf.is_none() {
-            image.mpf = Some((at + MPF.len(), &payload[MPF.len()..]));
+        if let Some(index) =
+            index_source(payload, at).filter(|_| marker == 0xE2 && image.mpf.is_none())
+        {
+            image.mpf = Some(index);
             image.parts.push(Part::Mpf);
         } else if let Some(part) = keep(marker, payload)? {
             image.parts.push(part);
@@ -197,8 +200,8 @@ impl Image<'_> {
     }
 
     /// Writes every part, returning the bytes and where the index segment
-    /// starts. `gain_map_length` marks a primary: it alone gets a (zeroed)
-    /// index and the `GContainer` directory in Adobe gain-map XMP. The first XMP
+    /// starts. `gain_map_length` marks a primary: it alone gets an index
+    /// (reserved here, filled in by `with_gain_map`) and the `GContainer` directory in Adobe gain-map XMP. The first XMP
     /// part wins.
     fn write(&self, gain_map_length: Option<usize>) -> Result<(Vec<u8>, Option<usize>), Invalid> {
         let mut out = vec![0xFF, 0xD8];
@@ -215,7 +218,7 @@ impl Image<'_> {
                 }
                 Part::Mpf if gain_map_length.is_some() && index_at.is_none() => {
                     index_at = Some(out.len());
-                    out.extend(segment(0xE2, &gain_map_index(0, 0, 0))?);
+                    out.extend([0; INDEX_LENGTH]);
                 }
                 Part::Xmp(_) | Part::Mpf => {}
             }
@@ -225,14 +228,12 @@ impl Image<'_> {
     }
 
     /// The primary with its regenerated index, followed by the gain map. The
-    /// index has a fixed length, so it is written zeroed and then filled in.
+    /// index has a fixed length, so it is reserved and then filled in.
     fn with_gain_map(&self, gain_map: &[u8]) -> Result<Vec<u8>, Invalid> {
         let (mut out, at) = self.write(Some(gain_map.len()))?;
         let at = at.ok_or(Invalid)?;
-        let size = |length: usize| u32::try_from(length).map_err(|_| Invalid);
-        let offset = size(out.len() - (at + MPF_HEADER_OFFSET))?;
-        let filled = gain_map_index(size(out.len())?, size(gain_map.len())?, offset);
-        out[at + 4..at + 4 + filled.len()].copy_from_slice(&filled);
+        let index = index_segment(at, out.len(), gain_map.len())?;
+        out[at..at + INDEX_LENGTH].copy_from_slice(&index);
         out.extend_from_slice(gain_map);
         Ok(out)
     }
@@ -241,7 +242,7 @@ impl Image<'_> {
 #[cfg(test)]
 mod tests {
     use super::super::exif::display_only;
-    use super::super::exif::tests::tiff;
+    use super::super::exif::tests::{contains, tiff};
     use super::super::mpf::Secondary;
     use super::{ISO, Invalid, XMP, iso, secondaries, strip};
 
@@ -418,10 +419,6 @@ mod tests {
         segment(0xE1, &[XMP, packet.as_bytes()].concat())
     }
 
-    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-        haystack.windows(needle.len()).any(|w| w == needle)
-    }
-
     /// The output's index entry for the gain map, and the gain map it addresses.
     fn indexed_gain_map(out: &[u8]) -> (Secondary, &[u8]) {
         let header = out.windows(4).position(|w| w == b"MPF\0").unwrap() + 4;
@@ -497,6 +494,39 @@ mod tests {
         assert!(contains(addressed, br#"hdrgm:GainMapMax="2.3""#));
         let length = format!(r#"Item:Length="{}""#, entry.size);
         assert!(contains(&out, length.as_bytes()));
+        assert_eq!(strip(&out), Ok(out));
+    }
+
+    #[test]
+    fn keeps_an_apple_gain_map_without_a_container() {
+        let apple = |description: &str| {
+            let packet = format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:apdi="http://ns.apple.com/pixeldatainfo/1.0/" xmlns:HDRGainMap="http://ns.apple.com/HDRGainMap/1.0/" {description}/></rdf:RDF></x:xmpmeta>"#
+            );
+            segment(0xE1, &[XMP, packet.as_bytes()].concat())
+        };
+        let gain_map = jpeg(
+            &[
+                apple(
+                    r#"apdi:AuxiliaryImageType="urn:com:apple:photo:2020:aux:hdrgainmap" HDRGainMap:HDRGainMapVersion="65536""#,
+                ),
+                body(),
+            ],
+            b"\xFF\xD9",
+        );
+        let input = multi(
+            &[apple(r#"HDRGainMap:HDRGainMapVersion="65536""#)],
+            &[gain_map],
+            b"",
+        );
+        let out = strip(&input).unwrap();
+        let (_, addressed) = indexed_gain_map(&out);
+        assert!(contains(addressed, b"aux:hdrgainmap"));
+        assert!(contains(
+            &out[..out.len() - addressed.len()],
+            b"HDRGainMapVersion"
+        ));
+        assert!(!contains(&out, b"Container:Directory"));
         assert_eq!(strip(&out), Ok(out));
     }
 

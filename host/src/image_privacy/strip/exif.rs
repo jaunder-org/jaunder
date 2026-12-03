@@ -64,12 +64,13 @@ pub(super) fn display_only(tiff: &[u8]) -> Result<Option<Vec<u8>>, Invalid> {
 
 /// A non-zero RATIONAL's 8 value bytes, copied verbatim in the source order.
 fn rational(tiff: &Tiff<'_>, entry: &Entry) -> Option<[u8; 8]> {
-    let bytes: [u8; 8] = tiff.bytes(entry.long(tiff.order), 8)?.try_into().ok()?;
-    let part = |at: usize| {
-        tiff.order
-            .u32([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
-    };
-    (part(0) != 0 && part(4) != 0).then_some(bytes)
+    let bytes = tiff.bytes(entry.long(tiff.order), 8)?;
+    let nonzero = |at: usize| tiff.order.u32_at(bytes, at).is_some_and(|part| part != 0);
+    if nonzero(0) && nonzero(4) {
+        bytes.try_into().ok()
+    } else {
+        None
+    }
 }
 
 fn dimension(order: Order, entry: &Entry) -> Option<u32> {
@@ -96,14 +97,10 @@ impl Display {
         let ifd_length = |count: u16| 6 + 12 * u32::from(count);
         let exif_at = 8 + ifd_length(ifd0);
         let mut data_at = exif_at + if pixels > 0 { ifd_length(pixels) } else { 0 };
-        let short = |value: u16| {
-            let [high, low] = order.put16(value);
-            [high, low, 0, 0]
-        };
         let mut out = order.header();
         out.extend_from_slice(&order.put16(ifd0));
         if let Some(orientation) = self.orientation {
-            out.extend(order.entry(ORIENTATION, SHORT, 1, short(orientation)));
+            out.extend(order.entry(ORIENTATION, SHORT, 1, order.short(orientation)));
         }
         for (tag, value) in [
             (X_RESOLUTION, self.x_resolution),
@@ -115,7 +112,7 @@ impl Display {
             }
         }
         if let Some(unit) = self.unit {
-            out.extend(order.entry(RESOLUTION_UNIT, SHORT, 1, short(unit)));
+            out.extend(order.entry(RESOLUTION_UNIT, SHORT, 1, order.short(unit)));
         }
         if pixels > 0 {
             out.extend(order.entry(EXIF_IFD, LONG, 1, order.put32(exif_at)));
@@ -153,15 +150,7 @@ pub(super) mod tests {
             order.header(),
             order.put16(2).to_vec(),
             order.entry(0x010f, 2, 4, *b"Cam\0"),
-            order.entry(
-                0x0112,
-                3,
-                1,
-                [order.put16(orientation), [0, 0]]
-                    .concat()
-                    .try_into()
-                    .unwrap(),
-            ),
+            order.entry(0x0112, 3, 1, order.short(orientation)),
             order.put32(40).to_vec(),
         ]
         .concat()
@@ -179,22 +168,12 @@ pub(super) mod tests {
             order.entry(0x010f, 2, 4, *b"Cam\0"),
             order.entry(0x011a, 5, 1, order.put32(116)),
             order.entry(0x011b, 5, 1, order.put32(124)),
-            order.entry(
-                0x0128,
-                3,
-                1,
-                [order.put16(2), [0, 0]].concat().try_into().unwrap(),
-            ),
+            order.entry(0x0128, 3, 1, order.short(2)),
             order.entry(0x8769, 4, 1, order.put32(74)),
             order.put32(0).to_vec(),
             order.put16(3).to_vec(),
             order.entry(0x9003, 2, 4, *b"Day\0"),
-            order.entry(
-                0xa002,
-                3,
-                1,
-                [order.put16(64), [0, 0]].concat().try_into().unwrap(),
-            ),
+            order.entry(0xa002, 3, 1, order.short(64)),
             order.entry(0xa003, 4, 1, order.put32(48)),
             order.put32(0).to_vec(),
             rational.clone(),
@@ -203,7 +182,7 @@ pub(super) mod tests {
         .concat()
     }
 
-    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)
     }
 

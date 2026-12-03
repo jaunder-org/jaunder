@@ -972,11 +972,11 @@ covered image MIME, and hashing/size/quota, public placement and registration
 use only the stripped result. In-tree container walkers, one per covered format
 (JPEG, PNG, GIF, WebP, HEIF), copy only kept image and rendering parts byte for
 byte. They rebuild EXIF as Orientation and display-size tags only, and keep JPEG
-gain maps (regenerated MPF index, ISO 21496-1 blocks and gain-map-only XMP) so
-browser display matches the replaced adapter. They rewrite HEIF Exif/XMP items
-in place. Any structure they cannot account for rejects as an invalid image.
-Unrecognised bytes reject only under a covered supplied or filename type; SVG,
-AVIF and other uncovered input pass through unparsed. This is not image
+gain maps (regenerated MPF index, ISO 21496-1 blocks and gain-map-only XMP),
+which browsers use to size and HDR-render the image. They rewrite HEIF Exif/XMP
+items in place. Any structure they cannot account for rejects as an invalid
+image. Unrecognised bytes reject only under a covered supplied or filename type;
+SVG, AVIF and other uncovered input pass through unparsed. This is not image
 re-encoding or a forensic cleanup policy, and the accepted simplifications are
 listed in the
 [private preparation decision](adr/0223-native-image-upload-preparation.md).

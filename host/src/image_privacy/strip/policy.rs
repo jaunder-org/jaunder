@@ -37,11 +37,9 @@ impl Claim {
     /// Parses exactly the tokens [`Claim::arg`] produces.
     #[must_use]
     pub fn from_arg(arg: &str) -> Option<Self> {
-        match arg {
-            "covered" => Some(Self::Covered),
-            "uncovered" => Some(Self::Uncovered),
-            _ => None,
-        }
+        [Self::Covered, Self::Uncovered]
+            .into_iter()
+            .find(|claim| claim.arg() == arg)
     }
 }
 

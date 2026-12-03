@@ -67,7 +67,7 @@ browser sources, and it decides what survives:
   displayed size.
 - **JPEG gain maps** keep HDR rendering.
   - The first multi-picture image that marks itself as a gain map is stripped
-    the same way and appended. It is marked by an ISO 21496-1 block, `hdrgm`
+    the same way and appended. It is marked by a full ISO 21496-1 block, `hdrgm`
     XMP, or Apple's hdrgainmap auxiliary type.
   - The MPF index is regenerated to point at that gain map alone.
   - ISO 21496-1 blocks are cut to the size their flags define.
@@ -88,8 +88,9 @@ invalid-image path (HTTP 400), never an original fallback. Output is assembled
 only from chosen parts, so there is no production read-back; independent proof
 belongs to tests.
 
-The walkers accept these losses and simplifications, none of which changes
-browser display:
+The walkers accept these losses and simplifications. None changes display in
+Chrome or Firefox (read from their sources). Safari's ImageIO is closed source,
+so items 1 and 3 are unverified there:
 
 1. **EXIF colour tags are dropped.** ColorSpace, white point, primaries and
    YCbCr coefficients are ignored by Chrome and Firefox, which use the kept ICC
@@ -98,15 +99,21 @@ browser display:
 2. **XMP keeps only gain-map properties.**
 3. **JPEG keeps one gain map.** MPF previews, stereo and other multi-picture
    secondaries, vendor trailers and a gain map listed only in GContainer are
-   dropped; browsers show only the primary, and find gain maps through MPF.
+   dropped. Browsers show only the primary, and Chrome looks for a gain map only
+   when an MPF index is present.
 4. **HEIF metadata is rewritten in place, not removed.** Unknown HEIF item
    properties and every image item, including thumbnails and other auxiliary
    images, still pass through. This is a recorded exposure, unlike JPEG, whose
    MPF previews are dropped.
 5. **Parsing fails closed instead of a post-edit read.** Malformed covered input
    is a client error rather than a server error. Unreadable metadata within a
-   well-formed container (an EXIF value pointer, XMP, an MPF index or secondary)
-   keeps nothing from that metadata rather than rejecting the image.
+   well-formed container (an EXIF value pointer, XMP, an MPF index or secondary,
+   or a HEIF Exif item rewritten whole) keeps nothing from that metadata rather
+   than rejecting the image.
+6. **Kept values are author-controlled.** Kept values such as EXIF rationals and
+   dimensions, ISO 21496-1 parameters and numeric XMP values are copied as
+   numbers. A determined author could encode a few hundred bytes in them. This
+   is a recorded exposure, bounded by their fixed sizes and numeric form.
 
 Receive privately, enforce the positive input/output Media size policy and strip
 before assigning authoritative hash/URL/ETag/size/quota, public placement or a

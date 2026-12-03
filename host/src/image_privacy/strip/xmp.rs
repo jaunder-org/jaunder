@@ -16,25 +16,87 @@ const HDR_GAIN_MAP: &str = "http://ns.apple.com/HDRGainMap/1.0/";
 const APDI: &str = "http://ns.apple.com/pixeldatainfo/1.0/";
 const APPLE_GAIN_MAP: &str = "urn:com:apple:photo:2020:aux:hdrgainmap";
 
-/// Kept properties as (namespace, prefix, name), in output order.
-const FIELDS: [(&str, &str, &str); 14] = [
-    (HDRGM, "hdrgm", "Version"),
-    (HDRGM, "hdrgm", "BaseRenditionIsHDR"),
-    (HDRGM, "hdrgm", "GainMapMin"),
-    (HDRGM, "hdrgm", "GainMapMax"),
-    (HDRGM, "hdrgm", "Gamma"),
-    (HDRGM, "hdrgm", "OffsetSDR"),
-    (HDRGM, "hdrgm", "OffsetHDR"),
-    (HDRGM, "hdrgm", "HDRCapacityMin"),
-    (HDRGM, "hdrgm", "HDRCapacityMax"),
-    (HDR_GAIN_MAP, "HDRGainMap", "HDRGainMapVersion"),
-    (HDR_GAIN_MAP, "HDRGainMap", "HDRGainMapHeadroom"),
-    (APDI, "apdi", "AuxiliaryImageType"),
-    (APDI, "apdi", "NativeFormat"),
-    (APDI, "apdi", "StoredFormat"),
-];
-const VERSION: usize = 0;
-const AUXILIARY_TYPE: usize = 11;
+/// The kept properties, in output order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Version,
+    BaseRenditionIsHdr,
+    GainMapMin,
+    GainMapMax,
+    Gamma,
+    OffsetSdr,
+    OffsetHdr,
+    HdrCapacityMin,
+    HdrCapacityMax,
+    HdrGainMapVersion,
+    HdrGainMapHeadroom,
+    AuxiliaryImageType,
+    NativeFormat,
+    StoredFormat,
+}
+
+impl Field {
+    const ALL: [Self; 14] = [
+        Self::Version,
+        Self::BaseRenditionIsHdr,
+        Self::GainMapMin,
+        Self::GainMapMax,
+        Self::Gamma,
+        Self::OffsetSdr,
+        Self::OffsetHdr,
+        Self::HdrCapacityMin,
+        Self::HdrCapacityMax,
+        Self::HdrGainMapVersion,
+        Self::HdrGainMapHeadroom,
+        Self::AuxiliaryImageType,
+        Self::NativeFormat,
+        Self::StoredFormat,
+    ];
+
+    /// Namespace URI and the prefix it is written with.
+    const fn namespace(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Version
+            | Self::BaseRenditionIsHdr
+            | Self::GainMapMin
+            | Self::GainMapMax
+            | Self::Gamma
+            | Self::OffsetSdr
+            | Self::OffsetHdr
+            | Self::HdrCapacityMin
+            | Self::HdrCapacityMax => (HDRGM, "hdrgm"),
+            Self::HdrGainMapVersion | Self::HdrGainMapHeadroom => (HDR_GAIN_MAP, "HDRGainMap"),
+            Self::AuxiliaryImageType | Self::NativeFormat | Self::StoredFormat => (APDI, "apdi"),
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Version => "Version",
+            Self::BaseRenditionIsHdr => "BaseRenditionIsHDR",
+            Self::GainMapMin => "GainMapMin",
+            Self::GainMapMax => "GainMapMax",
+            Self::Gamma => "Gamma",
+            Self::OffsetSdr => "OffsetSDR",
+            Self::OffsetHdr => "OffsetHDR",
+            Self::HdrCapacityMin => "HDRCapacityMin",
+            Self::HdrCapacityMax => "HDRCapacityMax",
+            Self::HdrGainMapVersion => "HDRGainMapVersion",
+            Self::HdrGainMapHeadroom => "HDRGainMapHeadroom",
+            Self::AuxiliaryImageType => "AuxiliaryImageType",
+            Self::NativeFormat => "NativeFormat",
+            Self::StoredFormat => "StoredFormat",
+        }
+    }
+
+    fn find(namespace: Option<&str>, name: &str) -> Option<Self> {
+        let namespace = namespace?;
+        Self::ALL
+            .into_iter()
+            .find(|field| field.namespace().0 == namespace && field.name() == name)
+    }
+}
+
 /// Per-channel values are at most red, green and blue.
 const CHANNELS: usize = 3;
 
@@ -44,13 +106,13 @@ enum Value {
     Seq(Vec<String>),
 }
 
-/// The kept gain-map properties of one XMP packet, indexed by `FIELDS`.
+/// The kept gain-map properties of one XMP packet, in `Field::ALL` order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Properties([Option<Value>; FIELDS.len()]);
+pub(super) struct Properties(Vec<(Field, Value)>);
 
 /// An element whose text is being collected as one property's value.
 struct Capture {
-    field: usize,
+    field: Field,
     depth: usize,
     texts: Vec<String>,
     seq: bool,
@@ -79,12 +141,13 @@ fn read(packet: &[u8]) -> Option<Properties> {
                     properties.attributes(&reader, &start);
                     descriptions.push(depth);
                 } else if descriptions.last() == Some(&(depth - 1)) {
-                    capture = field(element, start.local_name().as_ref()).map(|field| Capture {
-                        field,
-                        depth,
-                        texts: Vec::new(),
-                        seq: false,
-                    });
+                    capture =
+                        Field::find(element, start.local_name().as_ref()).map(|field| Capture {
+                            field,
+                            depth,
+                            texts: Vec::new(),
+                            seq: false,
+                        });
                 }
             }
             Event::Empty(start) => {
@@ -126,13 +189,6 @@ fn bound<'a>(namespace: &ResolveResult<'a>) -> Option<&'a str> {
     }
 }
 
-fn field(namespace: Option<&str>, name: &str) -> Option<usize> {
-    let namespace = namespace?;
-    FIELDS
-        .iter()
-        .position(|(uri, _, local)| *uri == namespace && *local == name)
-}
-
 /// A value a browser can use: a decimal number, a boolean or Apple's gain-map
 /// URN. Anything else could carry text, so it is not kept.
 fn usable(value: &str) -> bool {
@@ -165,35 +221,46 @@ impl Properties {
     fn attributes(&mut self, reader: &NsReader<&[u8]>, start: &BytesStart<'_>) {
         for attribute in start.attributes().flatten() {
             let (namespace, name) = reader.resolver().resolve_attribute(attribute.key);
-            if let Some(field) = field(bound(&namespace), name.as_ref()) {
+            if let Some(field) = Field::find(bound(&namespace), name.as_ref()) {
                 self.insert(field, Some(Value::One(attribute.value.trim().to_owned())));
             }
         }
     }
 
-    /// Keeps the first usable value seen for each field.
-    fn insert(&mut self, field: usize, value: Option<Value>) {
-        let usable = value.filter(|value| match value {
+    /// Keeps the first usable value seen for each field, in `Field::ALL` order.
+    fn insert(&mut self, field: Field, value: Option<Value>) {
+        let Some(value) = value.filter(|value| match value {
             Value::One(one) => usable(one),
             Value::Seq(seq) => seq.iter().all(|one| usable(one)),
-        });
-        if let Some(slot) = self.0.get_mut(field).filter(|slot| slot.is_none()) {
-            *slot = usable;
+        }) else {
+            return;
+        };
+        if self.get(field).is_none() {
+            self.0.push((field, value));
+            let rank = |field: &Field| Field::ALL.iter().position(|each| each == field);
+            self.0.sort_by_key(|(field, _)| rank(field));
         }
     }
 
+    fn get(&self, field: Field) -> Option<&Value> {
+        self.0
+            .iter()
+            .find_map(|(each, value)| (*each == field).then_some(value))
+    }
+
     pub(super) fn is_empty(&self) -> bool {
-        self.0.iter().all(Option::is_none)
+        self.0.is_empty()
     }
 
     /// Adobe/Ultra HDR signalling: `hdrgm:Version` is present.
     pub(super) fn adobe(&self) -> bool {
-        self.0[VERSION].is_some()
+        self.get(Field::Version).is_some()
     }
 
     /// The image this XMP describes is itself a gain map.
     pub(super) fn marks_gain_map(&self) -> bool {
-        self.adobe() || self.0[AUXILIARY_TYPE] == Some(Value::One(APPLE_GAIN_MAP.to_owned()))
+        self.adobe()
+            || self.get(Field::AuxiliaryImageType) == Some(&Value::One(APPLE_GAIN_MAP.to_owned()))
     }
 
     /// One canonical packet. `gain_map_length` adds the `GContainer`
@@ -203,9 +270,9 @@ impl Properties {
         let mut attributes = String::new();
         let mut elements = String::new();
         let mut declared: Vec<&str> = Vec::new();
-        for ((uri, prefix, name), value) in FIELDS.iter().zip(&self.0) {
-            let Some(value) = value else { continue };
-            if !declared.contains(prefix) {
+        for (field, value) in &self.0 {
+            let ((uri, prefix), name) = (field.namespace(), field.name());
+            if !declared.contains(&prefix) {
                 declared.push(prefix);
                 let _ = write!(declarations, " xmlns:{prefix}=\"{uri}\"");
             }

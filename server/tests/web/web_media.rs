@@ -1301,52 +1301,8 @@ async fn upload_then_serve_drops_previews_trailers_and_idat_metadata(
     }
 }
 
-const DENSITY: [&str; 5] = [
-    "IFD0:XResolution",
-    "IFD0:YResolution",
-    "IFD0:ResolutionUnit",
-    "ExifIFD:ExifImageWidth",
-    "ExifIFD:ExifImageHeight",
-];
-
-// Browser display parity with the exiftool-rs adapter (#2247): EXIF density
-// sets the drawn size, and an MPF gain map with its ISO 21496-1 or `hdrgm`
-// metadata renders HDR. The gain map itself is stripped like the primary.
-#[apply(backends_matrix)]
-#[case::jpeg_gainmap_iso(
-    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-iso-original.jpg").as_slice(),
-    "image/jpeg",
-    &["APP2:UniformResourceName"],
-    &["IFD0:Make", "XMP-dc:Creator"]
-)]
-#[case::jpeg_gainmap_xmp(
-    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-xmp-original.jpg").as_slice(),
-    "image/jpeg",
-    &["XMP-hdrgm:Version"],
-    &["IFD0:Make", "XMP-dc:Creator"]
-)]
-#[case::heic_gainmap_density(
-    include_bytes!("../fixtures/image-privacy/heic-gainmap-density-original.heic").as_slice(),
-    "image/heif",
-    &["XMP-HDRGainMap:HDRGainMapVersion"],
-    &["IFD0:Make", "GPS:GPSLatitude", "XMP-dc:Description", "XMP-exif:GPSLatitude"]
-)]
-#[tokio::test]
-async fn upload_then_serve_keeps_display_size_and_gain_maps(
-    backend: Backend,
-    #[case] original: &[u8],
-    #[case] mime: &str,
-    #[case] display: &[&str],
-    #[case] private: &[&str],
-) {
-    use crate::helpers::image_privacy::oracle_tags;
-    let kept: Vec<&str> = DENSITY.iter().chain(display).copied().collect();
-    let before = oracle_tags(original, &[]);
-    for tag in kept.iter().chain(private) {
-        assert!(before.contains_key(*tag), "BEFORE witness absent: {tag}");
-    }
-    let hash = ["-b", "-api", "ImageHashType=SHA256", "-ImageDataHash"];
-    let encoded = jpeg_oracle_bytes(original, &hash);
+/// Uploads `original` as an untyped file and returns the served bytes.
+async fn upload_and_serve(backend: Backend, original: &[u8], mime: &str) -> Vec<u8> {
     let env = backend.setup().await;
     let storage = TempDir::new().unwrap();
     let app = make_app!(&env, &storage);
@@ -1374,7 +1330,76 @@ async fn upload_then_serve_keeps_display_size_and_gain_maps(
         )
         .await
         .unwrap();
-    let served = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec()
+}
+
+const IMAGE_HASH: [&str; 4] = ["-b", "-api", "ImageHashType=SHA256", "-ImageDataHash"];
+const ISO_GAIN_MAP: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0";
+
+/// Every ISO 21496-1 APP2 payload in file order, primary and gain map alike.
+fn iso_blocks(bytes: &[u8]) -> Vec<&[u8]> {
+    (4..bytes.len())
+        .filter(|&at| {
+            bytes[at..].starts_with(ISO_GAIN_MAP) && bytes[at - 4..at - 2] == [0xFF, 0xE2]
+        })
+        .map(|at| {
+            let length = usize::from(u16::from_be_bytes([bytes[at - 2], bytes[at - 1]]));
+            &bytes[at..at - 2 + length]
+        })
+        .collect()
+}
+
+// Browsers size an image from its EXIF density tags and render HDR from a
+// gain map's metadata (#2247), so uploads keep them beside the image content
+// while private witnesses go.
+#[apply(backends_matrix)]
+#[case::jpeg_gainmap_iso(
+    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-iso-original.jpg").as_slice(),
+    "image/jpeg",
+    &["APP2:UniformResourceName"],
+    &["IFD0:Make", "XMP-dc:Creator"]
+)]
+#[case::jpeg_gainmap_xmp(
+    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-xmp-original.jpg").as_slice(),
+    "image/jpeg",
+    &["XMP-hdrgm:Version"],
+    &["IFD0:Make", "XMP-dc:Creator"]
+)]
+#[case::heic_gainmap_density(
+    include_bytes!("../fixtures/image-privacy/heic-gainmap-density-original.heic").as_slice(),
+    "image/heif",
+    &["XMP-HDRGainMap:HDRGainMapVersion"],
+    &["IFD0:Make", "GPS:GPSLatitude", "XMP-dc:Description", "XMP-exif:GPSLatitude"]
+)]
+#[tokio::test]
+async fn upload_then_serve_keeps_display_size_and_gain_map_metadata(
+    backend: Backend,
+    #[case] original: &[u8],
+    #[case] mime: &str,
+    #[case] display: &[&str],
+    #[case] private: &[&str],
+) {
+    use crate::helpers::image_privacy::oracle_tags;
+    let kept: Vec<&str> = [
+        "IFD0:XResolution",
+        "IFD0:YResolution",
+        "IFD0:ResolutionUnit",
+        "ExifIFD:ExifImageWidth",
+        "ExifIFD:ExifImageHeight",
+    ]
+    .iter()
+    .chain(display)
+    .copied()
+    .collect();
+    let before = oracle_tags(original, &[]);
+    for tag in kept.iter().chain(private) {
+        assert!(before.contains_key(*tag), "BEFORE witness absent: {tag}");
+    }
+    let encoded = jpeg_oracle_bytes(original, &IMAGE_HASH);
+    let served = upload_and_serve(backend, original, mime).await;
     let after = oracle_tags(&served, &[]);
     for tag in &kept {
         assert_eq!(
@@ -1387,43 +1412,81 @@ async fn upload_then_serve_keeps_display_size_and_gain_maps(
         assert!(!after.contains_key(*tag), "public bytes retain: {tag}");
     }
     assert!(
-        encoded == jpeg_oracle_bytes(&served, &hash),
+        encoded == jpeg_oracle_bytes(&served, &IMAGE_HASH),
         "encoded image content changed"
     );
-    if mime == "image/jpeg" {
-        let gain_map = jpeg_oracle_bytes(&served, &["-b", "-MPImage2"]);
+}
+
+// The gain map is the one secondary JPEG image kept: the regenerated MPF
+// index addresses it, its HDR metadata survives exactly, and its own private
+// metadata is stripped like the primary's.
+#[apply(backends_matrix)]
+#[case::iso(
+    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-iso-original.jpg").as_slice(),
+    &["IFD0:Make"],
+    &[],
+    false
+)]
+#[case::xmp(
+    include_bytes!("../fixtures/image-privacy/jpeg-gainmap-xmp-original.jpg").as_slice(),
+    &["IFD0:Make", "XMP-xmp:CreatorTool"],
+    &["XMP-hdrgm:Version", "XMP-hdrgm:GainMapMax", "XMP-hdrgm:HDRCapacityMax"],
+    true
+)]
+#[tokio::test]
+async fn upload_then_serve_keeps_a_stripped_jpeg_gain_map(
+    backend: Backend,
+    #[case] original: &[u8],
+    #[case] private: &[&str],
+    #[case] hdr: &[&str],
+    #[case] container: bool,
+) {
+    use crate::helpers::image_privacy::oracle_tags;
+    let original_gain_map = jpeg_oracle_bytes(original, &["-b", "-MPImage2"]);
+    let before = oracle_tags(&original_gain_map, &[]);
+    for tag in private.iter().chain(hdr) {
         assert!(
-            served.ends_with(&gain_map),
-            "MPF entry 2 is the appended gain map"
-        );
-        let original_gain_map = jpeg_oracle_bytes(original, &["-b", "-MPImage2"]);
-        let (before, after) = (
-            oracle_tags(&original_gain_map, &[]),
-            oracle_tags(&gain_map, &[]),
-        );
-        assert!(before.contains_key("IFD0:Make"), "BEFORE gain-map witness");
-        assert!(!after.contains_key("IFD0:Make"), "gain map retains Make");
-        assert!(
-            !after.contains_key("XMP-xmp:CreatorTool"),
-            "gain map retains CreatorTool"
-        );
-        for tag in [
-            "APP2:UniformResourceName",
-            "XMP-hdrgm:GainMapMax",
-            "XMP-hdrgm:HDRCapacityMax",
-        ] {
-            assert_eq!(
-                after.get(tag),
-                before.get(tag),
-                "gain-map metadata changed: {tag}"
-            );
-        }
-        assert_eq!(
-            jpeg_oracle_bytes(&gain_map, &hash),
-            jpeg_oracle_bytes(&original_gain_map, &hash),
-            "gain-map image content changed"
+            before.contains_key(*tag),
+            "BEFORE gain-map witness absent: {tag}"
         );
     }
+    let served = upload_and_serve(backend, original, "image/jpeg").await;
+    let gain_map = jpeg_oracle_bytes(&served, &["-b", "-MPImage2"]);
+    assert!(
+        !gain_map.is_empty() && served.ends_with(&gain_map),
+        "MPF entry 2 is the appended gain map"
+    );
+    let after = oracle_tags(&gain_map, &[]);
+    for tag in private {
+        assert!(!after.contains_key(*tag), "gain map retains: {tag}");
+    }
+    for tag in hdr {
+        assert_eq!(
+            after.get(*tag),
+            before.get(*tag),
+            "gain-map metadata changed: {tag}"
+        );
+    }
+    assert_eq!(
+        iso_blocks(&served),
+        iso_blocks(original),
+        "ISO 21496-1 blocks changed"
+    );
+    let primary = oracle_tags(&served, &[]);
+    let directory = primary.get("XMP-GContainer:DirectoryItemLength");
+    assert_eq!(directory.is_some(), container, "GContainer directory");
+    if container {
+        assert_eq!(
+            directory,
+            primary.get("MPImage2:MPImageLength"),
+            "GContainer length"
+        );
+    }
+    assert_eq!(
+        jpeg_oracle_bytes(&gain_map, &IMAGE_HASH),
+        jpeg_oracle_bytes(&original_gain_map, &IMAGE_HASH),
+        "gain-map image content changed"
+    );
 }
 
 #[apply(backends)]
