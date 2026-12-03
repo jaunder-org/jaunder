@@ -422,9 +422,9 @@ mod tests {
     /// The output's index entry for the gain map, and the gain map it addresses.
     fn indexed_gain_map(out: &[u8]) -> (Secondary, &[u8]) {
         let header = out.windows(4).position(|w| w == b"MPF\0").unwrap() + 4;
-        let [entry] = secondaries(&out[header..]).unwrap()[..] else {
-            panic!("one gain map")
-        };
+        let entries = secondaries(&out[header..]).unwrap();
+        assert_eq!(entries.len(), 1, "one gain map");
+        let entry = entries[0];
         let start = header + usize::try_from(entry.offset).unwrap();
         (entry, &out[start..])
     }

@@ -356,9 +356,13 @@ mod tests {
             r#"<rdf:Description xmlns:apdi="http://ns.apple.com/pixeldatainfo/1.0/"
                  xmlns:HDRGainMap="http://ns.apple.com/HDRGainMap/1.0/"
                  apdi:AuxiliaryImageType="urn:com:apple:photo:2020:aux:hdrgainmap"
+                 apdi:NativeFormat="1278226488" apdi:StoredFormat="1278226488"
                  HDRGainMap:HDRGainMapVersion="65536"/>"#,
         ));
         assert!(apple.marks_gain_map() && !apple.adobe());
+        let text = String::from_utf8(apple.write(None)).unwrap();
+        assert!(text.contains(r#" apdi:NativeFormat="1278226488" apdi:StoredFormat="1278226488""#));
+        assert_eq!(gain_map_properties(text.as_bytes()), apple);
         let version_only = gain_map_properties(&packet(
             r#"<rdf:Description xmlns:HDRGainMap="http://ns.apple.com/HDRGainMap/1.0/"
                  HDRGainMap:HDRGainMapVersion="65536"/>"#,
@@ -397,12 +401,7 @@ mod tests {
             b"<x:xmpmeta><unclosed>".to_vec(),
             b"</x:xmpmeta>".to_vec(),
         ] {
-            assert_eq!(
-                gain_map_properties(&input),
-                Properties::default(),
-                "{}",
-                String::from_utf8_lossy(&input)
-            );
+            assert_eq!(gain_map_properties(&input), Properties::default());
         }
     }
 
