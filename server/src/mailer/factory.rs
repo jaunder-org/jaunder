@@ -51,6 +51,7 @@ mod tests {
     use rstest_reuse::*;
 
     use super::*;
+    use common::mailer::MailAvailability;
     use common::smtp_port::SmtpPort;
     use common::smtp_tls_mode::SmtpTlsMode;
     use host::config_key::SiteConfigKey;
@@ -66,6 +67,7 @@ mod tests {
         let sender = build_mailer(&store, None)
             .await
             .expect("absent SMTP selects the no-op sender");
+        assert_eq!(sender.availability(), MailAvailability::Unavailable);
         // NoopMailSender always returns NotConfigured; verify send_email is callable
         let msg = common::mailer::EmailMessage {
             from: None,
@@ -99,9 +101,10 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        build_mailer(site_config.as_ref(), None)
+        let sender = build_mailer(site_config.as_ref(), None)
             .await
             .expect("present valid SMTP builds the transport");
+        assert_eq!(sender.availability(), MailAvailability::Available);
         // Actual SMTP send requires a server.
     }
 
@@ -217,6 +220,7 @@ mod tests {
         let sender = build_mailer(&store, Some(path.clone()))
             .await
             .expect("capture path selects file sender");
+        assert_eq!(sender.availability(), MailAvailability::Available);
         let msg = common::mailer::EmailMessage {
             from: None,
             to: vec!["x@example.com".parse().unwrap()],

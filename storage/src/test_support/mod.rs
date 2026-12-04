@@ -15,7 +15,6 @@ mod backend;
 mod feed_cache;
 mod feeds;
 mod jobs;
-mod mail;
 mod media;
 mod post_service;
 mod postgres;
@@ -45,7 +44,6 @@ pub use feeds::fp;
 #[cfg(any(test, feature = "test-utils"))]
 pub use jobs::queue as job_queue;
 pub use jobs::{JobWrite, WholeJobQueue, bury, fail_job_writes, job_selection, mend_job_writes};
-pub use mail::noop_mailer;
 pub(crate) use media::RawMediaFilename;
 #[cfg(any(test, feature = "test-utils"))]
 pub use media::fixture_post_media_ownership;
@@ -66,4 +64,4 @@ pub use posts::{
 };
 pub use subscriptions::seed_local_subscription;
 pub use themes::{compiled_theme_fixture, create_site_theme, theme_quota_limits};
-pub use users::{SeedUser, SeededUser, seed_users};
+pub use users::{SeedUser, SeededUser, seed_users, user_record};

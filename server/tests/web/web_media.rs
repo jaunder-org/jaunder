@@ -31,9 +31,7 @@ use common::media::{
 use common::test_support::{
     parse_byte_size, parse_content_hash, parse_content_type, parse_filename, parse_post_body,
 };
-use storage::test_support::{
-    Backend, SeedRawPost, backends, backends_matrix, noop_mailer, seed_media,
-};
+use storage::test_support::{Backend, SeedRawPost, backends, backends_matrix, seed_media};
 
 const CLEAN_JPEG: &[u8] = include_bytes!("../../../image-strip/tests/fixtures/jpeg-clean.jpg");
 
@@ -547,7 +545,6 @@ async fn delete_uses_one_global_live_ownership_snapshot(#[case] backend: Backend
     let app = make_app!(
         &env, &env.base;
         instance_id = InstanceId::new(),
-        mailer = noop_mailer(),
         secure_cookies = false,
         resolver = resolver.clone()
     );
@@ -640,7 +637,6 @@ async fn delete_refusal_reports_locked_classification_including_concurrent_post(
     let app = make_app!(
         &env, &env.base;
         instance_id = InstanceId::new(),
-        mailer = noop_mailer(),
         secure_cookies = false,
         resolver = resolver.clone()
     );
@@ -2074,7 +2070,6 @@ async fn serve_handler_rejects_malformed_hash(backend: Backend, #[case] uri: Str
         &env,
         &storage;
         instance_id = storage::InstanceId::new(),
-        mailer = noop_mailer(),
         secure_cookies = true,
         resolver = std::sync::Arc::new(
             jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),

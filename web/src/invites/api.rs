@@ -6,12 +6,15 @@ use {
     crate::auth,
     crate::error::{InternalError, from_write_scope_error as map_write_scope_error},
     crate::mail,
-    common::mailer::{EmailMessage, MailSender},
-    common::tagged_url::{self, MailConfirmUrl},
+    common::mailer::MailAvailability,
+    host::metrics::{self, InviteEvent},
     jiff::ToSpan,
     leptos::prelude::*,
     std::sync::Arc,
-    storage::{InviteStorage, SiteConfigStorage, UserStorage, WriteScope},
+    storage::{
+        InviteStorage, SiteConfigStorage, UserStorage, WriteScope, jobs::JobQueue,
+        mail_jobs::InvitationMail,
+    },
 };
 
 use crate::error::WebResult;
@@ -24,7 +27,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// The raw code is deliberately **not** included — a capability token is never sent
 /// server→client (#400). Codes are delivered out-of-band (the `jaunder user invite` CLI
-/// prints the invitation URL; #433 will email them).
+/// prints the invitation URL; [`create`] has one emailed).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Info {
     pub created_at: UtcInstant,
@@ -47,11 +50,11 @@ fn invite_expiry(now: UtcInstant, ttl: InviteTtlHours) -> Result<UtcInstant, Int
 }
 
 /// Creates an invite code expiring in `request.expires_in_hours` (default 168 = 7
-/// days) and **emails the invitation link** to `request.recipient_email`. Requires
-/// authentication. The code is never returned to the client (#400) — it is delivered
-/// only as the link in the email (mirrors `password_reset::request`).
+/// days) and enqueues the mail that takes the invitation link to
+/// `request.recipient_email`, which it returns. Requires authentication. The code is
+/// never returned to the client (#400) — it is delivered only as the link in the email.
 #[macros::server(skip_all)]
-pub async fn create(request: CreateInviteRequest) -> WebResult<MutationOutcome<()>> {
+pub async fn create(request: CreateInviteRequest) -> WebResult<MutationOutcome<Email>> {
     let CreateInviteRequest {
         expires_in_hours,
         recipient_email,
@@ -75,49 +78,46 @@ pub async fn create(request: CreateInviteRequest) -> WebResult<MutationOutcome<(
 
     let write_scope = expect_context::<WriteScope>();
     let invites = expect_context::<Arc<dyn InviteStorage>>();
-    let mailer = expect_context::<Arc<dyn MailSender>>();
+    let jobs = expect_context::<Arc<dyn JobQueue>>();
+    let mail_availability = expect_context::<MailAvailability>();
 
-    // Validate the base URL up front, before creating the invite: a failure here
-    // must not leave an undelivered invite behind (no orphan). The recipient is
-    // already a validated `Email` — the typed `#[server]` arg rejects a malformed
-    // address at decode time (ADR-0065), so no in-handler parse is needed.
-    let base_url = mail::require_base_url(&*site_config).await?;
+    // Refuse at once what could not be mailed. The recipient is already a validated
+    // `Email` — the typed `#[server]` arg rejects a malformed address at decode time
+    // (ADR-0065), so no in-handler parse is needed.
+    mail::require_base_url(&*site_config).await?;
+    mail_availability.require()?;
 
-    // `hours` remains the requested TTL, including in the email body below.
+    let now = UtcInstant::now();
     let ttl = expires_in_hours.unwrap_or_default();
-    let hours = ttl.value();
-    let expires_at = invite_expiry(UtcInstant::now(), ttl)?;
+    let expires_at = invite_expiry(now, ttl)?;
 
+    // One transaction, so that no invitation is left without its mail.
     let outcome = write_scope
         .run(|transaction| {
             Box::pin(async move {
-                invites
-                    .create_invite(transaction, expires_at)
+                let mail = InvitationMail {
+                    code: invites
+                        .create_invite(transaction, expires_at)
+                        .await
+                        .map_err(InternalError::storage)?,
+                    recipient: recipient_email,
+                    ttl,
+                };
+                let job = mail
+                    .new_job_expiring(expires_at)
+                    .map_err(InternalError::server)?;
+                jobs.enqueue_many(transaction, vec![job], now)
                     .await
-                    .map_err(InternalError::storage)
+                    .map_err(InternalError::storage)?;
+                Ok(mail.recipient)
             })
         })
         .await
         .map_err(map_write_scope_error)?;
-
-    // Deliberate egress of the secret via `AsRef` (InviteCode has no Display/serde).
-    // Compose base + `/register` (correct slash boundary) then append the code as a
-    // raw query param, preserving its exact spelling.
-    let register_url: MailConfirmUrl = tagged_url::compose(&base_url, "/register");
-    let link = format!("{register_url}?invite_code={}", outcome.value().as_ref());
-    let message = EmailMessage {
-        from: None,
-        to: vec![recipient_email],
-        subject: "You've been invited to Jaunder".to_string(),
-        body_text: format!(
-            "You've been invited to create an account. Click the link below to register:\n\n{link}\n\nThis invitation expires in {hours} hours."
-        ),
-    };
-    mail::send_recording_metrics(&*mailer, &message, host::metrics::EmailKind::Invite).await?;
     if matches!(&outcome, MutationOutcome::Confirmed(_)) {
-        host::metrics::invite(host::metrics::InviteEvent::Created);
+        metrics::invite(InviteEvent::Created);
     }
-    Ok(outcome.map(|_| ()))
+    Ok(outcome)
 }
 
 /// Returns invite metadata (never the raw codes) under an invitation registration policy.
@@ -179,7 +179,7 @@ mod server_tests {
         );
     }
 
-    // guard:no-backend — verifies the authorization rejection precedes all write and mail work.
+    // guard:no-backend — verifies the authorization rejection precedes all write work.
     #[tokio::test]
     async fn create_rejects_absent_user_before_invite_side_effects() {
         let owner = Owner::new();

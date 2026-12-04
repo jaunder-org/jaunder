@@ -7,7 +7,7 @@ use axum::{
 };
 use common::media::{MediaReference, MediaReferenceForm};
 use common::tagged_url::BaseUrl;
-use storage::test_support::{Backend, confirmed_for, noop_mailer};
+use storage::test_support::{Backend, confirmed_for};
 use storage::{
     ForeignEvidenceSink, InstanceId, LocalMediaSink, MediaReferenceEvidence,
     MediaReferenceOwnershipResolver, PersistedMediaReference, ProvenLocalMediaRefs,
@@ -108,11 +108,17 @@ pub async fn install_app_system_inventory(
 /// Router composition at a test root. The input expression supplies focused
 /// storage minting methods; the expanded router crosses only exact dependencies.
 macro_rules! make_app {
+    (@mail $default:expr) => { $default };
+    (@mail $default:expr, $mail:expr) => { $mail };
     (@auth_scope $default:expr) => { $default };
     (@auth_scope $default:expr, $scope:expr) => { $scope };
     (@backup_runner $site_config:expr, $env_base:expr, $storage_path:expr, $runner:expr) => { $runner };
     (@backup_runner $site_config:expr, $env_base:expr, $storage_path:expr) => {
         $crate::helpers::backup_runner($site_config, $env_base, $storage_path)
+    };
+    (@password_reset_admission $users:expr, $jobs:expr, $scope:expr, $admission:expr) => { $admission };
+    (@password_reset_admission $users:expr, $jobs:expr, $scope:expr) => {
+        std::sync::Arc::new(jaunder::password_reset::PasswordResetAdmissions::new($users, $jobs, $scope))
     };
     (@preparer $preparer:expr) => { $preparer };
     (@preparer) => {
@@ -121,7 +127,6 @@ macro_rules! make_app {
     ($env:expr, $storage:expr; preparer = $preparer:expr) => {
         make_app!($env, $storage;
             instance_id = storage::InstanceId::new(),
-            mailer = storage::test_support::noop_mailer(),
             secure_cookies = false,
             resolver = std::sync::Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new()),
             preparer = $preparer
@@ -131,7 +136,7 @@ macro_rules! make_app {
         make_app!(
             @build $storage, &($env).base, ($env).write_scope(),
             storage::InstanceId::new(),
-            storage::test_support::noop_mailer(),
+            common::mailer::MailAvailability::Unavailable,
             false,
             std::sync::Arc::new(
                 jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),
@@ -143,6 +148,7 @@ macro_rules! make_app {
             invites = ($env).invites(),
             email_verifications = ($env).email_verifications(),
             password_resets = ($env).password_resets(),
+            jobs = ($env).jobs(),
             posts = ($env).posts(),
             write_scope = ($env).write_scope(),
             subscriptions = ($env).subscriptions(),
@@ -160,7 +166,7 @@ macro_rules! make_app {
         make_app!(
             @build $storage, &($env).base, ($env).write_scope(),
             storage::InstanceId::new(),
-            storage::test_support::noop_mailer(),
+            common::mailer::MailAvailability::Unavailable,
             false,
             std::sync::Arc::new(
                 jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),
@@ -172,6 +178,7 @@ macro_rules! make_app {
             invites = ($env).invites(),
             email_verifications = ($env).email_verifications(),
             password_resets = ($env).password_resets(),
+            jobs = ($env).jobs(),
             posts = ($env).posts(),
             write_scope = ($env).write_scope(),
             subscriptions = ($env).subscriptions(),
@@ -184,11 +191,11 @@ macro_rules! make_app {
             publisher = ($env).publisher(),
         )
     };
-    ($env:expr, $storage:expr; override_mailer = $mailer:expr) => {
+    ($env:expr, $storage:expr; mail = $mail:expr) => {
         make_app!(
             @build $storage, &($env).base, ($env).write_scope(),
             storage::InstanceId::new(),
-            $mailer,
+            $mail,
             false,
             std::sync::Arc::new(
                 jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),
@@ -200,6 +207,7 @@ macro_rules! make_app {
             invites = ($env).invites(),
             email_verifications = ($env).email_verifications(),
             password_resets = ($env).password_resets(),
+            jobs = ($env).jobs(),
             posts = ($env).posts(),
             write_scope = ($env).write_scope(),
             subscriptions = ($env).subscriptions(),
@@ -216,7 +224,6 @@ macro_rules! make_app {
         make_app!(
             $env, $storage;
             instance_id = storage::InstanceId::new(),
-            mailer = storage::test_support::noop_mailer(),
             secure_cookies = $secure_cookies,
             resolver = std::sync::Arc::new(
                 jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),
@@ -226,13 +233,12 @@ macro_rules! make_app {
     (
         $env:expr, $storage:expr;
         instance_id = $instance_id:expr,
-        mailer = $mailer:expr,
         secure_cookies = $secure_cookies:expr,
         resolver = $resolver:expr
         $(, preparer = $preparer:expr)?
     ) => {
         make_app!(
-            @build $storage, &($env).base, ($env).write_scope(), $instance_id, $mailer, $secure_cookies, $resolver;
+            @build $storage, &($env).base, ($env).write_scope(), $instance_id, common::mailer::MailAvailability::Unavailable, $secure_cookies, $resolver;
             site_config = ($env).site_config(),
             passkeys = ($env).passkeys(),
             users = ($env).users(),
@@ -240,6 +246,7 @@ macro_rules! make_app {
             invites = ($env).invites(),
             email_verifications = ($env).email_verifications(),
             password_resets = ($env).password_resets(),
+            jobs = ($env).jobs(),
             posts = ($env).posts(),
             write_scope = ($env).write_scope(),
             subscriptions = ($env).subscriptions(),
@@ -253,11 +260,11 @@ macro_rules! make_app {
             $(preparer = $preparer,)?
         )
     };
-    ($env:expr, $storage:expr; override_write_scope = $write_scope:expr $(, auth_write_scope = $auth_write_scope:expr)?) => {
-        make_app!(@build $storage, &($env).base, ($env).write_scope(), storage::InstanceId::new(), storage::test_support::noop_mailer(), false, std::sync::Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new());
+    ($env:expr, $storage:expr; override_write_scope = $write_scope:expr $(, auth_write_scope = $auth_write_scope:expr)? $(, mail = $mail:expr)?) => {
+        make_app!(@build $storage, &($env).base, ($env).write_scope(), storage::InstanceId::new(), make_app!(@mail common::mailer::MailAvailability::Unavailable $(, $mail)?), false, std::sync::Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new());
             site_config = ($env).site_config(), passkeys = ($env).passkeys(), users = ($env).users(), sessions = ($env).sessions(),
             invites = ($env).invites(), email_verifications = ($env).email_verifications(),
-            password_resets = ($env).password_resets(), posts = ($env).posts(),
+            password_resets = ($env).password_resets(), jobs = ($env).jobs(), posts = ($env).posts(),
             write_scope = $write_scope, subscriptions = ($env).subscriptions(),
             audiences = ($env).audiences(), media = ($env).media(), user_config = ($env).user_config(),
             themes = ($env).themes(), feed_cache = ($env).feed_cache(),
@@ -266,10 +273,10 @@ macro_rules! make_app {
         )
     };
     ($env:expr, $storage:expr; override_sessions = $sessions:expr) => {
-        make_app!(@build $storage, &($env).base, ($env).write_scope(), storage::InstanceId::new(), storage::test_support::noop_mailer(), false, std::sync::Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new());
+        make_app!(@build $storage, &($env).base, ($env).write_scope(), storage::InstanceId::new(), common::mailer::MailAvailability::Unavailable, false, std::sync::Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new());
             site_config = ($env).site_config(), passkeys = ($env).passkeys(), users = ($env).users(), sessions = $sessions,
             invites = ($env).invites(), email_verifications = ($env).email_verifications(),
-            password_resets = ($env).password_resets(), posts = ($env).posts(),
+            password_resets = ($env).password_resets(), jobs = ($env).jobs(), posts = ($env).posts(),
             write_scope = ($env).write_scope(), subscriptions = ($env).subscriptions(),
             audiences = ($env).audiences(), media = ($env).media(), user_config = ($env).user_config(),
             themes = ($env).themes(), feed_cache = ($env).feed_cache(),
@@ -277,10 +284,10 @@ macro_rules! make_app {
         )
     };
     ($env:expr, $storage:expr; override_site_config = $site_config:expr) => {
-        make_app!(@build $storage, &($env).base, ($env).write_scope(), storage::InstanceId::new(), storage::test_support::noop_mailer(), false, std::sync::Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new());
+        make_app!(@build $storage, &($env).base, ($env).write_scope(), storage::InstanceId::new(), common::mailer::MailAvailability::Unavailable, false, std::sync::Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new());
             site_config = $site_config, passkeys = ($env).passkeys(), users = ($env).users(), sessions = ($env).sessions(),
             invites = ($env).invites(), email_verifications = ($env).email_verifications(),
-            password_resets = ($env).password_resets(), posts = ($env).posts(),
+            password_resets = ($env).password_resets(), jobs = ($env).jobs(), posts = ($env).posts(),
             write_scope = ($env).write_scope(), subscriptions = ($env).subscriptions(),
             audiences = ($env).audiences(), media = ($env).media(), user_config = ($env).user_config(),
             themes = ($env).themes(), feed_cache = ($env).feed_cache(),
@@ -288,10 +295,10 @@ macro_rules! make_app {
         )
     };
     ($env:expr, $storage:expr; override_feed_cache = $feed_cache:expr) => {
-        make_app!(@build $storage, &($env).base, ($env).write_scope(), storage::InstanceId::new(), storage::test_support::noop_mailer(), false, std::sync::Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new());
+        make_app!(@build $storage, &($env).base, ($env).write_scope(), storage::InstanceId::new(), common::mailer::MailAvailability::Unavailable, false, std::sync::Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new());
             site_config = ($env).site_config(), passkeys = ($env).passkeys(), users = ($env).users(), sessions = ($env).sessions(),
             invites = ($env).invites(), email_verifications = ($env).email_verifications(),
-            password_resets = ($env).password_resets(), posts = ($env).posts(),
+            password_resets = ($env).password_resets(), jobs = ($env).jobs(), posts = ($env).posts(),
             write_scope = ($env).write_scope(), subscriptions = ($env).subscriptions(),
             audiences = ($env).audiences(), media = ($env).media(), user_config = ($env).user_config(),
             themes = ($env).themes(), feed_cache = $feed_cache,
@@ -299,10 +306,10 @@ macro_rules! make_app {
         )
     };
     ($env:expr, $storage:expr; override_posts_and_publisher = $posts:expr, $publisher:expr) => {
-        make_app!(@build $storage, &($env).base, ($env).write_scope(), storage::InstanceId::new(), storage::test_support::noop_mailer(), false, std::sync::Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new());
+        make_app!(@build $storage, &($env).base, ($env).write_scope(), storage::InstanceId::new(), common::mailer::MailAvailability::Unavailable, false, std::sync::Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new());
             site_config = ($env).site_config(), passkeys = ($env).passkeys(), users = ($env).users(), sessions = ($env).sessions(),
             invites = ($env).invites(), email_verifications = ($env).email_verifications(),
-            password_resets = ($env).password_resets(), posts = $posts,
+            password_resets = ($env).password_resets(), jobs = ($env).jobs(), posts = $posts,
             write_scope = ($env).write_scope(), subscriptions = ($env).subscriptions(),
             audiences = ($env).audiences(), media = ($env).media(), user_config = ($env).user_config(),
             themes = ($env).themes(), feed_cache = ($env).feed_cache(),
@@ -311,7 +318,7 @@ macro_rules! make_app {
     };
     (
         @build $storage:expr, $env_base:expr, $startup_write_scope:expr,
-        $instance_id:expr, $mailer:expr, $secure_cookies:expr, $resolver:expr;
+        $instance_id:expr, $mail:expr, $secure_cookies:expr, $resolver:expr;
         site_config = $site_config:expr,
         passkeys = $passkeys:expr,
         users = $users:expr,
@@ -319,6 +326,7 @@ macro_rules! make_app {
         invites = $invites:expr,
         email_verifications = $email_verifications:expr,
         password_resets = $password_resets:expr,
+        jobs = $jobs:expr,
         posts = $posts:expr,
         write_scope = $write_scope:expr,
         subscriptions = $subscriptions:expr,
@@ -332,6 +340,7 @@ macro_rules! make_app {
         $(auth_write_scope = $auth_write_scope:expr,)?
         $(preparer = $preparer:expr,)?
         $(backup_runner = $backup_runner:expr,)?
+        $(password_reset_admission = $password_reset_admission:expr,)?
     ) => {{
         let themes: std::sync::Arc<dyn storage::ThemeStorage> = $themes;
         let application_stylesheet_url = $crate::helpers::install_app_system_inventory(
@@ -348,6 +357,7 @@ macro_rules! make_app {
             > = $email_verifications;
             let password_resets: std::sync::Arc<dyn storage::PasswordResetStorage> =
                 $password_resets;
+            let jobs: std::sync::Arc<dyn storage::jobs::JobQueue> = $jobs;
             let posts: std::sync::Arc<dyn storage::PostStorage> = $posts;
             let write_scope = $write_scope;
             // Mutation fault injection can leave the independent authentication
@@ -365,7 +375,9 @@ macro_rules! make_app {
             let instance_id = $instance_id;
             let resolver: std::sync::Arc<dyn storage::MediaReferenceOwnershipResolver> =
                 $resolver;
-            let mailer: std::sync::Arc<dyn common::mailer::MailSender> = $mailer;
+            let mail_availability = $mail;
+            let password_reset_admission: std::sync::Arc<dyn web::password_reset::PasswordResetAdmission> =
+                make_app!(@password_reset_admission users.clone(), jobs.clone(), write_scope.clone() $(, $password_reset_admission)?);
             let storage_path = std::sync::Arc::new(storage_path);
             let content_locks = std::sync::Arc::new(storage::MediaContentLocks::new(
                 std::sync::Arc::clone(&storage_path),
@@ -414,6 +426,7 @@ macro_rules! make_app {
                 let passkeys = passkeys.clone();
                 let email_verifications = email_verifications.clone();
                 let password_resets = password_resets.clone();
+                let jobs = jobs.clone();
                 let posts = posts.clone();
                 let write_scope = write_scope.clone();
                 let subscriptions = subscriptions.clone();
@@ -430,7 +443,7 @@ macro_rules! make_app {
                 let theme_asset_manager = theme_asset_manager.clone();
                 let theme_operation_coordinator = theme_operation_coordinator.clone();
                 let theme_manager = theme_manager.clone();
-                let mailer = mailer.clone();
+                let password_reset_admission = password_reset_admission.clone();
                 let backup_runner = backup_runner.clone();
                 move || {
                     leptos::prelude::provide_context::<std::sync::Arc<dyn storage::UserStorage>>(users.clone());
@@ -439,6 +452,7 @@ macro_rules! make_app {
                     leptos::prelude::provide_context::<std::sync::Arc<dyn storage::EmailVerificationStorage>>(email_verifications.clone());
                     leptos::prelude::provide_context::<std::sync::Arc<dyn storage::PasskeyStorage>>(passkeys.clone());
                     leptos::prelude::provide_context::<std::sync::Arc<dyn storage::PasswordResetStorage>>(password_resets.clone());
+                    leptos::prelude::provide_context::<std::sync::Arc<dyn storage::jobs::JobQueue>>(jobs.clone());
                     leptos::prelude::provide_context::<std::sync::Arc<dyn storage::PostStorage>>(posts.clone());
                     leptos::prelude::provide_context::<storage::WriteScope>(write_scope.clone());
                     leptos::prelude::provide_context::<std::sync::Arc<dyn storage::SubscriptionStorage>>(subscriptions.clone());
@@ -462,7 +476,8 @@ macro_rules! make_app {
                     leptos::prelude::provide_context(backup_runner.clone());
                     leptos::prelude::provide_context(post_media_ownership.clone());
                     jaunder::context::provide_media_content_locks_context(&content_locks);
-                    jaunder::context::provide_mailer_context(&mailer);
+                    leptos::prelude::provide_context(password_reset_admission.clone());
+                    jaunder::context::provide_mail_availability_context(mail_availability);
                     jaunder::context::provide_media_manager_context(&media_manager);
                     jaunder::context::provide_theme_asset_manager_context(&theme_asset_manager);
                     jaunder::context::provide_theme_operation_coordinator_context(&theme_operation_coordinator);
@@ -1103,7 +1118,6 @@ pub async fn get_asset(uri: &str) -> (StatusCode, Option<String>) {
         &env,
         &storage;
         instance_id = env.base.instance_id().clone(),
-        mailer = noop_mailer(),
         secure_cookies = false,
         resolver = std::sync::Arc::new(
             jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),

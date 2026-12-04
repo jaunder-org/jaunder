@@ -88,7 +88,9 @@ for (const policy of ["operator_invites", "member_invites"]) {
     await page.fill('input[name="recipient_email"]', user.email);
     await page.fill('input[name="expires_in_hours"]', "37");
     await click(page, SEL.submit);
-    await waitForSelector(page, 'p:has-text("Invitation emailed to")');
+    await expect(page.locator(".j-page p.success")).toHaveText(
+      `The invitation will be emailed to ${user.email}.`,
+    );
 
     // Read the invitation email and pull the code out of the link.
     const email = await mailbox.waitForNewEmail();
@@ -159,7 +161,9 @@ test("invite creation pending prevents duplicate dispatch", async ({
   expect(createRequests).toBe(1);
   release();
 
-  await waitForSelector(page, 'p:has-text("Invitation emailed to")');
+  await expect(page.locator(".j-page p.success")).toHaveText(
+    `The invitation will be emailed to ${user.email}.`,
+  );
   await expect.poll(() => listRequests).toBe(1);
 });
 
@@ -180,9 +184,7 @@ test("invite creation server failure renders error", async ({ page, user }) => {
   await click(page, SEL.submit);
 
   await expect(page.locator(SEL.error)).toBeVisible();
-  await expect(page.locator('p:has-text("Invitation emailed to")')).toHaveCount(
-    0,
-  );
+  await expect(page.locator(".j-page p.success")).toHaveCount(0);
   expect(listRequests).toBe(0);
 });
 

@@ -1862,6 +1862,7 @@ dependencies = [
  "ammonia",
  "anyhow",
  "argon2",
+ "async-trait",
  "atom_syndication 0.13.0",
  "base64 0.23.1",
  "common",

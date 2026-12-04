@@ -1,75 +1,192 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::mailer::test_utils::CapturingMailSender;
+use common::MutationOutcome;
+use common::ids::UserId;
+use common::mailer::MailAvailability;
 use common::test_support::parse_email;
 use common::time::UtcInstant;
+use common::token::RawToken;
 use server_fn::ServerFn;
 use storage::EmailVerified;
 
 use crate::helpers::{
-    assert_no_email, assert_one_absolute_link_email, create_user_and_session, make_app, post_form,
+    assert_nothing_enqueued, create_user_and_session, enqueued, make_app, post_form,
 };
-use storage::test_support::{Backend, SeedUser, backends};
+use storage::mail_jobs::VerificationMail;
+use storage::test_support::{
+    Backend, JobWrite, SeedUser, TestEnv, backends, fail_job_writes, run_confirmed,
+    write_scope_with_commit_acknowledgement_loss,
+};
 
 use rstest::*;
 use rstest_reuse::*;
 
-// request_email_verification creates a row and sends an email via CapturingMailSender.
+/// Mints a token that verifies `address` as the user's.
+async fn mint(env: &TestEnv, user_id: UserId, address: &str) -> RawToken {
+    let verifications = env.email_verifications();
+    let address = parse_email(address);
+    let expires_at: UtcInstant = "2099-01-02T03:04:05Z".parse().unwrap();
+    run_confirmed(&env.write_scope(), "mint token", move |transaction| {
+        Box::pin(async move {
+            verifications
+                .create_email_verification(transaction, user_id, &address, expires_at)
+                .await
+        })
+    })
+    .await
+}
+
+/// Whether the link that carries `token` would still work, which uses it up.
+async fn verifies(env: &TestEnv, token: RawToken) -> bool {
+    let verifications = env.email_verifications();
+    env.write_scope()
+        .run(move |transaction| {
+            Box::pin(async move {
+                verifications
+                    .use_email_verification(transaction, &token)
+                    .await
+            })
+        })
+        .await
+        .is_ok()
+}
+
+// request_email_verification enqueues the mail. The token is minted when
+// the mail is sent, so the request stores none.
 #[apply(backends)]
 #[tokio::test]
-async fn request_email_verification_creates_row_and_sends_email(#[case] backend: Backend) {
-    // The verification email composes an absolute link, so the flow requires a
-    // seeded `site.base_url` (canonicalized to `https://example.com/`).
+async fn request_email_verification_enqueues_the_mail(#[case] backend: Backend) {
     let env = backend.setup().await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
-    let cookie = create_user_and_session(
+    let app = make_app!(&env, &env.base; mail = MailAvailability::Available);
+    let session = create_user_and_session(
         std::sync::Arc::clone(&env.users()),
         std::sync::Arc::clone(&env.sessions()),
         env.write_scope(),
     )
-    .await
-    .cookie();
+    .await;
 
     let (status, _body) = post_form(
         app.clone(),
         <web::email::RequestVerification as ServerFn>::PATH,
         "email=alice%40example.com",
-        Some(&cookie),
+        Some(&session.cookie()),
     )
     .await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_one_absolute_link_email(&mailer, "alice@example.com", "/verify-email");
+    let tokens = "SELECT COUNT(*) FROM email_verifications";
+    assert_eq!(env.base.pool().scalar_i64(tokens).await.unwrap(), 0);
+    let mail = enqueued::<VerificationMail>(&env).await;
+    assert_eq!(mail.len(), 1, "expected one verification mail");
+    assert_eq!(mail[0].user_id, session.user_id);
+    assert_eq!(mail[0].address, "alice@example.com");
 }
 
-// The verification email composes an absolute link, so without a seeded
-// `site.base_url` the request fails rather than emailing a dead relative link.
+// The mail may wait for hours, so its own token cannot be what stops an earlier link
+// from verifying an address that the user has since replaced.
 #[apply(backends)]
 #[tokio::test]
-async fn request_email_verification_without_base_url_returns_error(#[case] backend: Backend) {
-    let env = backend.setup().base_url(None).await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
-    let cookie = create_user_and_session(
-        std::sync::Arc::clone(&env.users()),
-        std::sync::Arc::clone(&env.sessions()),
-        env.write_scope(),
-    )
-    .await
-    .cookie();
+async fn request_email_verification_expires_only_links_for_other_addresses(
+    #[case] backend: Backend,
+    #[values("alice@example.com", "replaced@example.com")] earlier: &str,
+) {
+    let env = backend.setup().await;
+    let app = make_app!(&env, &env.base; mail = MailAvailability::Available);
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let token = mint(&env, session.user_id, earlier).await;
+    let other = SeedUser::new().seed(env.users(), env.write_scope()).await;
+    let of_another_user = mint(&env, other.user_id, "replaced@example.com").await;
 
     let (status, _body) = post_form(
-        app.clone(),
+        app,
         <web::email::RequestVerification as ServerFn>::PATH,
         "email=alice%40example.com",
-        Some(&cookie),
+        Some(&session.cookie()),
     )
     .await;
 
-    assert_ne!(status, StatusCode::OK, "should fail without a base URL");
-    assert_no_email(&mailer);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(verifies(&env, token).await, earlier == "alice@example.com");
+    assert!(verifies(&env, of_another_user).await);
+}
+
+/// What fails a request for verification.
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    Enqueue,
+    NoMail,
+    /// The verification email composes an absolute link, so the request fails
+    /// rather than waiting for a base URL.
+    NoBaseUrl,
+}
+
+#[apply(backends)]
+#[tokio::test]
+async fn request_email_verification_that_fails_enqueues_nothing_and_expires_no_link(
+    #[case] backend: Backend,
+    #[values(Fault::Enqueue, Fault::NoMail, Fault::NoBaseUrl)] fault: Fault,
+) {
+    let setup = backend.setup();
+    let env = match fault {
+        Fault::NoBaseUrl => setup.base_url(None).await,
+        _ => setup.await,
+    };
+    // The default app cannot send mail.
+    let app = if let Fault::NoMail = fault {
+        make_app!(&env, &env.base)
+    } else {
+        make_app!(&env, &env.base; mail = MailAvailability::Available)
+    };
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let token = mint(&env, session.user_id, "replaced@example.com").await;
+    if let Fault::Enqueue = fault {
+        fail_job_writes(&env, JobWrite::Insert).await;
+    }
+
+    let (status, body) = post_form(
+        app,
+        <web::email::RequestVerification as ServerFn>::PATH,
+        "email=alice%40example.com",
+        Some(&session.cookie()),
+    )
+    .await;
+
+    let expected = match fault {
+        Fault::NoBaseUrl => StatusCode::BAD_REQUEST,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    assert_eq!(status, expected, "{body}");
+    assert_nothing_enqueued(&env).await;
+    assert!(verifies(&env, token).await);
+}
+
+#[apply(backends)]
+#[tokio::test]
+async fn request_email_verification_whose_commit_is_not_acknowledged_is_uncertain(
+    #[case] backend: Backend,
+) {
+    let env = backend.setup().await;
+    let write_scope = write_scope_with_commit_acknowledgement_loss(&env.write_scope());
+    let app = make_app!(&env, &env.base; override_write_scope = write_scope, auth_write_scope = env.write_scope(), mail = MailAvailability::Available);
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let token = mint(&env, session.user_id, "replaced@example.com").await;
+
+    let (status, body) = post_form(
+        app,
+        <web::email::RequestVerification as ServerFn>::PATH,
+        "email=alice%40example.com",
+        Some(&session.cookie()),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<MutationOutcome<()>>(&body).expect("outcome"),
+        MutationOutcome::CommitIndeterminate(())
+    );
+    assert_eq!(enqueued::<VerificationMail>(&env).await.len(), 1);
+    assert!(!verifies(&env, token).await);
 }
 
 // verify_email with a valid token sets the email as verified.
@@ -77,8 +194,7 @@ async fn request_email_verification_without_base_url_returns_error(#[case] backe
 #[tokio::test]
 async fn verify_email_with_valid_token_sets_email_verified(#[case] backend: Backend) {
     let env = backend.setup().await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base);
     let user_id = SeedUser::new()
         .seed(std::sync::Arc::clone(&env.users()), env.write_scope())
         .await
@@ -122,8 +238,7 @@ async fn verify_email_with_valid_token_sets_email_verified(#[case] backend: Back
 #[tokio::test]
 async fn verify_email_set_failure_rolls_back_token_consumption(#[case] backend: Backend) {
     let env = backend.setup().await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base);
     let user_id = SeedUser::new()
         .seed(std::sync::Arc::clone(&env.users()), env.write_scope())
         .await
@@ -229,8 +344,7 @@ async fn verify_email_set_failure_rolls_back_token_consumption(#[case] backend: 
 #[tokio::test]
 async fn verify_email_with_expired_token_returns_error(#[case] backend: Backend) {
     let env = backend.setup().await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base);
     let user_id = SeedUser::new()
         .seed(std::sync::Arc::clone(&env.users()), env.write_scope())
         .await
@@ -269,8 +383,7 @@ async fn verify_email_with_expired_token_returns_error(#[case] backend: Backend)
 #[tokio::test]
 async fn verify_email_with_unknown_token_returns_error(#[case] backend: Backend) {
     let env = backend.setup().await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base);
     let (status, _body) = post_form(
         app.clone(),
         <web::email::Verify as ServerFn>::PATH,
@@ -286,8 +399,7 @@ async fn verify_email_with_unknown_token_returns_error(#[case] backend: Backend)
 #[tokio::test]
 async fn verify_email_with_malformed_token_returns_error(#[case] backend: Backend) {
     let env = backend.setup().await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base);
     // `bad!token` is not valid base64url shape, so `RawToken` rejects it — in-body today,
     // at wire-decode once `token` is typed. Either way a non-OK response.
     let (status, _body) = post_form(
@@ -309,8 +421,7 @@ async fn verify_email_with_malformed_token_returns_error(#[case] backend: Backen
 #[tokio::test]
 async fn request_email_verification_unauthorized_returns_error(#[case] backend: Backend) {
     let env = backend.setup().await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base; mail = MailAvailability::Available);
     let (status, _) = post_form(
         app.clone(),
         <web::email::RequestVerification as ServerFn>::PATH,
@@ -326,8 +437,7 @@ async fn request_email_verification_unauthorized_returns_error(#[case] backend: 
 #[tokio::test]
 async fn request_email_verification_invalid_email_returns_error(#[case] backend: Backend) {
     let env = backend.setup().await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base; mail = MailAvailability::Available);
     let cookie_header = create_user_and_session(
         std::sync::Arc::clone(&env.users()),
         std::sync::Arc::clone(&env.sessions()),

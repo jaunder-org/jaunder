@@ -353,7 +353,6 @@ async fn update_without_an_audience_does_not_undo_a_concurrent_narrowing(
         .await;
     let app = make_app!(&env, &env.base;
         instance_id = storage::InstanceId::new(),
-        mailer = storage::test_support::noop_mailer(),
         secure_cookies = false,
         resolver = Arc::new(NarrowingResolver {
             posts: env.posts(),

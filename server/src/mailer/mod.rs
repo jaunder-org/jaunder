@@ -4,8 +4,8 @@
 //! `MailError`, and the dependency-free `NoopMailSender`/`CapturingMailSender`
 //! — live in [`common::mailer`]. `common` is compiled to WebAssembly (as part
 //! of the `web` CSR client), so it must stay free of native-only crates like `lettre`;
-//! keeping the trait and data types there lets the web layer name the mailer in
-//! `#[server]` functions without pulling a SMTP stack into the wasm build.
+//! keeping the trait and data types there lets the web layer name `MailAvailability`
+//! in `#[server]` functions without pulling a SMTP stack into the wasm build.
 //!
 //! The concrete senders here depend on `lettre` (async SMTP) and filesystem
 //! I/O, so they are server-only. Per [ADR-0016](../../../docs/adr/0016-dependency-injection-and-appstate.md)

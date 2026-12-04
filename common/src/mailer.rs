@@ -3,8 +3,8 @@
 //! `test_utils::CapturingMailSender` test double).
 //!
 //! These live in `common` — which is compiled to WebAssembly as part of the
-//! `web` CSR client — precisely because they pull in no native-only crates, so the web layer can
-//! name `MailSender`/`EmailMessage` in its `#[server]` functions. The concrete
+//! `web` CSR client — because they pull in no native-only crates, so the web layer
+//! can name `MailAvailability` in its `#[server]` functions. The concrete
 //! senders that need a SMTP stack or filesystem I/O (`LettreMailSender`,
 //! `FileMailSender`) would drag `lettre` into the wasm build, so they live in
 //! `server::mailer` instead and are injected per-consumer (see ADR-0016).
@@ -53,6 +53,36 @@ pub enum MailError {
     /// flattened string.
     #[error("failed to send email: {0}")]
     Send(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The SMTP server answered with a failure status. The source carries the
+    /// reply's text, which can name a recipient.
+    #[error("failed to send email: {source}")]
+    Refused {
+        status: u16,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+}
+
+/// Whether this process has a way to send mail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailAvailability {
+    Available,
+    Unavailable,
+}
+
+impl MailAvailability {
+    /// Fails as sending would, so that work whose mail could not be sent is
+    /// refused before it is stored.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MailError::NotConfigured`] when mail cannot be sent.
+    pub fn require(self) -> Result<(), MailError> {
+        match self {
+            Self::Available => Ok(()),
+            Self::Unavailable => Err(MailError::NotConfigured),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -64,6 +94,11 @@ pub enum MailError {
 pub trait MailSender: Send + Sync {
     /// Send an email described by `message`.
     async fn send_email(&self, message: &EmailMessage) -> Result<(), MailError>;
+
+    /// Whether this sender has anywhere to send to.
+    fn availability(&self) -> MailAvailability {
+        MailAvailability::Available
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -79,6 +114,10 @@ pub struct NoopMailSender;
 impl MailSender for NoopMailSender {
     async fn send_email(&self, _message: &EmailMessage) -> Result<(), MailError> {
         Err(MailError::NotConfigured)
+    }
+
+    fn availability(&self) -> MailAvailability {
+        MailAvailability::Unavailable
     }
 }
 
@@ -159,6 +198,18 @@ mod tests {
             matches!(result, Err(MailError::NotConfigured)),
             "expected NotConfigured, got {result:?}"
         );
+    }
+
+    #[test]
+    fn only_an_unconfigured_sender_is_unavailable() {
+        assert_eq!(NoopMailSender.availability(), MailAvailability::Unavailable);
+        assert!(matches!(
+            NoopMailSender.availability().require(),
+            Err(MailError::NotConfigured)
+        ));
+        let capturing = CapturingMailSender::new();
+        assert_eq!(capturing.availability(), MailAvailability::Available);
+        assert!(capturing.availability().require().is_ok());
     }
 
     #[test]

@@ -82,8 +82,10 @@ pub struct EmailVerificationConsumption {
 pub trait EmailVerificationStorage: Send + Sync {
     /// Stores a new verification token for a user's email address.
     ///
-    /// Any existing pending token for the same user is invalidated (marked
-    /// expired) so that only the most recently issued token is active.
+    /// The user's pending tokens for other addresses are
+    /// [superseded](Self::supersede_email_verifications), so only the latest address
+    /// can be verified. Those for the same address stay valid, because mail carrying
+    /// one may already have been sent.
     ///
     /// Returns the raw (un-hashed) token to be delivered to the user.
     async fn create_email_verification(
@@ -93,6 +95,16 @@ pub trait EmailVerificationStorage: Send + Sync {
         email: &Email,
         expires_at: UtcInstant,
     ) -> sqlx::Result<RawToken>;
+
+    /// Invalidates (marks expired) the user's pending tokens for addresses other than
+    /// `email`, once verification of `email` has been asked for. Its own token may be
+    /// minted much later.
+    async fn supersede_email_verifications(
+        &self,
+        transaction: &mut WriteTransaction,
+        user_id: UserId,
+        email: &Email,
+    ) -> sqlx::Result<()>;
 
     /// Validates a raw verification token and marks it as used.
     ///
@@ -157,22 +169,10 @@ where
         email: &Email,
         expires_at: UtcInstant,
     ) -> sqlx::Result<RawToken> {
+        self.supersede_email_verifications(transaction, user_id, email)
+            .await?;
         let (raw_token, token_hash) = token::generate_hashed();
-        let now = UtcInstant::now();
         let connection = DB::write_connection(transaction)?;
-
-        // Supersede any existing pending token for this user by setting its
-        // expires_at to its created_at, making it appear immediately expired.
-        sqlx::query(
-            "UPDATE email_verifications
-             SET expires_at = created_at
-             WHERE user_id = $1 AND used_at IS NULL AND expires_at > $2",
-        )
-        .bind_storage(user_id)
-        .bind_storage(now)
-        .execute(&mut *connection)
-        .await?;
-
         sqlx::query(
             "INSERT INTO email_verifications
              (token_hash, user_id, email, created_at, expires_at)
@@ -181,12 +181,34 @@ where
         .bind_storage(token_hash)
         .bind_storage(user_id)
         .bind_storage(email)
-        .bind_storage(now)
+        .bind_storage(UtcInstant::now())
         .bind_storage(expires_at)
         .execute(&mut *connection)
         .await?;
 
         Ok(raw_token)
+    }
+
+    async fn supersede_email_verifications(
+        &self,
+        transaction: &mut WriteTransaction,
+        user_id: UserId,
+        email: &Email,
+    ) -> sqlx::Result<()> {
+        let connection = DB::write_connection(transaction)?;
+        // Setting a superseded token's expires_at to its created_at makes it
+        // appear immediately expired.
+        sqlx::query(
+            "UPDATE email_verifications
+             SET expires_at = created_at
+             WHERE user_id = $1 AND used_at IS NULL AND expires_at > $2 AND email <> $3",
+        )
+        .bind_storage(user_id)
+        .bind_storage(UtcInstant::now())
+        .bind_storage(email)
+        .execute(&mut *connection)
+        .await?;
+        Ok(())
     }
 
     async fn use_email_verification(

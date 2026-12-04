@@ -25,6 +25,7 @@ pub mod etag;
 pub mod feed;
 pub mod image_privacy;
 pub mod invite;
+pub mod mail;
 pub mod metrics;
 pub mod passkey;
 pub mod password;
