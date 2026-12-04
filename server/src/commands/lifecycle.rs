@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use axum::Router;
-use common::MutationOutcome;
+use common::{MutationOutcome, time::UtcInstant};
 use host::{
     error,
     metrics::{SaturationObservableGuard, SaturationSnapshot},
@@ -23,6 +23,7 @@ use crate::backup::BackupRunner;
 use crate::cli::StorageArgs;
 use crate::create_router_with_trusted_proxies;
 use crate::feed::worker::FeedWorker;
+use crate::jobs::{self, JobRunner, JobRunnerGuard};
 use crate::maintenance::{self, DatabaseMaintenance};
 use crate::metrics::{self, SaturationSources};
 use crate::publisher::PublisherService;
@@ -35,7 +36,7 @@ use storage::{
     FeedEventStorage, InstanceId, InviteStorage, MediaContentLocks, MediaManager, MediaStorage,
     PasswordResetStorage, PostMediaOwnership, PostStorage, PublisherStorage, SessionStorage,
     SiteConfigStorage, StorageRuntimeConfig, SubscriptionStorage, ThemeAssetManager, ThemeManager,
-    ThemeStorage, UserConfigStorage, UserStorage, WriteScope,
+    ThemeStorage, UserConfigStorage, UserStorage, WriteScope, jobs::JobQueue,
 };
 
 /// Focused storage handles minted once by the serve composition root.
@@ -57,6 +58,7 @@ struct ServeStorage {
     user_config: Arc<dyn UserConfigStorage>,
     feed_cache: Arc<dyn FeedCacheStorage>,
     feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     publisher: Arc<dyn PublisherStorage>,
     themes: Arc<dyn ThemeStorage>,
     write_scope: WriteScope,
@@ -79,20 +81,23 @@ impl ServeStorage {
             user_config: factory.user_config(),
             feed_cache: factory.feed_cache(),
             feed_events: factory.feed_events(),
+            jobs: factory.jobs(),
             publisher: factory.publisher(),
             themes: factory.themes(),
             write_scope: factory.write_scope(),
         }
     }
 }
-const CAPTURE_FEED_INTERVAL: Duration = Duration::from_millis(250);
-const PRODUCTION_FEED_INTERVAL: Duration = Duration::from_secs(10);
+/// How often a polling worker looks for work while its output is captured for
+/// tests to wait on.
+const CAPTURE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const FEED_POLL_INTERVAL: Duration = Duration::from_secs(10);
 
-fn feed_worker_interval(capture_enabled: bool) -> Duration {
+fn poll_interval(capture_enabled: bool, production: Duration) -> Duration {
     if capture_enabled {
-        CAPTURE_FEED_INTERVAL
+        CAPTURE_POLL_INTERVAL
     } else {
-        PRODUCTION_FEED_INTERVAL
+        production
     }
 }
 
@@ -282,12 +287,16 @@ struct BackgroundWorkerSetup {
     backup: BackupRunner,
     feed_worker: FeedWorker,
     feed_interval: Duration,
+    jobs: JobRunner,
+    jobs_interval: Duration,
 }
 
+/// The running workers. One that did not start, or is not configured, is absent.
 struct BackgroundWorkers {
-    backup: Option<ScheduledWorkerGuard>,
     maintenance: ScheduledWorkerGuard,
-    feed: ScheduledWorkerGuard,
+    backup: Option<ScheduledWorkerGuard>,
+    feed: Option<ScheduledWorkerGuard>,
+    jobs: Option<JobRunnerGuard>,
 }
 struct SaturationMetricsSetup {
     observables: SaturationObservableGuard,
@@ -306,50 +315,55 @@ impl SaturationMetricsSetup {
 
 impl BackgroundWorkers {
     async fn start(setup: BackgroundWorkerSetup) -> anyhow::Result<Self> {
-        let maintenance = setup
-            .maintenance
-            .start(maintenance::DATABASE_MAINTENANCE_INTERVAL)
-            .await?;
-        let backup = match crate::backup::start_backup_worker(setup.backup).await {
-            Ok(worker) => worker,
-            Err(error) => {
-                maintenance.shutdown().await;
-                return Err(error);
-            }
+        let mut workers = Self {
+            maintenance: setup
+                .maintenance
+                .start(maintenance::DATABASE_MAINTENANCE_INTERVAL)
+                .await?,
+            backup: None,
+            feed: None,
+            jobs: None,
         };
-        let feed = match setup.feed_worker.start(setup.feed_interval) {
-            Ok(worker) => worker,
-            Err(error) => {
-                maintenance.stop();
-                if let Some(worker) = backup {
-                    worker.shutdown().await;
-                    // The await body is covered; LLVM assigns this closing edge a zero count.
-                } // cov:ignore: LLVM leaves this covered await loop's closing edge at zero.
-                maintenance.shutdown().await;
-                return Err(error);
-            }
+        let rest = async {
+            workers.backup = crate::backup::start_backup_worker(setup.backup).await?;
+            workers.feed = Some(setup.feed_worker.start(setup.feed_interval)?);
+            workers.jobs = Some(setup.jobs.start(setup.jobs_interval)?);
+            Ok(())
         };
-        Ok(Self {
-            backup,
-            maintenance,
-            feed,
-        })
+        // A worker that fails to start takes down those already running.
+        match rest.await {
+            Ok(()) => Ok(workers),
+            Err(error) => {
+                workers.shutdown().await;
+                Err(error)
+            }
+        }
     }
 
     fn stop(&self) {
-        self.feed.stop();
+        if let Some(jobs) = &self.jobs {
+            jobs.stop();
+        }
+        if let Some(feed) = &self.feed {
+            feed.stop();
+        }
         self.maintenance.stop();
-        if let Some(worker) = self.backup.as_ref() {
-            worker.stop();
+        if let Some(backup) = &self.backup {
+            backup.stop();
         }
     }
 
     async fn shutdown(self) {
         self.stop();
-        self.feed.shutdown().await;
+        if let Some(jobs) = self.jobs {
+            jobs.shutdown().await;
+        }
+        if let Some(feed) = self.feed {
+            feed.shutdown().await;
+        }
         self.maintenance.shutdown().await;
-        if let Some(worker) = self.backup {
-            worker.shutdown().await;
+        if let Some(backup) = self.backup {
+            backup.shutdown().await;
         }
     }
 }
@@ -524,6 +538,16 @@ fn feed_worker(
         publisher,
         feed_events,
         websub,
+    )
+}
+
+/// Registers every kind of job this server runs. There is none yet.
+fn job_runner(dependencies: &ServeStorage, clock: fn() -> UtcInstant) -> anyhow::Result<JobRunner> {
+    JobRunner::new(
+        Arc::clone(&dependencies.jobs),
+        dependencies.write_scope.clone(),
+        clock,
+        Vec::new(),
     )
 }
 
@@ -755,24 +779,11 @@ async fn install_and_reconcile_system_artifacts(
     Ok(inventory)
 }
 
-fn prepare_background_worker_setup(
-    maintenance: DatabaseMaintenance,
-    backup: BackupRunner,
-    feed_worker: FeedWorker,
-    feed_interval: Duration,
-) -> BackgroundWorkerSetup {
-    BackgroundWorkerSetup {
-        maintenance,
-        backup,
-        feed_worker,
-        feed_interval,
-    }
-}
-
 fn prepare_background_worker_setup_from_dependencies(
     dependencies: &ServeStorage,
     storage: &StorageArgs,
     backup: BackupRunner,
+    jobs: JobRunner,
     capture: Option<&ServeCapturePaths>,
 ) -> BackgroundWorkerSetup {
     let maintenance = database_maintenance(
@@ -783,9 +794,13 @@ fn prepare_background_worker_setup_from_dependencies(
         Arc::clone(&dependencies.passkeys),
         dependencies.write_scope.clone(),
     )
-    .with_sessions(Arc::clone(&dependencies.sessions));
+    .with_sessions(Arc::clone(&dependencies.sessions))
+    .with_jobs(
+        Arc::clone(&dependencies.jobs),
+        dependencies.write_scope.clone(),
+    );
     let websub_capture = capture.map(|paths| paths.websub.clone());
-    let feed_interval = feed_worker_interval(websub_capture.is_some());
+    let feed_interval = poll_interval(websub_capture.is_some(), FEED_POLL_INTERVAL);
     let feed_worker = feed_worker(
         Arc::clone(&dependencies.posts),
         Arc::clone(&dependencies.feed_cache),
@@ -798,10 +813,18 @@ fn prepare_background_worker_setup_from_dependencies(
         Arc::clone(&dependencies.feed_events),
         crate::websub::default_client(websub_capture),
     );
-    prepare_background_worker_setup(maintenance, backup, feed_worker, feed_interval)
+    BackgroundWorkerSetup {
+        maintenance,
+        backup,
+        feed_worker,
+        feed_interval,
+        jobs,
+        jobs_interval: poll_interval(capture.is_some(), jobs::POLL_INTERVAL),
+    }
 }
+
 /// Performs all of [`cmd_serve`]'s setup — open the database (auto-initializing
-/// in dev), start the backup and feed workers, build the router, and bind the
+/// in dev), start the background workers, build the router, and bind the
 /// listener — returning it ready to serve.
 ///
 /// Split out from [`cmd_serve`] so the whole setup path is covered by a
@@ -876,10 +899,12 @@ async fn prepare_server_with_trusted_proxies(
         runtime,
         &storage.storage_path,
     );
+    let jobs = job_runner(&dependencies, UtcInstant::now)?;
     let worker_setup = prepare_background_worker_setup_from_dependencies(
         &dependencies,
         storage,
         backup.clone(),
+        jobs,
         capture,
     );
     let saturation_metrics = prepare_saturation_metrics(
@@ -1517,14 +1542,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn feed_worker_interval_is_250_ms_for_capture() {
-        assert_eq!(feed_worker_interval(true), Duration::from_millis(250));
-    }
-
-    #[test]
-    fn feed_worker_interval_is_10_seconds_without_capture() {
-        assert_eq!(feed_worker_interval(false), Duration::from_secs(10));
+    #[rstest]
+    #[case::feed(FEED_POLL_INTERVAL, Duration::from_secs(10))]
+    #[case::jobs(jobs::POLL_INTERVAL, Duration::from_secs(1))]
+    fn polling_workers_share_an_interval_only_for_capture(
+        #[case] production: Duration,
+        #[case] expected: Duration,
+    ) {
+        assert_eq!(poll_interval(false, production), expected);
+        assert_eq!(poll_interval(true, production), Duration::from_millis(250));
     }
 
     #[test]
@@ -1564,6 +1590,8 @@ mod tests {
         storage: &StorageArgs,
         backup_site_config: Arc<dyn SiteConfigStorage>,
         feed_interval: Duration,
+        jobs: JobRunner,
+        jobs_interval: Duration,
     ) -> BackgroundWorkerSetup {
         let factory =
             storage::open_existing_database(&storage.db, &StorageRuntimeConfig::default())
@@ -1603,7 +1631,20 @@ mod tests {
                 crate::websub::default_client(None),
             ),
             feed_interval,
+            jobs,
+            jobs_interval,
         }
+    }
+
+    /// A runner of no kinds.
+    fn idle_job_runner() -> JobRunner {
+        JobRunner::new(
+            Arc::new(storage::jobs::MockJobQueue::new()),
+            storage::test_support::mock_write_scope(),
+            UtcInstant::now,
+            Vec::new(),
+        )
+        .expect("job runner")
     }
 
     async fn abort_and_join<T>(task: &mut JoinHandle<T>) -> Result<T, tokio::task::JoinError> {
@@ -1905,7 +1946,14 @@ mod tests {
         });
 
         let error = BackgroundWorkers::start(
-            background_worker_setup(&storage, Arc::new(site_config), Duration::from_secs(1)).await,
+            background_worker_setup(
+                &storage,
+                Arc::new(site_config),
+                Duration::from_secs(1),
+                idle_job_runner(),
+                Duration::from_secs(1),
+            )
+            .await,
         )
         .await
         .err()
@@ -1925,43 +1973,47 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case::feed(
+        Duration::ZERO,
+        Duration::from_secs(1),
+        "feed worker interval must be non-zero"
+    )]
+    #[case::jobs(
+        Duration::from_secs(1),
+        Duration::ZERO,
+        "job runner interval must be non-zero"
+    )]
     #[tokio::test]
-    async fn background_workers_roll_back_backup_and_maintenance_when_feed_start_fails() {
+    async fn background_workers_roll_back_the_others_when_one_fails_to_start(
+        #[case] feed_interval: Duration,
+        #[case] jobs_interval: Duration,
+        #[case] message: &str,
+    ) {
         let temp = TempDir::new().expect("temp dir");
         let storage = sqlite_storage_args(&temp);
-        let factory = storage::open_database(&storage.db, &StorageRuntimeConfig::default())
-            .await
-            .expect("open db");
-        let site_config = factory.site_config();
-        let write_scope = factory.write_scope();
         let destination = temp.path().join("backups");
-        let destination_for_config = destination.clone();
-        let config_for_update = Arc::clone(&site_config);
-        confirmed(
-            write_scope
-                .run(move |transaction| {
-                    Box::pin(async move {
-                        config_for_update
-                            .set(
-                                transaction,
-                                SiteConfigKey::BackupDestinationPath,
-                                destination_for_config.to_str().expect("utf-8 path"),
-                            )
-                            .await
-                    })
-                })
+        initialize_with_backup_destination(&storage, &destination).await;
+        let factory =
+            storage::open_existing_database(&storage.db, &StorageRuntimeConfig::default())
                 .await
-                .expect("configure backup destination"),
-        );
+                .expect("open db");
 
         let error = BackgroundWorkers::start(
-            background_worker_setup(&storage, site_config, Duration::ZERO).await,
+            background_worker_setup(
+                &storage,
+                factory.site_config(),
+                feed_interval,
+                idle_job_runner(),
+                jobs_interval,
+            )
+            .await,
         )
         .await
         .err()
-        .expect("a zero feed interval must stop worker startup");
+        .expect("a zero interval must stop worker startup");
 
-        assert_eq!(error.to_string(), "feed worker interval must be non-zero");
+        assert_eq!(error.to_string(), message);
     }
 
     #[tokio::test]
@@ -2592,7 +2644,6 @@ mod tests {
 
     /// Initializes the test database and saves `destination` as the backup
     /// destination.
-    #[cfg(unix)]
     async fn initialize_with_backup_destination(storage: &StorageArgs, destination: &Path) {
         let factory = storage::open_database(&storage.db, &StorageRuntimeConfig::default())
             .await

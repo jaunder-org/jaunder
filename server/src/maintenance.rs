@@ -18,7 +18,7 @@ use host::{
 };
 use storage::{
     EmailVerificationStorage, FeedEventStorage, InviteStorage, PasskeyStorage,
-    PasswordResetStorage, SessionStorage, WriteScope,
+    PasswordResetStorage, SessionStorage, WriteScope, jobs::JobQueue,
 };
 use tokio::time::Instant;
 
@@ -35,6 +35,7 @@ pub(crate) struct DatabaseMaintenance {
     feed_events: Arc<dyn FeedEventStorage>,
     passkeys: Option<(Arc<dyn PasskeyStorage>, WriteScope)>,
     sessions: Option<Arc<dyn SessionStorage>>,
+    jobs: Option<(Arc<dyn JobQueue>, WriteScope)>,
 }
 
 impl DatabaseMaintenance {
@@ -51,6 +52,7 @@ impl DatabaseMaintenance {
             feed_events,
             passkeys: None,
             sessions: None,
+            jobs: None,
         }
     }
 
@@ -69,6 +71,13 @@ impl DatabaseMaintenance {
     #[must_use]
     pub(crate) fn with_sessions(mut self, sessions: Arc<dyn SessionStorage>) -> Self {
         self.sessions = Some(sessions);
+        self
+    }
+
+    /// Adds job dead-letter retention at the production composition root.
+    #[must_use]
+    pub(crate) fn with_jobs(mut self, jobs: Arc<dyn JobQueue>, write_scope: WriteScope) -> Self {
+        self.jobs = Some((jobs, write_scope));
         self
     }
 
@@ -103,6 +112,9 @@ impl DatabaseMaintenance {
                 Domain::PasskeyCeremonies,
                 prune_passkey_ceremonies(passkeys, write_scope, now).await,
             );
+        }
+        if let Some((jobs, write_scope)) = &self.jobs {
+            report_cleanup(Domain::Jobs, prune_jobs(jobs, write_scope, now).await);
         }
     }
 
@@ -173,6 +185,26 @@ fn confirmed_passkey_prune(outcome: &MutationOutcome<u64>) -> Result<u64, sqlx::
     }
 }
 
+/// Deletes every dead letter past retention in one write scope. Its error says
+/// no more than that, as with Sessions: a diagnostic can quote a payload or a key.
+async fn prune_jobs(
+    jobs: &Arc<dyn JobQueue>,
+    write_scope: &WriteScope,
+    now: UtcInstant,
+) -> Result<u64, std::io::Error> {
+    let jobs = Arc::clone(jobs);
+    let outcome = write_scope
+        .run(move |transaction| Box::pin(async move { jobs.prune(transaction, now).await }))
+        .await;
+    let Ok(MutationOutcome::Confirmed(pruned)) = outcome else {
+        return Err(std::io::Error::other("job cleanup failed"));
+    };
+    if pruned != 0 {
+        metrics::retention_pruned(Domain::Jobs, pruned);
+    }
+    Ok(pruned)
+}
+
 fn report_cleanup<E>(domain: Domain, result: Result<u64, E>)
 where
     E: Error + 'static,
@@ -218,8 +250,14 @@ mod tests {
     use storage::{
         FeedEventError, MockEmailVerificationStorage, MockFeedEventStorage, MockInviteStorage,
         MockPasskeyStorage, MockPasswordResetStorage, MockSessionStorage, PerformCreationError,
-        PostBookkeepingExpectation, PostCreation, PostFormat, perform_post_creation_at,
-        test_support::{Backend, SeedUser, backends, confirmed, mock_write_scope},
+        PostBookkeepingExpectation, PostCreation, PostFormat,
+        jobs::FailureClass,
+        perform_post_creation_at,
+        test_support::{
+            Backend, JobWrite, SeedUser, TestEnv, backends, bury, confirmed, fail_job_writes,
+            job_queue::{Letter, letter},
+            mend_job_writes, mock_write_scope,
+        },
     };
     use tokio::time;
     fn maintenance(
@@ -405,6 +443,69 @@ mod tests {
                 .contains("commit acknowledgement was indeterminate")
         );
     }
+
+    /// Leaves `count` dead letters behind, terminated at `now`.
+    async fn bury_letters(env: &TestEnv, count: usize, now: UtcInstant) {
+        let letters = (0..count).map(|_| letter("a")).collect();
+        let failure = FailureClass::Rejected.into();
+        bury::<Letter>(env.jobs(), &env.write_scope(), letters, failure, now).await;
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn job_cleanup_deletes_dead_letters_past_retention(#[case] backend: Backend) {
+        let env = backend.setup().await;
+        let terminal_at: UtcInstant = "2026-11-01T12:00:00Z".parse().unwrap();
+        bury_letters(&env, 2, terminal_at).await;
+        let retained: UtcInstant = "2026-11-02T12:00:00Z".parse().unwrap();
+        bury_letters(&env, 1, retained).await;
+
+        let (guard, output) = trace_capture();
+        let now = "2026-11-08T12:00:00Z".parse().unwrap();
+        let stores = successful_stores(now);
+        maintenance(stores.0, stores.1, stores.2, stores.3)
+            .with_jobs(env.jobs(), env.write_scope())
+            .run_at(now)
+            .await;
+        drop(guard);
+
+        let trace = trace_text(&output);
+        assert!(
+            trace.contains(r#""retention.domain":"jobs","pruned":2"#),
+            "{trace}"
+        );
+        let left = "SELECT COUNT(*) FROM jobs";
+        assert_eq!(env.base.pool().scalar_i64(left).await.unwrap(), 1);
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn job_cleanup_failure_is_isolated_redacted_and_retried(#[case] backend: Backend) {
+        let env = backend.setup().await;
+        let terminal_at: UtcInstant = "2026-11-01T12:00:00Z".parse().unwrap();
+        bury_letters(&env, 1, terminal_at).await;
+        fail_job_writes(&env, JobWrite::Delete).await;
+        let now = "2026-11-30T12:00:00Z".parse().unwrap();
+        let stores = successful_stores(now);
+        let service = maintenance(stores.0, stores.1, stores.2, stores.3)
+            .with_jobs(env.jobs(), env.write_scope());
+        let (guard, output) = trace_capture();
+        service.run_at(now).await;
+        drop(guard);
+        let trace = trace_text(&output);
+        assert!(trace.contains("job cleanup failed"), "{trace}");
+        assert!(
+            trace.contains(r#""retention.domain":"feed_events","pruned":5"#),
+            "{trace}"
+        );
+        assert!(!trace.contains("secret payload"), "{trace}");
+
+        mend_job_writes(&env).await;
+        service.run_at(now).await;
+        let left = "SELECT COUNT(*) FROM jobs";
+        assert_eq!(env.base.pool().scalar_i64(left).await.unwrap(), 0);
+    }
+
     #[tokio::test]
     async fn run_at_composes_passkey_cleanup_with_every_existing_domain() {
         let now = "2026-09-13T12:00:00Z".parse().unwrap();
