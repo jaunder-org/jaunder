@@ -1422,6 +1422,69 @@ mod reader_tests {
         );
     }
 
+    /// The hand-authored schema-55 job rows: one of each status, each with the
+    /// instants that status carries.
+    async fn assert_reader_job_inventory(factory: &storage::StorageFactory) {
+        use std::time::Duration;
+        use storage::jobs::{DeadLetter, FailureClass, Job, JobAttempts, JobDiagnostic};
+        use storage::test_support::job_selection;
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Pending {}
+
+        impl Job for Pending {
+            const KIND: &'static str = "corpus.pending";
+            const VERSION: u16 = 1;
+        }
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Claimed {}
+
+        impl Job for Claimed {
+            const KIND: &'static str = "corpus.claimed";
+            const VERSION: u16 = 1;
+        }
+
+        const LEASE: Duration = Duration::from_mins(5);
+        let instant = |text: &str| text.parse::<UtcInstant>().expect("fixture instant");
+        let queue = factory.jobs();
+        let (pending, claimed) = (job_selection::<Pending>(), job_selection::<Claimed>());
+        for (selection, at, expected) in [
+            (&pending, "2026-11-30T12:00:00.999999999Z", false),
+            (&pending, "2026-11-30T12:00:01Z", true),
+            (&claimed, "2026-11-30T12:05:02Z", false),
+            (&claimed, "2026-11-30T12:05:02.000001Z", true),
+        ] {
+            assert_eq!(
+                compatibility_result(
+                    queue
+                        .has_work(std::slice::from_ref(selection), LEASE, instant(at))
+                        .await,
+                    "read restored jobs",
+                ),
+                expected,
+                "{selection:?} at {at}"
+            );
+        }
+        let dead = compatibility_result(
+            queue.dead_letters(None, None, PageSize::default()).await,
+            "read restored dead letters",
+        );
+        assert_eq!(
+            dead.jobs,
+            [DeadLetter {
+                id: 93.into(),
+                kind: "corpus.dead".parse().expect("fixture kind"),
+                attempts: JobAttempts::saturating(2),
+                terminal_at: instant("2026-11-30T12:00:03Z"),
+                failure: Some(FailureClass::Rejected),
+                diagnostic: Some(JobDiagnostic::bounded(
+                    "permanent error (550): corpus refusal"
+                )),
+            }]
+        );
+    }
+
     async fn assert_reader_inventory(
         args: &StorageArgs,
         format_version: u32,
@@ -1442,6 +1505,7 @@ mod reader_tests {
         assert_reader_passkey_inventory(&factory, user_id, format_version).await;
         if format_version == 3 {
             assert_reader_session_inventory(&factory, user_id).await;
+            assert_reader_job_inventory(&factory).await;
         }
         let post = compatibility_option(
             compatibility_result(
@@ -1838,6 +1902,14 @@ mod writer_tests {
         schema_51_v3_tables()
     }
 
+    // Migration 0055 adds only the jobs table.
+    fn schema_55_v3_tables() -> Vec<&'static str> {
+        let mut tables = schema_52_v3_tables();
+        tables.push("jobs");
+        tables.sort_unstable();
+        tables
+    }
+
     struct WriterRole {
         name: &'static str,
         seeded_source: &'static str,
@@ -1881,6 +1953,10 @@ mod writer_tests {
             seeded_source: "post_permalink_aliases preserves a prior User-qualified identity",
         },
         WriterRole {
+            name: "jobs",
+            seeded_source: "JobQueue leaves one pending, one claimed and one dead job",
+        },
+        WriterRole {
             name: "media bytes",
             seeded_source: "storage/media/avatar.txt = media",
         },
@@ -1906,7 +1982,7 @@ mod writer_tests {
 
     #[apply(backends)]
     #[tokio::test]
-    async fn current_writer_satisfies_independent_schema_54_v3_raw_wire_oracle(
+    async fn current_writer_satisfies_independent_schema_55_v3_raw_wire_oracle(
         #[case] backend: Backend,
     ) {
         for output in CorpusIoMode::ALL {
@@ -1939,7 +2015,7 @@ mod writer_tests {
             };
 
             assert_writer_version_is_uniquely_supported(&extracted);
-            assert_schema_54_v3_raw_wire_oracle(&extracted, output, &ids);
+            assert_schema_55_v3_raw_wire_oracle(&extracted, output, &ids);
         }
     }
 
@@ -1977,7 +2053,7 @@ mod writer_tests {
             format_compatibility_diagnostic("format-3 is the sole current writer oracle")
         );
     }
-    fn assert_schema_54_v3_raw_wire_oracle(
+    fn assert_schema_55_v3_raw_wire_oracle(
         export: &Path,
         output: CorpusIoMode,
         ids: &BackupFixtureIds,
@@ -2013,9 +2089,9 @@ mod writer_tests {
         );
         assert_eq!(
             manifest["schema_version"],
-            Value::from(54),
+            Value::from(55),
             "{}",
-            format_compatibility_diagnostic("current writer must match the schema-54 oracle")
+            format_compatibility_diagnostic("current writer must match the schema-55 oracle")
         );
         assert!(
             manifest["schema_checksum"].is_string(),
@@ -2045,7 +2121,7 @@ mod writer_tests {
         );
         assert_eq!(
             tables,
-            &schema_52_v3_tables()
+            &schema_55_v3_tables()
                 .iter()
                 .map(|table| Value::from(*table))
                 .collect::<Vec<_>>(),
@@ -2054,7 +2130,7 @@ mod writer_tests {
         );
 
         let paths = regular_file_bytes(export);
-        let expected_paths = schema_52_writer_paths(ids);
+        let expected_paths = schema_55_writer_paths(ids);
         assert_eq!(
             paths.keys().cloned().collect::<BTreeSet<_>>(),
             expected_paths,
@@ -2085,7 +2161,7 @@ mod writer_tests {
         assert_canonical_comparable_wire_cells(&rows);
     }
 
-    // Independent schema-54 byte oracle: do not use the production timestamp
+    // Independent byte oracle: do not use the production timestamp
     // formatter or selected-column registry to bless the writer's own output.
     fn assert_canonical_comparable_wire_cells(rows: &BTreeMap<String, Vec<Value>>) {
         let selected: &[(&str, &[&str])] = &[
@@ -2123,6 +2199,16 @@ mod writer_tests {
                     "pinged_at",
                 ],
             ),
+            (
+                "jobs",
+                &[
+                    "next_attempt_at",
+                    "claimed_at",
+                    "expires_at",
+                    "terminal_at",
+                    "created_at",
+                ],
+            ),
             ("passkey_credentials", &["created_at", "last_used_at"]),
         ];
         for (table, columns) in selected {
@@ -2157,10 +2243,10 @@ mod writer_tests {
         }
     }
 
-    fn schema_52_writer_paths(ids: &BackupFixtureIds) -> BTreeSet<String> {
+    fn schema_55_writer_paths(ids: &BackupFixtureIds) -> BTreeSet<String> {
         std::iter::once("manifest.json".to_owned())
             .chain(
-                schema_52_v3_tables()
+                schema_55_v3_tables()
                     .iter()
                     .map(|table| format!("db/{table}.ndjson")),
             )
@@ -2302,7 +2388,7 @@ mod writer_tests {
     }
 
     fn parse_ndjson_tables(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<Value>> {
-        schema_52_v3_tables()
+        schema_55_v3_tables()
             .iter()
             .map(|table| {
                 let path = format!("db/{table}.ndjson");
@@ -2416,6 +2502,62 @@ mod writer_tests {
             }),
             "backup format compatibility: durable Passkey credential must retain its identity, owner, label, serialized counter and backup state, and timestamps"
         );
+    }
+
+    fn assert_writer_job_roles(rows: &BTreeMap<String, Vec<Value>>) {
+        const ENQUEUED: &str = "2026-11-30T12:00:00.000000000Z";
+        const EXPIRY: &str = "2026-11-30T13:00:00.000000000Z";
+        let letter = |subject: &str| Value::from(format!("{{\"subject\":\"{subject}\"}}"));
+        let jobs = table_rows(rows, "jobs");
+        assert_eq!(
+            jobs.len(),
+            3,
+            "backup format compatibility: every seeded job is exported"
+        );
+        for (status, expected) in [
+            (
+                "pending",
+                serde_json::json!({
+                    "kind": "backup.letter", "payload": letter("pending"), "job_key": "pending",
+                    "claimed_at": null, "expires_at": EXPIRY, "failure": null,
+                    "diagnostic": null, "terminal_at": null, "attempts": 0, "claims": 0,
+                }),
+            ),
+            (
+                "claimed",
+                serde_json::json!({
+                    "kind": "backup.parcel", "payload": "{}", "job_key": null,
+                    "claimed_at": ENQUEUED, "expires_at": null, "failure": null,
+                    "diagnostic": null, "terminal_at": null, "attempts": 1, "claims": 1,
+                }),
+            ),
+            (
+                "dead",
+                serde_json::json!({
+                    "kind": "backup.letter", "payload": letter("dead"), "job_key": "dead",
+                    "claimed_at": null, "expires_at": null, "failure": "rejected",
+                    "diagnostic": "550 backup refusal", "terminal_at": ENQUEUED, "attempts": 1, "claims": 1,
+                }),
+            ),
+        ] {
+            let job = compatibility_option(
+                jobs.iter().find(|job| job["status"] == status),
+                format_args!("a {status} job is exported"),
+            );
+            for (member, value) in expected.as_object().expect("expected job members") {
+                assert_eq!(&job[member], value, "{status} job {member}");
+            }
+            for member in ["next_attempt_at", "created_at"] {
+                assert_eq!(job[member], ENQUEUED, "{status} job {member}");
+            }
+            assert_eq!(job["payload_version"], Value::from(1));
+            assert!(job["id"].is_i64());
+            assert_eq!(
+                job.as_object().expect("job object").len(),
+                expected.as_object().expect("expected job members").len() + 5,
+                "job wire members must be exact"
+            );
+        }
     }
 
     fn assert_writer_media_and_config_roles(rows: &BTreeMap<String, Vec<Value>>, author: &str) {
@@ -2562,6 +2704,7 @@ mod writer_tests {
         }
         assert_writer_user_roles(rows, &author, &viewer);
         assert_writer_passkey_roles(rows, ids, &author);
+        assert_writer_job_roles(rows);
         assert_writer_media_and_config_roles(rows, &author);
         assert_writer_relationship_roles(rows, ids, &author, &audience, &subscription);
     }
@@ -2577,6 +2720,7 @@ mod writer_tests {
                 "Session kinds",
                 "boolean",
                 "integer",
+                "jobs",
                 "media bytes",
                 "null",
                 "passkey credential",

@@ -43,6 +43,10 @@ pub struct RevisionId(i64);
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, IdNewtype)]
 pub struct FeedEventId(i64);
 
+/// A background job's row id.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, IdNewtype)]
+pub struct JobId(i64);
+
 /// A custom public theme's stable row id.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, IdNewtype)]
 pub struct ThemeId(i64);
@@ -185,6 +189,17 @@ mod tests {
         assert!("nope".parse::<FeedEventId>().is_err());
         assert_eq!(serde_json::to_string(&id).unwrap(), "9");
         assert_eq!(serde_json::from_str::<FeedEventId>("9").unwrap(), id);
+    }
+
+    #[test]
+    fn job_id_exercises_the_generated_surface() {
+        let id = JobId::from(9);
+        assert_eq!(i64::from(id), 9);
+        assert_eq!(id.to_string(), "9");
+        assert_eq!("9".parse::<JobId>().unwrap(), id);
+        assert!("nope".parse::<JobId>().is_err());
+        assert_eq!(serde_json::to_string(&id).unwrap(), "9");
+        assert_eq!(serde_json::from_str::<JobId>("9").unwrap(), id);
     }
 
     #[test]

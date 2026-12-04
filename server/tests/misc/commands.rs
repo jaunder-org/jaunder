@@ -1120,6 +1120,7 @@ async fn cmd_backup_covers_every_table_or_deliberately_excludes_it(#[case] backe
             "idempotency_keys",
             "instance_identity",
             "invites",
+            "jobs",
             "media",
             "passkey_credentials",
             "passkey_user_handles",
@@ -1194,8 +1195,8 @@ async fn cmd_backup_covers_every_table_or_deliberately_excludes_it(#[case] backe
     // SQLite's Post ID allocator is a migration-seeded table; PostgreSQL
     // reserves IDs through a sequence instead.
     let expected_table_count = match &args.db {
-        storage::DbConnectOptions::Sqlite(_) => 55,
-        storage::DbConnectOptions::Postgres { .. } => 54,
+        storage::DbConnectOptions::Sqlite(_) => 56,
+        storage::DbConnectOptions::Postgres { .. } => 55,
     };
     assert_eq!(
         live_table_count, expected_table_count,

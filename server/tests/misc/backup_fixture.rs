@@ -1,6 +1,7 @@
 use common::content_license::ContentLicense;
 use common::ids::{AudienceId, PostId, SubscriptionId, UserId};
 use common::media::MediaSource;
+use common::pagination::PageSize;
 use common::post_title::PostTitle;
 use common::slug::Slug;
 use common::tagged_url::HubUrl;
@@ -19,15 +20,17 @@ use jaunder::cli::StorageArgs;
 use jiff::Timestamp;
 use serde_json::Value;
 use sqlx::{postgres::PgPoolOptions, sqlite::SqlitePoolOptions};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Extension,
     body::Body,
     http::{HeaderMap, Request, StatusCode, header},
 };
+use storage::jobs::{FailureClass, Job, JobQueue, NewJob};
 use storage::test_support::{
-    SeedRawPost, confirmed_for, fp, passkey_credential_fixture, seed_local_subscription,
+    SeedRawPost, bury, confirmed_for, fp, job_selection, passkey_credential_fixture,
+    seed_local_subscription,
 };
 use storage::{
     HubMutationOutcome, MediaRecord, OperatorStatus, PasskeyCredentialId, PasskeyLabel,
@@ -391,6 +394,7 @@ pub async fn populate_backup_fixture(args: &StorageArgs) -> BackupFixtureIds {
         author,
     )
     .await;
+    seed_backup_jobs(factory.jobs(), factory.write_scope()).await;
     let system = install_system_backup_fixture(&factory, args).await;
     std::fs::write(args.storage_path.join("media").join("avatar.txt"), "media")
         .expect("write media");
@@ -412,6 +416,83 @@ pub async fn populate_backup_fixture(args: &StorageArgs) -> BackupFixtureIds {
         passkey_last_used_at: passkey.last_used_at,
         system,
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BackupLetter {
+    subject: String,
+}
+
+impl Job for BackupLetter {
+    const KIND: &'static str = "backup.letter";
+    const VERSION: u16 = 1;
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BackupParcel {}
+
+impl Job for BackupParcel {
+    const KIND: &'static str = "backup.parcel";
+    const VERSION: u16 = 1;
+}
+
+const BACKUP_JOB_LEASE: Duration = Duration::from_mins(5);
+
+/// When every fixture job was enqueued, claimed or buried. It is a whole second,
+/// which a native timestamp would not export in comparable form.
+fn fixture_job_instant() -> UtcInstant {
+    "2026-11-30T12:00:00Z".parse().expect("valid job instant")
+}
+
+/// Leaves a dead and a pending [`BackupLetter`] and a claimed [`BackupParcel`],
+/// so that a row carries each comparable instant of a job.
+async fn seed_backup_jobs(queue: Arc<dyn JobQueue>, write_scope: storage::WriteScope) {
+    let now = fixture_job_instant();
+    let letter = |subject: &str| {
+        NewJob::new(&BackupLetter {
+            subject: subject.to_owned(),
+        })
+        .expect("encode letter")
+    };
+    let dead = letter("dead").keyed("dead");
+    let expiry = now
+        .checked_add(Duration::from_hours(1))
+        .expect("expiry in range");
+    let pending = letter("pending").keyed("pending").expiring_at(expiry);
+    let parcel = NewJob::new(&BackupParcel {}).expect("encode parcel");
+    let failure = FailureClass::Rejected.diagnosed("550 backup refusal");
+    bury::<BackupLetter>(Arc::clone(&queue), &write_scope, vec![dead], failure, now).await;
+    storage::test_support::run_confirmed(&write_scope, "backup jobs", move |transaction| {
+        Box::pin(async move {
+            queue.enqueue_many(transaction, vec![parcel], now).await?;
+            queue
+                .claim(
+                    transaction,
+                    &[job_selection::<BackupParcel>()],
+                    1,
+                    BACKUP_JOB_LEASE,
+                    now,
+                )
+                .await?;
+            queue.enqueue_many(transaction, vec![pending], now).await
+        })
+    })
+    .await;
+}
+
+/// The restored jobs' instants compare as they did where they were written.
+async fn assert_restored_jobs(queue: Arc<dyn JobQueue>) {
+    let now = fixture_job_instant();
+    let letters = [job_selection::<BackupLetter>()];
+    let earlier = now.checked_sub(Duration::from_micros(1)).expect("instant");
+    for (instant, due) in [(earlier, false), (now, true)] {
+        let read = queue.has_work(&letters, BACKUP_JOB_LEASE, instant).await;
+        assert_eq!(read.expect("read restored jobs"), due, "at {instant}");
+    }
+    let dead = queue.dead_letters(None, None, PageSize::default()).await;
+    let dead = dead.expect("read restored dead letters").jobs;
+    assert_eq!(dead.len(), 1);
+    assert_eq!(dead[0].terminal_at, now);
 }
 
 /// Seed distinct current/prior zones without changing the publication instant.
@@ -874,6 +955,7 @@ pub async fn assert_backup_fixture_restored(args: &StorageArgs, ids: &BackupFixt
     assert_restored_public_post_and_passkey(factory.posts(), factory.passkeys(), ids).await;
     assert_restored_named_post(factory.posts(), ids).await;
     assert_restored_side_tables(factory.user_config(), factory.media(), args, ids).await;
+    assert_restored_jobs(factory.jobs()).await;
     assert_restored_system_theme_content(factory.themes(), args, ids).await;
     assert_restored_system_theme_http(&factory, args, ids).await;
     reconcile_restored_system_theme_content(&factory, args, ids).await;

@@ -58,7 +58,14 @@
       "fixture": "format-3-schema-54.zip",
       "format_version": 3,
       "support": "supported",
+      "materializable": false,
       "digest": "13e914c03182123ca1ab2a8934236f1391732e8e4106ad13db365133def06a46"
+    },
+    {
+      "fixture": "format-3-schema-55.zip",
+      "format_version": 3,
+      "support": "supported",
+      "digest": "ab9f4130f937c6074c1327d377d835e5974ad34bbe0b1dfbe34266f75abd8cf8"
     }
   ]
 }

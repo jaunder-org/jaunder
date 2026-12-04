@@ -9,9 +9,10 @@ use sqlx::{AssertSqlSafe, Error, Pool, Sqlite, SqliteConnection};
 use crate::feed_events::{
     self, ClaimedFeedEventRow, ClaimedRow, DeadLetterRow, FeedEventDeadLetterCursor,
     FeedEventDeadLetterError, FeedEventDialect, FeedEventError, FeedEventRecord,
-    FeedEventRedriveError, FeedEventStore, StoredFeedDiagnostic,
+    FeedEventRedriveError, FeedEventStore,
 };
 
+use crate::jobs::JobDiagnostic;
 use crate::sql::QueryStorageExt;
 use crate::sql::RowCount;
 /// SQLite-backed feed-event storage.
@@ -217,7 +218,7 @@ impl FeedEventDialect for Sqlite {
     async fn retry_regeneration(
         connection: &mut SqliteConnection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         next_attempt_at: UtcInstant,
     ) -> Result<(), FeedEventError> {
         let ph = placeholders(ids.len());
@@ -239,7 +240,7 @@ impl FeedEventDialect for Sqlite {
     async fn dead_letter_regeneration(
         connection: &mut SqliteConnection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         now: UtcInstant,
     ) -> Result<(), FeedEventError> {
         let ph = placeholders(ids.len());
@@ -261,7 +262,7 @@ impl FeedEventDialect for Sqlite {
     async fn retry_publication(
         connection: &mut SqliteConnection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         next_attempt_at: UtcInstant,
     ) -> Result<(), FeedEventError> {
         let ph = placeholders(ids.len());
@@ -283,7 +284,7 @@ impl FeedEventDialect for Sqlite {
     async fn dead_letter_publication(
         connection: &mut SqliteConnection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         now: UtcInstant,
     ) -> Result<(), FeedEventError> {
         let ph = placeholders(ids.len());

@@ -24,6 +24,7 @@ mod feed_events;
 mod helpers;
 mod instance_identity;
 mod invites;
+pub mod jobs;
 mod media;
 mod media_content_locks;
 mod media_manager;

@@ -877,7 +877,7 @@ mod tests {
         };
         let indexes = db.pool.string_quintuples(index_sql).await.unwrap();
         let user_before = db.pool.string_quintuples("SELECT CAST(created_at AS TEXT), '', '', '', '' FROM users WHERE username = 'population'").await.unwrap();
-        db.migrate_current().await.unwrap();
+        db.migrate_to(54).await.unwrap();
         db.drain_pending_code_migrations().await;
         assert_eq!(
             db.pool.string_quintuples(index_sql).await.unwrap(),
@@ -1506,9 +1506,7 @@ mod tests {
         use crate::posts::{PostCursor, PublishedPageRequest};
         use common::{pagination::RowLimit, seed::TimelineOrder, visibility::ViewerIdentity};
         let db = MigrationDatabase::new(backend).await;
-        db.migrate_to(db.latest_migration_version() - 1)
-            .await
-            .unwrap();
+        db.migrate_to(53).await.unwrap();
         let (published, _) = db.seed_legacy_cursor_posts().await;
         db.migrate_current().await.unwrap();
         db.drain_pending_code_migrations().await;
@@ -1599,9 +1597,7 @@ mod tests {
         };
         use common::pagination::{PageSize, RowLimit};
         let db = MigrationDatabase::new(backend).await;
-        db.migrate_to(db.latest_migration_version() - 1)
-            .await
-            .unwrap();
+        db.migrate_to(53).await.unwrap();
         let (published, drafts) = db.seed_legacy_cursor_posts().await;
         db.migrate_current().await.unwrap();
         db.drain_pending_code_migrations().await;
@@ -1739,9 +1735,7 @@ mod tests {
         use common::{ids::FeedEventId, pagination::PageSize};
         use host::feed::FeedEventPhase;
         let db = MigrationDatabase::new(backend).await;
-        db.migrate_to(db.latest_migration_version() - 1)
-            .await
-            .unwrap();
+        db.migrate_to(53).await.unwrap();
         let mut expected = Vec::new();
         for phase in ["regeneration", "publication"] {
             let mut ids = Vec::new();

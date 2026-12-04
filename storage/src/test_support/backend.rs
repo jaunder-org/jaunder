@@ -602,6 +602,12 @@ impl TestEnv {
         self.factory.feed_events()
     }
 
+    /// Mints the background job queue for this test's backend.
+    #[must_use]
+    pub fn jobs(&self) -> Arc<dyn crate::jobs::JobQueue> {
+        self.factory.jobs()
+    }
+
     /// Mints publisher storage for this test's backend.
     #[must_use]
     pub fn publisher(&self) -> Arc<dyn PublisherStorage> {

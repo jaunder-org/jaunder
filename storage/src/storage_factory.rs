@@ -11,6 +11,7 @@ use std::sync::Arc;
 use sqlx::{PgPool, SqlitePool};
 
 use crate::backend::WriteScopeFactoryBackend;
+use crate::jobs::{JobQueue, JobStore};
 use crate::posts::{PostProjectionRefreshError, refresh};
 use crate::{
     AudienceStorage, AudienceStore, EmailVerificationStorage, EmailVerificationStore,
@@ -197,6 +198,15 @@ impl StorageFactory {
         match &self.inner {
             StorageFactoryInner::Sqlite(pool) => Arc::new(FeedEventStore::new(pool.clone())),
             StorageFactoryInner::Postgres(pool) => Arc::new(FeedEventStore::new(pool.clone())),
+        }
+    }
+
+    /// Constructs the background job queue over the owned pool.
+    #[must_use]
+    pub fn jobs(&self) -> Arc<dyn JobQueue> {
+        match &self.inner {
+            StorageFactoryInner::Sqlite(pool) => Arc::new(JobStore::new(pool.clone())),
+            StorageFactoryInner::Postgres(pool) => Arc::new(JobStore::new(pool.clone())),
         }
     }
 
