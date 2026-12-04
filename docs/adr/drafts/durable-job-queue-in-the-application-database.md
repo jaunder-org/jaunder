@@ -1,0 +1,125 @@
+# ADR-DRAFT: Durable job queue in the application database
+
+- Status: proposed
+- Date: 2026-12-01
+- Issue: [#2227](https://github.com/jaunder-org/jaunder/issues/2227)
+
+## Context
+
+Password-reset, email-verification and invitation mail is sent inside the
+request that asks for it. A relay that is slow, down or refusing fails the
+request or loses the mail, and a reset's response time can show whether an
+account exists. This decision adds a durable place for such work to wait, and
+#2227 then moves account mail onto it. Milestone 7
+([#2216](https://github.com/jaunder-org/jaunder/issues/2216)) set out to show
+whether one background-work mechanism could serve more than one kind of work.
+#2218 owns that question, and the feed worker and `feed_events` stayed separate.
+
+The work has to be enqueued in the transaction of the mutation that causes it,
+so that, for example, an Invitation and its mail commit together or neither does
+([ADR-0164](../0164-structural-write-scopes-and-mutation-outcomes.md)). Jaunder
+runs on SQLite or PostgreSQL with no other service. Moving the queue to an
+external broker, such as a Redis-like store, was considered and deferred. It
+would have given up transactional enqueue, and nothing yet needed what it would
+add.
+
+## Decision
+
+- **Table.** Background work is stored as Jobs in a `jobs` table in the
+  application database, on both backends. Each Job has a kind, a payload
+  version, a JSON payload, an optional key and an optional expiry. A finished
+  Job is deleted; a Job that fails for good becomes a dead letter.
+- **Queue trait.** `JobQueue` (`storage/src/jobs.rs`) is the only way to write
+  to the table. Every method takes the caller's `WriteTransaction`. It is not
+  designed to be swapped for another store.
+- **Delivery.** Delivery is at-least-once, so a handler must tolerate running
+  twice.
+- **Claims and keys.**
+  - A claim counts as an attempt and holds a lease. It takes the longest-due
+    Jobs first, whatever their kind, so no kind's backlog starves another.
+  - A claim is fenced by the row's claim count, which only rises. A claim that
+    another has replaced cannot settle the Job.
+  - A claim whose lease has lapsed, but that nothing has replaced, may still
+    settle it, so that a slow attempt is not repeated needlessly.
+  - A kind holds at most one pending and one dead Job per key; partial unique
+    indexes enforce both. A newer enqueue replaces the pending Job and keeps its
+    wait. A retry gives way to a newer pending Job, which takes on the later
+    wait. A later burial replaces the key's dead letter.
+  - A kind runs at most one Job per key at a time, with neither a lock nor an
+    index on claimed Jobs. A Job is claimed only from pending, and a pending Job
+    is neither claimed nor buried while its key has a claimed one. On PostgreSQL
+    an enqueue that meets the pending row a claim is taking waits, in the unique
+    index's check, for that claim to commit; so a claim that sees the newer Job
+    also sees the claimed one. Only a lapsed lease lets two attempts overlap,
+    and the fence keeps the older from settling.
+  - A burial updates the row in place: it holds the row, deletes the key's dead
+    letter, then makes the row dead. Burials of one key never overlap, so it
+    meets no other dead letter. A retry deletes its row and a redrive takes its
+    dead letter, and each inserts a pending row `ON CONFLICT`, which waits for a
+    newer Job of the key and gives way to it rather than failing.
+  - On PostgreSQL the queue's operations cannot deadlock one another. Claims,
+    redrives' takes of their dead letters and prunes pass over held rows;
+    enqueues and redrives take pending places in one (kind, key) byte order;
+    settling holds its row before it waits for a dead letter.
+- **Runner.** `JobRunner` runs inside the `serve` process. It polls the table
+  and runs each claimed Job in its own task. One policy covers every kind: a
+  shared concurrency, deadline and backoff schedule, sized for account mail as
+  the first user. Handlers are registered at the composition root.
+- **Handlers.** A handler only performs: it does the slow, external part with no
+  transaction of the runner's open, under a deadline shorter than the lease. The
+  runner then completes the Job in a transaction of its own.
+- **Deferred to #2259.** Account mail needs none of the following, so they wait
+  for the feed-publication port
+  ([#2259](https://github.com/jaunder-org/jaunder/issues/2259)), which will add
+  what it needs: a handler half that writes in the transaction completing the
+  Job, an outcome carried from performing to that write, declining a Job without
+  charging the attempt, and a policy per kind.
+- **Admission.** Each kind's producer rejects what it cheaply can before
+  enqueuing. The runner takes no part. A private fact, such as whether an
+  account exists, must not change the response.
+- **Failures.** A failure has a class from a closed list and may have a
+  diagnostic.
+  - The class alone decides whether to retry, and it is all that metrics and
+    traces carry. One class covers a failure inside this server itself.
+  - The diagnostic is free text of at most 1,024 characters, such as a remote
+    reply. It is stored with a retry or a dead letter and shown to operators,
+    but never traced, logged or counted, since it may quote a payload or a
+    remote reply. No diagnostic text is reduced to a class.
+- **Dead letters.** They are kept for seven days. An operator lists and redrives
+  them with `jaunder jobs`.
+
+## Consequences
+
+- Real databases carry a `jobs` table and the `jaunder jobs` command. Reversing
+  this decision needs a follow-up migration, not a revert.
+- Work on the queue survives restarts, and its retries outlast about nine hours
+  of a dependency's outage.
+- A handler can run more than once for one Job, so its effect can repeat.
+- The queue shares the application database's write capacity. On SQLite an idle
+  runner reads before it writes, so it does not take the write lock.
+- What another kind of work needs from the queue is still open in #2218. The
+  #2227 report on that issue lists what a feed-publication port would need
+  first.
+- A dead letter's diagnostic can quote a payload or a remote reply, so the
+  database and `jaunder jobs` output can hold that much more personal data until
+  it is pruned.
+- Changing a payload's shape needs a new payload version. A build ignores kinds
+  and versions it cannot handle, and leaves them for a build that can.
+- The audited write surface of
+  [ADR-0164](../0164-structural-write-scopes-and-mutation-outcomes.md) grows
+  from 102 to 109 methods, the seven on `JobQueue`: Job (7). A handler receives
+  no transaction of the runner's.
+- Dead letters join the transient surfaces of
+  [ADR-0167](../0167-bounded-transient-data-retention.md). Database maintenance
+  deletes them seven days after they terminate, against the same frozen instant,
+  and reports a failure without the database's text. Pending and claimed Jobs
+  are work, not retained data.
+
+<!--
+Shipping an ADR includes updating docs/ARCHITECTURE.md (and CONTEXT.md when
+the ubiquitous language changes) in the same change — the view is the home
+of current truth. Later addenda to a shipped ADR are written in past tense
+("as of <date>, Y held; current state: ARCHITECTURE.md §Z"), never as
+present-tense patches: an ADR is an immutable event. See
+docs/adr/0127-architecture-view-materialized-from-adrs.md.
+-->
