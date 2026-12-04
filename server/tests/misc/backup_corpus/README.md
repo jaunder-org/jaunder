@@ -167,6 +167,13 @@ checks the exact members of one seeded job of each status. The reader matrix
 checks that each restored instant compares exactly, through the job queue, on
 both backends and from both input forms.
 
+## Schema-56 index
+
+Migration 0056 adds only an index on `users.email`, which no backup carries. No
+fixture changes: `format-3-schema-55.zip` stays the materializable format-3
+example, and the writer oracle pins schema 56 with the schema-55 table and path
+inventory.
+
 ## Retirement
 
 Keep every historical fixture, including one for a retired format. After schema
