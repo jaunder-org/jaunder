@@ -238,7 +238,7 @@ by URL scheme: `DbConnectOptions` (`storage/src/db.rs`) parses `sqlite:` vs
 `postgres://` and `open_database`/`open_existing_database` dispatch accordingly.
 Each backend has its own migration tree under
 `storage/migrations/{sqlite,postgres}`; the two trees carry identical numbered
-filenames (currently `0001`–`0055`), and maintaining that parity — same
+filenames (currently `0001`–`0056`), and maintaining that parity — same
 migrations, same behavior — is the accepted cost of the pluggable strategy
 ([ADR-0001](adr/0001-storage-backends.md)). Migration `0053` adds the required
 Post and immutable-revision `timezone` snapshots on both backends, backfilling
@@ -356,7 +356,8 @@ parameters. No heterogeneous dependency holder crosses from composition into a
 runtime subsystem ([ADR-0016](adr/0016-dependency-injection-and-appstate.md)).
 It also mints the job queue's three handles: `JobQueue` for producers,
 `RunnerQueue` for the runner and `DeadLetterQueue` for operators and
-maintenance.
+maintenance. Only the mail handlers receive the mailer: request context carries
+a `MailAvailability` value derived from it, which says whether mail can be sent.
 
 The web layer takes dependencies per-trait via Leptos context and receives
 `WriteScope` and `MediaContentLocks` as separate context values.
@@ -577,6 +578,7 @@ forced-exit supervisor still live; its failure is reported and swallowed. The
 NixOS unit's `TimeoutStopSec = 15min` and `jaunder shut-down`'s 900-second
 default wait make room for it
 ([graceful shutdown takes a final backup](adr/0250-graceful-shutdown-takes-a-final-backup.md)).
+Password-reset admissions have drained by then too.
 
 **Scheduled workers.** Database maintenance, the feed worker, scheduled backups
 and the saturation sampler share one loop (`server/src/scheduled_worker.rs`).
@@ -598,8 +600,9 @@ job runner's poll is one of these workers.
 A **Job** (`CONTEXT.md`) is durable work that outlives the request that asked
 for it, stored in the application database
 ([durable job queue](adr/drafts/durable-job-queue-in-the-application-database.md)).
-No kind is registered yet. The feed worker and `feed_events` are a separate
-mechanism, and whether other work adopts this one is open
+Outbound password-reset, email-verification and invitation mail are its only
+kinds. The feed worker and `feed_events` are a separate mechanism, and whether
+other work adopts this one is open
 ([#2218](https://github.com/jaunder-org/jaunder/issues/2218)).
 
 **Queue.** `storage/src/jobs.rs` owns the `jobs` table, the types producers
@@ -666,6 +669,40 @@ without a write; the runner takes no part. A private fact, such as whether an
 account exists, must not affect the response. A public one may be refused at
 once. Each kind's producer owns its checks, and there is no shared interface.
 
+**Mail.** The job types and their keys and expiries are in
+`storage/src/mail_jobs.rs`; the handlers are in `server/src/jobs/mail/`.
+
+| Kind                      | Enqueued by                                 | Key  | Expiry           |
+| ------------------------- | ------------------------------------------- | ---- | ---------------- |
+| `mail.password_reset`     | the reset's admission task, per User        | User | 1 hour           |
+| `mail.email_verification` | the request                                 | User | 24 hours         |
+| `mail.invitation`         | the transaction that creates the Invitation | none | the Invitation's |
+
+Verification and Invitation requests still fail at once without a base URL or a
+configured mailer, and change nothing. A verification request also expires the
+User's unused links for other addresses, in the transaction that enqueues its
+mail, since that mail may wait. A temporary failure is retried after 30 seconds,
+2, 10 and 30 minutes, and 2 and 6 hours, so the last of seven attempts is about
+nine hours after the first; a Job that would expire sooner stops then. Either
+way it becomes a dead letter. The handlers read current state when they perform:
+reset mail goes to the address verified then, and an Invitation that nobody
+could register with is dropped quietly. A token is minted, and its hash stored
+in a short write scope, just before sending. So no transaction spans SMTP, a raw
+token is never stored
+([ADR-0133](adr/0133-hash-bearer-tokens-before-persistence.md)), and its
+lifetime starts when the mail is sent. Each retry adds a token; a new
+verification token expires only the User's tokens for other addresses. An
+Invitation's code is in its payload as it is in `invites`, so a dead letter
+keeps it and the recipient until pruned. The courier
+(`server/src/jobs/mail/courier.rs`) classifies a `MailError` as transient unless
+mail is not configured or the server answered with a 5xx reply other than 530,
+534, 535 or 538, which an operator can put right. Sends are counted per attempt,
+a reset as requested after each successful send, and an Invitation as created
+when its transaction commits. A message can be sent more than once, since its
+Job can run again; the lettre transport's unbounded `QUIT` and post-connect
+reads make this more likely, and the fix belongs in the fork. A dead letter's
+diagnostic, such as an SMTP reply, can name a recipient.
+
 **Signals.** `job.attempt.ended` carries a kind, attempt, outcome and failure
 class. A Job that cannot be returned to the queue is reported as a swallowed
 error instead, and runs again when its claim lapses. Payloads, keys and
@@ -674,9 +711,10 @@ diagnostics are never traced
 
 **Shutdown.** After HTTP drains, every worker stops admitting runs, so a Job
 enqueued from then on waits for the next start, unless a poll already admitted
-claims it. Uploads and the saturation sampler then drain, and the workers are
-joined: the job runner's poll before its Jobs in flight, since an admitted poll
-may still start some. The final backup comes last.
+claims it. Password-reset admissions are then joined, uploads and the saturation
+sampler drain, and the workers are joined: the job runner's poll before its Jobs
+in flight, since an admitted poll may still start some. The final backup comes
+last.
 
 ### Idempotent post creation
 
@@ -758,8 +796,8 @@ Details in the testing section.
   ([structural write scopes and mutation outcomes](adr/0164-structural-write-scopes-and-mutation-outcomes.md)).
   Its explicit `run` boundary supplies a sealed mutable `WriteTransaction`
   capability, never storage lookup or arbitrary SQL. The closed audited
-  application surface has exactly 109 declarations: Audience (5), Dead Letter
-  Queue (2), Email Verification (2), Feed Cache (2), Feed Event (12), Invite
+  application surface has exactly 110 declarations: Audience (5), Dead Letter
+  Queue (2), Email Verification (3), Feed Cache (2), Feed Event (12), Invite
   (2), Job Queue (1), Media (2), Password Reset (2), Passkey (11), Post (12),
   Publisher (5), Runner Queue (4), Session (5), Site Config (11), Subscription
   (2), User Config (2), Theme (22), and User (5). Theme Copy and editor Save
@@ -773,7 +811,7 @@ Details in the testing section.
   Each declaration takes `&mut WriteTransaction`; there are no pool-backed,
   auto-committing, standalone, or compatibility mutation paths. The structural
   gate derives the observed declarations, compares them with the closed
-  109-method list, rejects unknown, missing, and duplicate declarations, and
+  110-method list, rejects unknown, missing, and duplicate declarations, and
   rejects production transaction starts that bypass the
   `WriteScope`/`WriteTransaction` composition. It excludes administrative
   lifecycle work, dialect code, and internal helpers. `run` holds a pooled
@@ -1624,7 +1662,9 @@ ordinary users may send a prospective user the existing invitation-link email
 but cannot read the global invitation metadata ledger. Operators may list
 invitations under either invitation policy, and the ledger never returns raw
 invitation codes. `Closed` also blocks an otherwise valid outstanding
-invitation, while `Open` leaves any supplied invitation unused.
+invitation, while `Open` leaves any supplied invitation unused. A web Invitation
+and the [Job](#background-jobs) that mails its link are created in one
+transaction.
 
 `viewer_identity()` (`web/src/viewer.rs`) applies the optional-auth half of the
 same rule for visibility-filtered reads: it returns a local viewer on successful
@@ -1922,19 +1962,27 @@ boundary; Email parsing lowercases only the DNS domain and preserves the local
 part, so the form never lowercases raw input.
 
 Every structurally valid request immediately receives the same neutral
-confirmation, whether or not it matches an eligible account. The request moves
-lookup, verified-Email filtering, reset-token creation, absolute-link
-construction, and mail delivery into detached best-effort work. That work owns
-its dependencies, is not awaited by the public server-function response, and may
-be lost if the process terminates before it finishes; there is no durable
-outbox, retry policy, or delivery status.
+confirmation, whether or not it matches an eligible account. The request only
+hands the identifier to the web-defined `PasswordResetAdmission`, having done
+nothing that depends on an account. The server's implementation
+(`server/src/password_reset.rs`) looks the identifier up in a task of its own
+and enqueues one [Job](#background-jobs) per selected User, all of them or none.
+It reads no base URL, mints no token and sends no mail, and it writes nothing
+when no User is selected. The server owns the task from the moment it is
+spawned, so a client disconnect does not cancel it, and a graceful stop joins it
+before the final backup. A hard crash, or a failed lookup or enqueue, can still
+lose the request between its answer and its enqueue; the failure is reported
+without the identifier, and the User asks again. Once enqueued, the mail is
+retried across failures and restarts until its Job expires. Nothing limits a
+flood of requests.
 
-A Username selects its matching User. An Email selects every User with that
-exact canonical Email whose address is verified; each selected User is handled
-independently, so a token or mail failure for one duplicate Email match does not
-stop the others. The existing reset-confirmation boundary is unchanged: the
-emailed absolute link supplies a token, and confirmation atomically claims that
-token, replaces the password, and revokes the User's sessions.
+A Username selects its matching User if that User's address is verified. An
+Email selects every User with that exact canonical Email whose address is
+verified. Their Jobs are independent, so a token or mail failure for one
+duplicate Email match does not stop the others. The existing reset-confirmation
+boundary is unchanged: the emailed absolute link supplies a token, and
+confirmation atomically claims that token, replaces the password, and revokes
+the User's sessions.
 
 ## Web frontend
 
@@ -3079,7 +3127,8 @@ e2e and Elisp harnesses read that canonical file for this port handshake. This
 retains ADR-0035's discovery contract while the
 [bounded transient-data retention decision](adr/0167-bounded-transient-data-retention.md)
 qualifies its JSON-as-mutex behavior and removes ADR-0144's runtime-path
-override. Jobs in flight are among the work it drains.
+override. Admitted password-reset requests and Jobs in flight are among the work
+it drains.
 
 Local shutdown control reuses that ownership identity rather than opening an
 administration route. `jaunder shut-down` resolves the selected storage
@@ -4255,9 +4304,9 @@ The harness — the `Backend` enum, `TestEnv`, per-test DB provisioning, and the
 rstest templates — lives inside `storage` as the `test_support` module, gated
 `#[cfg(any(test, feature = "test-support"))]` (`storage/src/lib.rs:47-51`)
 ([ADR-0033](adr/0033-shared-db-test-harness-crate.md)). Its
-`storage/src/test_support/mod.rs` facade declares the ten cohesive leaves
-(`backend`, `feeds`, `invites`, `jobs`, `mail`, `media`, `post_service`,
-`postgres`, `posts`, and `users`) and re-exports their public harness surface
+`storage/src/test_support/mod.rs` facade declares the nine cohesive leaves
+(`backend`, `feeds`, `invites`, `jobs`, `media`, `post_service`, `postgres`,
+`posts`, and `users`) and re-exports their public harness surface
 ([ADR-0128](adr/0128-mod-rs-assembles-module-surface.md)). `storage`'s own tests
 reach it through `cfg(test)`; external test crates enable the `test-support`
 feature. `TestEnv` privately owns the `StorageFactory`, exposes focused
