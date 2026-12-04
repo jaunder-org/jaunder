@@ -1,5 +1,5 @@
 use std::fmt;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, ParseIntError};
 
 use std::str::FromStr;
 use std::{net::SocketAddr, path::PathBuf};
@@ -15,7 +15,7 @@ use sqlx::{Error, postgres::PgConnectOptions};
 use common::backup::BackupMode;
 use common::display_name::DisplayName;
 use common::email::Email;
-use common::ids::FeedEventId;
+use common::ids::{FeedEventId, JobId};
 use common::invite::InviteTtlHours;
 use common::pagination::PageSize;
 use common::pg_identifier::{InvalidPgDatabaseName, InvalidPgRoleName, PgDatabaseName, PgRoleName};
@@ -25,7 +25,7 @@ use common::username::Username;
 use host::config_key::SiteConfigKey;
 use host::feed::FeedEventPhase;
 use host::password::Password;
-use storage::{DbConnectOptions, FeedEventDeadLetterCursor};
+use storage::{DbConnectOptions, FeedEventDeadLetterCursor, jobs::JobKind};
 
 #[derive(Parser, Clone)]
 #[command(name = "jaunder", version, about = "A self-hosted social reader")]
@@ -493,6 +493,13 @@ pub enum Commands {
         #[command(subcommand)]
         action: WebsubAction,
     },
+    /// Inspect and redrive background jobs that failed for good.
+    ///
+    /// The storage directory must already be initialized via `jaunder init`.
+    Jobs {
+        #[command(subcommand)]
+        action: JobsAction,
+    },
     /// Validate, package, or render a portable Theme Package repository without opening storage.
     Theme {
         #[command(subcommand)]
@@ -613,7 +620,7 @@ pub enum DeadLetterAction {
 
         /// Resume from the `next_cursor` emitted by the preceding page.
         #[arg(long)]
-        cursor: Option<DeadLetterCursor>,
+        cursor: Option<DeadLetterCursor<FeedEventId>>,
 
         /// Number of events to return (1 through 50; defaults to 50).
         #[arg(long, default_value_t = PageSize::default())]
@@ -631,14 +638,70 @@ pub enum DeadLetterAction {
     },
 }
 
-/// The textual keyset cursor exchanged by `websub dead-letters list`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DeadLetterCursor(FeedEventDeadLetterCursor);
+/// `jobs` actions for operator dead-letter recovery.
+#[derive(Subcommand, Clone)]
+pub enum JobsAction {
+    /// List or redrive jobs that failed for good.
+    DeadLetters {
+        #[command(subcommand)]
+        action: JobDeadLetterAction,
+    },
+}
 
-impl DeadLetterCursor {
-    #[must_use]
-    pub fn into_inner(self) -> FeedEventDeadLetterCursor {
-        self.0
+/// One bounded job dead-letter operation.
+#[derive(Subcommand, Clone)]
+pub enum JobDeadLetterAction {
+    /// Print one JSON page of dead-lettered jobs, newest first.
+    ///
+    /// A job's payload and key are never printed.
+    List {
+        #[command(flatten)]
+        storage: StorageArgs,
+
+        /// Only jobs of this kind, spelled as the list prints it.
+        #[arg(long)]
+        kind: Option<JobKind>,
+
+        /// Resume from the `next_cursor` emitted by the preceding page.
+        #[arg(long)]
+        cursor: Option<DeadLetterCursor<JobId>>,
+
+        /// Number of jobs to return (1 through 50; defaults to 50).
+        #[arg(long, default_value_t = PageSize::default())]
+        page_size: PageSize,
+    },
+
+    /// Atomically enqueue the exact dead-lettered jobs again.
+    ///
+    /// Each is replaced by a new job with a new id. It runs as it was first requested,
+    /// even if a newer one has since finished.
+    Redrive {
+        #[command(flatten)]
+        storage: StorageArgs,
+
+        /// One or more dead-lettered job ids. Any that is absent, expired, or has
+        /// newer work under its key rejects all.
+        #[arg(required = true)]
+        ids: Vec<JobId>,
+    },
+}
+
+/// The textual keyset cursor exchanged by the `dead-letters list` commands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeadLetterCursor<I> {
+    pub terminal_at: UtcInstant,
+    pub id: I,
+}
+
+impl From<DeadLetterCursor<FeedEventId>> for FeedEventDeadLetterCursor {
+    fn from(DeadLetterCursor { terminal_at, id }: DeadLetterCursor<FeedEventId>) -> Self {
+        Self { terminal_at, id }
+    }
+}
+
+impl<I: fmt::Display> fmt::Display for DeadLetterCursor<I> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{},{}", self.terminal_at, self.id)
     }
 }
 
@@ -646,17 +709,17 @@ impl DeadLetterCursor {
 #[derive(Debug, thiserror::Error)]
 pub enum InvalidDeadLetterCursor {
     /// The cursor does not contain its timestamp and id components.
-    #[error("dead-letter cursor must be RFC 3339 terminal time followed by ',' and event id")]
+    #[error("dead-letter cursor must be RFC 3339 terminal time followed by ',' and an id")]
     Shape,
     /// The terminal time is not RFC 3339.
     #[error("dead-letter cursor has an invalid terminal time: {0}")]
     TerminalAt(#[from] InvalidInstant),
-    /// The event id is invalid.
-    #[error("dead-letter cursor has an invalid event id: {0}")]
-    Id(#[source] <FeedEventId as FromStr>::Err),
+    /// The id is invalid.
+    #[error("dead-letter cursor has an invalid id: {0}")]
+    Id(#[source] ParseIntError),
 }
 
-impl FromStr for DeadLetterCursor {
+impl<I: FromStr<Err = ParseIntError>> FromStr for DeadLetterCursor<I> {
     type Err = InvalidDeadLetterCursor;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -666,10 +729,10 @@ impl FromStr for DeadLetterCursor {
         if terminal_at.is_empty() || id.is_empty() || id.contains(',') {
             return Err(InvalidDeadLetterCursor::Shape);
         }
-        Ok(Self(FeedEventDeadLetterCursor {
-            terminal_at: terminal_at.parse::<UtcInstant>()?,
+        Ok(Self {
+            terminal_at: terminal_at.parse()?,
             id: id.parse().map_err(InvalidDeadLetterCursor::Id)?,
-        }))
+        })
     }
 }
 
@@ -1557,7 +1620,7 @@ mod tests {
             assert_eq!(phase, expected_phase);
             assert_eq!(page_size, PageSize::try_from(2).unwrap());
             assert_eq!(
-                cursor.expect("cursor").into_inner(),
+                FeedEventDeadLetterCursor::from(cursor.expect("cursor")),
                 FeedEventDeadLetterCursor {
                     terminal_at: "2026-09-03T12:00:00Z".parse().unwrap(),
                     id: FeedEventId::from(42),
@@ -1632,6 +1695,60 @@ mod tests {
             unreachable!("parse yields websub dead-letter redrive")
         };
         assert_eq!(ids, vec![FeedEventId::from(42), FeedEventId::from(43)]);
+    }
+
+    // --- jobs dead-letters ---
+
+    fn job_dead_letters(args: &[&str]) -> Result<JobDeadLetterAction, clap::Error> {
+        let all = ["jaunder", "jobs", "dead-letters"]
+            .into_iter()
+            .chain(args.iter().copied());
+        let Commands::Jobs {
+            action: JobsAction::DeadLetters { action },
+        } = Cli::try_parse_from(all)?.command.expect("subcommand")
+        else {
+            unreachable!("parse yields jobs dead-letters")
+        };
+        Ok(action)
+    }
+
+    #[test]
+    fn job_dead_letters_parse_a_kind_a_stable_cursor_and_exact_ids() {
+        let cursor = "2026-11-30T12:00:00Z,42";
+        let list = ["list", "--kind", "test.letter", "--cursor", cursor];
+        let Ok(JobDeadLetterAction::List {
+            kind,
+            cursor,
+            page_size,
+            ..
+        }) = job_dead_letters(&list)
+        else {
+            unreachable!("parse yields a list")
+        };
+        assert_eq!(kind.expect("kind").to_string(), "test.letter");
+        let cursor = cursor.expect("cursor").to_string();
+        assert_eq!(cursor, "2026-11-30T12:00:00.000000000Z,42");
+        assert_eq!(page_size, PageSize::default());
+
+        let Ok(JobDeadLetterAction::Redrive { ids, .. }) =
+            job_dead_letters(&["redrive", "42", "43"])
+        else {
+            unreachable!("parse yields a redrive")
+        };
+        assert_eq!(ids, [42, 43].map(JobId::from));
+    }
+
+    #[test]
+    fn job_dead_letters_rejects_a_blank_kind_a_bad_cursor_and_no_ids() {
+        for args in [
+            &["list", "--kind", " "][..],
+            &["list", "--cursor", "2026-11-30T12:00:00Z,one"],
+            &["list", "--page-size", "51"],
+            &["redrive"],
+            &["redrive", "one"],
+        ] {
+            assert!(job_dead_letters(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

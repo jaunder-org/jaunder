@@ -630,9 +630,9 @@ dev sandbox writing-flow -- backup
 
 Command mode pins the same workspace generation for the complete child lifetime
 and returns the child's exact exit status. It accepts only `site-config`,
-`user-create`, `app-password-create`, `user-invite`, `smtp-test`, `backup`, and
-`websub`; storage selectors and lifecycle commands remain owned by the sandbox
-supervisor.
+`user-create`, `app-password-create`, `user-invite`, `smtp-test`, `backup`,
+`websub`, and `jobs`; storage selectors and lifecycle commands remain owned by
+the sandbox supervisor.
 
 `dev sandbox` forwards literal argv from the active checkout to
 `nix run --no-update-lock-file --no-write-lock-file .#ux-sandbox -- <args>`. The

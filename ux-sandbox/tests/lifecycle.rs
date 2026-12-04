@@ -1231,6 +1231,7 @@ mod tests {
             "smtp-test",
             "backup",
             "websub",
+            "jobs",
         ] {
             let arguments = [mode, "space here", "", "--", "$(touch injected); *"];
             let mut args = vec!["writing", "--"];

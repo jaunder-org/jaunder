@@ -10,14 +10,14 @@ use storage::{BackupRestoreOutcome, DatabaseLockGuard, FeedWindowMutation, Stora
 
 use crate::{
     cli::{
-        Commands, DeadLetterAction, DeadLetterCursor, SiteConfigAction, StorageArgs, ThemeAction,
-        TrustedProxyEntry, WebsubAction,
+        Commands, DeadLetterAction, JobDeadLetterAction, JobsAction, SiteConfigAction, StorageArgs,
+        ThemeAction, TrustedProxyEntry, WebsubAction,
     },
     publisher::SiteIdentityMutation,
 };
 
 use super::{
-    account, backup,
+    account, backup, jobs,
     lifecycle::{self, ServeCapturePaths},
     shut_down, site_config, storage_bootstrap, support, websub,
 };
@@ -325,6 +325,7 @@ impl Commands {
             Commands::SiteConfig { action } => action.execute().await.map(|()| CommandOutput::None),
             Commands::Theme { action } => action.execute().await.map(|()| CommandOutput::None),
             Commands::Websub { action } => action.execute().await.map(|()| CommandOutput::None),
+            Commands::Jobs { action } => action.execute().await.map(|()| CommandOutput::None),
         }
     }
 }
@@ -409,7 +410,7 @@ impl DeadLetterAction {
                 websub::cmd_dead_letters_list(
                     factory.feed_events().as_ref(),
                     phase,
-                    cursor.map(DeadLetterCursor::into_inner),
+                    cursor.map(Into::into),
                     page_size,
                 )
                 .await
@@ -422,6 +423,47 @@ impl DeadLetterAction {
                     &ids,
                 )
                 .await
+            }
+        }
+    }
+}
+
+impl JobsAction {
+    /// Dispatch a `jobs` leaf group.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the selected leaf's failure.
+    pub async fn execute(self) -> anyhow::Result<()> {
+        match self {
+            JobsAction::DeadLetters { action } => action.execute().await,
+        }
+    }
+}
+
+impl JobDeadLetterAction {
+    /// Dispatch a `jobs dead-letters` leaf.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the selected leaf's failure.
+    pub async fn execute(self) -> anyhow::Result<()> {
+        match self {
+            JobDeadLetterAction::List {
+                storage,
+                kind,
+                cursor,
+                page_size,
+            } => {
+                let factory = open_existing_storage(&storage).await?;
+                let queue = factory.jobs();
+                let page = jobs::dead_letter_page(queue.as_ref(), kind, cursor, page_size).await?;
+                println!("{page}");
+                Ok(())
+            }
+            JobDeadLetterAction::Redrive { storage, ids } => {
+                let factory = open_existing_storage(&storage).await?;
+                jobs::cmd_dead_letters_redrive(factory.jobs(), &factory.write_scope(), &ids).await
             }
         }
     }
