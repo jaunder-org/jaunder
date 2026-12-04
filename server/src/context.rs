@@ -7,15 +7,16 @@ use std::sync::Arc;
 
 use axum::Router;
 
-use common::mailer::MailSender;
+use common::mailer::MailAvailability;
 use host::theme_operations::ThemeOperationCoordinator;
 use leptos::prelude::provide_context;
 use storage::{
     AudienceStorage, EmailVerificationStorage, FeedEventStorage, InviteStorage, MediaContentLocks,
     MediaManager, MediaStorage, PasskeyStorage, PasswordResetStorage, PostMediaOwnership,
     PostStorage, SessionStorage, SiteConfigStorage, SubscriptionStorage, ThemeAssetManager,
-    ThemeManager, ThemeStorage, UserConfigStorage, UserStorage, WriteScope,
+    ThemeManager, ThemeStorage, UserConfigStorage, UserStorage, WriteScope, job_queue::JobQueue,
 };
+use web::password_reset::PasswordResetAdmission;
 
 /// Places the shared media filesystem coordinator in the current Leptos
 /// request context.
@@ -43,19 +44,22 @@ pub fn provide_theme_operation_coordinator_context(coordinator: &Arc<ThemeOperat
     provide_context(Arc::clone(coordinator));
 }
 
-/// Place the mailer in the current Leptos context. Server functions that
-/// send mail fetch it with `expect_context::<Arc<dyn MailSender>>()`.
-pub fn provide_mailer_context(mailer: &Arc<dyn MailSender>) {
-    provide_context::<Arc<dyn MailSender>>(mailer.clone());
+/// Places in the request context whether mail can be sent, which a server function
+/// whose mail is sent later checks first.
+pub fn provide_mail_availability_context(availability: MailAvailability) {
+    provide_context(availability);
 }
 
-/// Captures account-related storage handles for one server-function request.
+/// Captures account-related storage handles, and the server's side of a reset
+/// request, for one server-function request.
 pub fn account_context_provider(
     users: Arc<dyn UserStorage>,
     sessions: Arc<dyn SessionStorage>,
     invites: Arc<dyn InviteStorage>,
     email_verifications: Arc<dyn EmailVerificationStorage>,
     password_resets: Arc<dyn PasswordResetStorage>,
+    jobs: Arc<dyn JobQueue>,
+    password_reset_admission: Arc<dyn PasswordResetAdmission>,
 ) -> impl Fn() + Clone + Send + Sync + 'static {
     move || {
         provide_context::<Arc<dyn UserStorage>>(users.clone());
@@ -63,6 +67,8 @@ pub fn account_context_provider(
         provide_context::<Arc<dyn InviteStorage>>(invites.clone());
         provide_context::<Arc<dyn EmailVerificationStorage>>(email_verifications.clone());
         provide_context::<Arc<dyn PasswordResetStorage>>(password_resets.clone());
+        provide_context::<Arc<dyn JobQueue>>(jobs.clone());
+        provide_context(Arc::clone(&password_reset_admission));
     }
 }
 
@@ -111,7 +117,7 @@ pub fn theme_context_provider(
 
 /// Captures server-owned operation services for one server-function request.
 pub fn service_context_provider(
-    mailer: Arc<dyn MailSender>,
+    mail_availability: MailAvailability,
     content_locks: Arc<MediaContentLocks>,
     media_manager: Arc<MediaManager>,
     theme_asset_manager: Arc<ThemeAssetManager>,
@@ -120,7 +126,7 @@ pub fn service_context_provider(
     secure_cookies: bool,
 ) -> impl Fn() + Clone + Send + Sync + 'static {
     move || {
-        provide_mailer_context(&mailer);
+        provide_mail_availability_context(mail_availability);
         provide_media_content_locks_context(&content_locks);
         provide_media_manager_context(&media_manager);
         provide_theme_asset_manager_context(&theme_asset_manager);
@@ -229,7 +235,7 @@ pub fn with_publisher_extensions(
 mod tests {
     use super::*;
     use leptos::prelude::{Owner, expect_context};
-    use storage::test_support::{Backend, noop_mailer};
+    use storage::test_support::Backend;
 
     #[tokio::test]
     async fn storage_context_providers_publish_every_exact_handle() {
@@ -240,6 +246,12 @@ mod tests {
             env.invites(),
             env.email_verifications(),
             env.password_resets(),
+            env.job_queue(),
+            Arc::new(crate::password_reset::PasswordResetAdmissions::new(
+                env.users(),
+                env.job_queue(),
+                env.write_scope(),
+            )),
         );
         let publication = publication_context_provider(
             env.posts(),
@@ -271,6 +283,8 @@ mod tests {
             expect_context::<Arc<dyn InviteStorage>>();
             expect_context::<Arc<dyn EmailVerificationStorage>>();
             expect_context::<Arc<dyn PasswordResetStorage>>();
+            expect_context::<Arc<dyn JobQueue>>();
+            expect_context::<Arc<dyn PasswordResetAdmission>>();
             expect_context::<Arc<dyn PostStorage>>();
             expect_context::<WriteScope>();
             expect_context::<Arc<dyn SubscriptionStorage>>();
@@ -320,14 +334,13 @@ mod tests {
             Arc::clone(&content_locks),
         ));
         let theme_operation_coordinator = Arc::new(ThemeOperationCoordinator::new());
-        let mailer = noop_mailer();
         let publisher = Arc::new(crate::publisher::PublisherService::new(
             env.base.path().to_path_buf(),
             env.publisher(),
             env.write_scope(),
         ));
         let services = service_context_provider(
-            mailer.clone(),
+            MailAvailability::Available,
             Arc::clone(&content_locks),
             Arc::clone(&media_manager),
             Arc::clone(&theme_asset_manager),
@@ -345,10 +358,10 @@ mod tests {
             publisher_context();
             ownership_context();
 
-            assert!(Arc::ptr_eq(
-                &expect_context::<Arc<dyn MailSender>>(),
-                &mailer,
-            ));
+            assert_eq!(
+                expect_context::<MailAvailability>(),
+                MailAvailability::Available
+            );
             assert!(Arc::ptr_eq(
                 &expect_context::<Arc<MediaContentLocks>>(),
                 &content_locks,

@@ -62,6 +62,7 @@ pub async fn bury<J: Job>(
 /// Which writes to the jobs table [`fail_job_writes`] makes fail.
 #[derive(Clone, Copy)]
 pub enum JobWrite {
+    Insert,
     Delete,
 }
 
@@ -72,6 +73,7 @@ pub enum JobWrite {
 /// If the trigger cannot be created.
 pub async fn fail_job_writes(env: &TestEnv, write: JobWrite) {
     let event = match write {
+        JobWrite::Insert => "INSERT",
         JobWrite::Delete => "DELETE",
     };
     let pool = env.base.pool();

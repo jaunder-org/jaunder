@@ -63,7 +63,9 @@ pub fn EmailPage() -> impl IntoView {
                                 "The verification email may have been requested, but its status could not be confirmed. Refresh to check.",
                             ) {
                                 crate::mutation_feedback::MutationFeedback::Confirmed(()) => {
-                                    view! { <p>"Check your email for a verification link."</p> }
+                                    view! {
+                                        <p>"A verification link will be sent to that address."</p>
+                                    }
                                         .into_any()
                                 }
                                 crate::mutation_feedback::MutationFeedback::Error(message) => {

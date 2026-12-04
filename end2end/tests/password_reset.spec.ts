@@ -21,7 +21,7 @@ test("password reset flow completes successfully", async ({
   await requestPasswordReset(page, verifiedUser.username);
 
   // Page should show a neutral confirmation (not confirm whether user exists).
-  await expect(page.locator("p")).toContainText(/check|sent|email/i);
+  await expect(page.locator("p")).toContainText("a reset link will be sent");
 
   // Read this recipient's reset mail (recipient-scoped, parallel-safe) and follow
   // the emitted link — asserting it is absolute, so a relative-link regression fails.
@@ -149,7 +149,7 @@ test("password reset by email preserves input casing and completes successfully"
   await identifier.fill(verifiedUser.email);
   await click(page, SEL.submit);
   await expect(page.locator("p")).toHaveText(
-    "If there is a verified email address on file, a reset link has been sent. Check your email.",
+    "If there is a verified email address on file, a reset link will be sent to it.",
   );
 
   const email = await mailbox.waitForNewEmail();
@@ -174,6 +174,6 @@ test("forgot-password without a verified email stays neutral", async ({
 }) => {
   await requestPasswordReset(page, user.username);
   await expect(page.locator("p")).toHaveText(
-    "If there is a verified email address on file, a reset link has been sent. Check your email.",
+    "If there is a verified email address on file, a reset link will be sent to it.",
   );
 });

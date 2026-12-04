@@ -355,6 +355,12 @@ impl NewJob {
         self.expires_at = Some(expires_at);
         self
     }
+
+    #[cfg(test)]
+    pub(crate) fn key_and_expiry(&self) -> (Option<String>, Option<UtcInstant>) {
+        let key = self.key.as_ref().map(|StoredJobKey(key)| key.clone());
+        (key, self.expires_at)
+    }
 }
 
 /// What a runner can take of one kind.

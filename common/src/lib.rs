@@ -29,6 +29,7 @@ pub mod mutation;
 pub mod org;
 pub mod pagination;
 pub mod password;
+pub mod password_reset;
 pub mod permalink_route;
 pub mod pg_identifier;
 pub mod pg_role_password;

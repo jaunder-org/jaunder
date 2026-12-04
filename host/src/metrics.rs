@@ -323,18 +323,6 @@ pub fn email_sent(kind: EmailKind, result: SendResult) {
     );
 }
 
-/// Records `jaunder.email.sent` for a completed send attempt, deriving the
-/// `result` attribute from the send outcome. Keeps the success/failure branch
-/// (and its coverage) here rather than at every call site.
-pub fn email_send_result<T, E>(kind: EmailKind, result: &Result<T, E>) {
-    let outcome = if result.is_ok() {
-        SendResult::Success
-    } else {
-        SendResult::Failure
-    };
-    email_sent(kind, outcome);
-}
-
 pub fn email_send_duration_ms(ms: u64) {
     M.email_send_duration.record(ms, &[]);
 }
@@ -668,12 +656,6 @@ mod tests {
             media_filesystem_bytes: Some(12_345),
         }));
         let _saturation_guard = register_saturation_observables(saturation.clone());
-        // Both branches of the send-result mapping. The kinds are chosen to be
-        // ones `emit_one_of_everything` does not use, so each assertion below can
-        // only be satisfied by `email_send_result` itself — it emits through
-        // `email_sent`, which is already called directly with `verification`.
-        email_send_result(EmailKind::Invite, &Ok::<(), ()>(()));
-        email_send_result(EmailKind::PasswordReset, &Err::<(), ()>(()));
         provider.force_flush().expect("flush");
 
         let metrics = exporter.get_finished_metrics().expect("metrics");
@@ -705,20 +687,6 @@ mod tests {
         assert!(
             unexpected.is_empty(),
             "instruments exported but not in EXPECTED_INSTRUMENTS: {unexpected:?}"
-        );
-
-        // `email_send_result` is the only branch in this module. If it inverted,
-        // every failed send would be counted a success — a metric that lies in
-        // exactly the situation you consult it. Assert the attributes it derives
-        // actually reach the exporter, on both arms.
-        let email = counter_attributes(&metrics, "jaunder.email.sent");
-        assert!(
-            email.contains(&attrs([("kind", "invite"), ("result", "success")])),
-            "Ok did not record result=success; got {email:?}"
-        );
-        assert!(
-            email.contains(&attrs([("kind", "password_reset"), ("result", "failure")])),
-            "Err did not record result=failure; got {email:?}"
         );
 
         let logins = counter_attributes(&metrics, "jaunder.auth.logins");

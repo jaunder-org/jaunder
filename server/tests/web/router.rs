@@ -24,7 +24,7 @@ use rstest_reuse::*;
 use crate::helpers::{
     body_string, create_user_and_session, ensure_server_fns_registered, make_app, post_form,
 };
-use storage::test_support::{Backend, backends, noop_mailer};
+use storage::test_support::{Backend, backends};
 
 const INSTANCE_HEADER: &str = "x-jaunder-instance";
 
@@ -53,7 +53,6 @@ async fn home_route_returns_ok(#[case] backend: Backend) {
         &env,
         &storage;
         instance_id = instance_id.clone(),
-        mailer = noop_mailer(),
         secure_cookies = true,
         resolver = std::sync::Arc::new(
             jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),
@@ -80,7 +79,6 @@ async fn spa_fallback_serves_embedded_shell_without_disk_index_html(#[case] back
         &env,
         &storage;
         instance_id = instance_id,
-        mailer = noop_mailer(),
         secure_cookies = true,
         resolver = std::sync::Arc::new(
             jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),
@@ -115,7 +113,6 @@ async fn session_api_route_returns_ok(#[case] backend: Backend) {
         &env,
         &storage;
         instance_id = base.instance_id().clone(),
-        mailer = noop_mailer(),
         secure_cookies = true,
         resolver = std::sync::Arc::new(
             jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),
@@ -154,7 +151,6 @@ async fn multi_segment_server_fn_route_is_reachable(#[case] backend: Backend) {
         &env,
         &storage;
         instance_id = base.instance_id().clone(),
-        mailer = noop_mailer(),
         secure_cookies = true,
         resolver = std::sync::Arc::new(
             jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),
@@ -194,7 +190,6 @@ async fn instance_header_covers_not_found_method_not_allowed_and_handler_error(
         &env,
         &storage;
         instance_id = instance_id.clone(),
-        mailer = noop_mailer(),
         secure_cookies = true,
         resolver = std::sync::Arc::new(
             jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),
