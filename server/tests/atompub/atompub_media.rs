@@ -20,7 +20,7 @@ use common::test_support::{
 use rstest::*;
 use rstest_reuse::*;
 use storage::test_support::{
-    Backend, SeedRawPost, backends, backends_matrix, confirmed, noop_mailer, seed_media,
+    Backend, SeedRawPost, backends, backends_matrix, confirmed, seed_media,
 };
 use url::Url;
 
@@ -473,7 +473,6 @@ async fn live_instance_proven_absolute_and_scheme_relative_posts_materialize_ind
         &env,
         &storage;
         instance_id = instance_id,
-        mailer = noop_mailer(),
         secure_cookies = false,
         resolver = resolver
     );
@@ -1368,7 +1367,6 @@ async fn delete_media_member_has_no_force_override(#[case] backend: Backend) {
         &env,
         &storage;
         instance_id = storage::InstanceId::new(),
-        mailer = noop_mailer(),
         secure_cookies = false,
         resolver = resolver.clone()
     );

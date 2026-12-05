@@ -1,5 +1,4 @@
 use common::ids::UserId;
-use common::mailer::test_utils::CapturingMailSender;
 use common::test_support::parse_session_label;
 use common::token::RawToken;
 use common::username::Username;
@@ -154,24 +153,4 @@ pub fn basic_header(username: &str, token: &RawToken) -> String {
     use base64::Engine as _;
     let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{token}"));
     format!("Basic {encoded}")
-}
-
-/// Assert exactly one email was captured, sent to `recipient`, carrying an
-/// **absolute** `https://example.com{path}?token=…` link (not a relative path).
-pub fn assert_one_absolute_link_email(mailer: &CapturingMailSender, recipient: &str, path: &str) {
-    let sent = mailer.sent();
-    assert_eq!(sent.len(), 1, "expected exactly one email");
-    assert_eq!(sent[0].to.len(), 1);
-    assert_eq!(sent[0].to[0], recipient);
-    let expected = format!("https://example.com{path}?token=");
-    assert!(
-        sent[0].body_text.contains(&expected),
-        "email body should contain an ABSOLUTE link {expected}, got: {}",
-        sent[0].body_text
-    );
-}
-
-/// Assert no email was captured — a blocked or failed send.
-pub fn assert_no_email(mailer: &CapturingMailSender) {
-    assert_eq!(mailer.sent().len(), 0, "expected no email to be sent");
 }

@@ -25,6 +25,7 @@ mod helpers;
 mod instance_identity;
 mod invites;
 pub mod jobs;
+pub mod mail_jobs;
 mod media;
 mod media_content_locks;
 mod media_manager;

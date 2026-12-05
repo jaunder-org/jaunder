@@ -40,9 +40,15 @@ value.
 
 `/profile/email` is a direct-entry settings page. It reuses the profile payload
 to show the current email and verification status, then submits a new address
-for verification. The server creates a 24-hour token only after confirming the
-site has an absolute base URL, and the mailer sends the
-`/verify-email?token=...` link out-of-band.
+for verification. The server refuses at once when the site has no absolute base
+URL or no way to send mail; otherwise it enqueues a Job and the page says that a
+link will be sent. The job runner mints a 24-hour token and sends the
+`/verify-email?token=...` link out-of-band, retrying a failed send as
+[Background jobs](../ARCHITECTURE.md#background-jobs) describes. A newer request
+replaces a User's waiting Job, whatever the address. A request expires the
+User's earlier unused links for other addresses in the transaction that enqueues
+its Job, and the new token does so again when it is minted. A link for the same
+address stays valid.
 
 `/verify-email` reads the token from the query string, parses it client-side as
 a typed token before any request, and then calls the verification server fn on
@@ -55,16 +61,25 @@ token renders the error directly on the landing page.
 sequenceDiagram
     participant Browser
     participant Request as email/request_verification
-    participant Tokens as EmailVerificationStorage
     participant Site as SiteConfigStorage
+    participant Jobs as JobQueue
+    participant Runner as job runner
+    participant Tokens as EmailVerificationStorage
     participant Mailer
     participant Verify as email/verify
     participant Users as UserStorage
 
     Browser->>Request: submit new email on /profile/email
-    Request->>Site: read base URL
-    Request->>Tokens: create 24h verification token
-    Request->>Mailer: send /verify-email?token=... link
+    Request->>Site: require base URL
+    Note over Request,Jobs: one transaction
+    Request->>Tokens: expire links for other addresses
+    Request->>Jobs: enqueue verification mail
+    Request-->>Browser: link will be sent
+    Runner->>Jobs: claim
+    Runner->>Site: read base URL
+    Runner->>Tokens: create 24h verification token
+    Runner->>Mailer: send /verify-email?token=... link
+    Runner->>Jobs: complete
     Mailer-->>Browser: delivered message
     Browser->>Verify: load /verify-email?token=...
     Verify->>Tokens: consume token

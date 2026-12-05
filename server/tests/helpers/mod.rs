@@ -12,6 +12,7 @@ mod atompub;
 pub(crate) mod error_signal;
 mod http;
 pub(crate) mod image_privacy;
+mod jobs;
 mod posts;
 mod registrar;
 mod session;
@@ -37,11 +38,12 @@ pub use http::{
     post_server_fn_with_media_ownership_resolver, post_server_fn_with_secure_flag,
     post_server_fn_with_ua, prepare_app,
 };
+pub use jobs::{assert_nothing_enqueued, enqueued};
 pub use posts::{create_post_json, update_post_json};
 pub use registrar::{REGISTERED_SERVER_FN_COUNT, ensure_server_fns_registered};
 pub use session::{
-    SeededSession, assert_no_email, assert_one_absolute_link_email, create_operator_and_session,
-    create_session_for, create_user_and_session, session_cookie, token_from_set_cookie,
+    SeededSession, create_operator_and_session, create_session_for, create_user_and_session,
+    session_cookie, token_from_set_cookie,
 };
 pub use site_config::{delete_site_config, set_public_default_audience, set_site_config};
 // The capturing WebSub client used by `feed_worker.rs`.

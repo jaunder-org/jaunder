@@ -1,5 +1,6 @@
 //! Host-owned domain-value and executable-boundary test fixtures.
 
+pub mod metrics;
 pub mod telemetry;
 
 use super::feed::{FeedMinDays, FeedMinItems};

@@ -176,7 +176,13 @@ impl MailSender for LettreMailSender {
         self.mailer
             .send(email)
             .await
-            .map_err(|e| MailError::Send(Box::new(e)))?;
+            .map_err(|error| match error.status() {
+                Some(status) => MailError::Refused {
+                    status: status.into(),
+                    source: Box::new(error),
+                },
+                None => MailError::Send(Box::new(error)),
+            })?;
 
         Ok(())
     }
