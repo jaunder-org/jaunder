@@ -45,6 +45,19 @@ and upload discovery is hidden. It is independent of maximum file size and user
 quota. _Avoid_: upload limit (a byte limit is a quantity, not a capability), web
 uploads (the policy is cross-protocol), magic zero.
 
+### Background work
+
+**Job**: A unit of work recorded durably so that it runs after the request or
+operation that asked for it has ended, and survives a restart. It has a kind. It
+may have a key, by which a newer Job of its kind replaces one still waiting, and
+may expire. It can run more than once, so its effect can repeat. A finished Job
+leaves nothing behind; one that failed for good is kept for a time as a **dead
+letter**, which an operator can list and redrive. A failure has a **failure
+class**, from a fixed list, and may have a **diagnostic**: free text for the
+operator, never traced. _Avoid_: task (in-process work that a stop can lose),
+event (a record that something happened; `feed_events` are separate), message
+(what a mail Job sends).
+
 ### Backups
 
 **Backup Destination**: The operator-saved directory under which every backup is
@@ -53,9 +66,9 @@ _Avoid_: backup path (that names one written backup), backup target (the table
 set a backup covers).
 
 **Backup Trigger**: What starts a backup run — the cron schedule, an operator's
-**Back Up Now**, or a graceful shutdown. Every trigger runs the same job through
-the one **Backup Runner**, which allows a single run at a time. _Avoid_: backup
-job type, backup mode (that names directory versus archive output).
+**Back Up Now**, or a graceful shutdown. Every trigger does the same work
+through the one **Backup Runner**, which allows a single run at a time. _Avoid_:
+backup job type, backup mode (that names directory versus archive output).
 
 ### Presentation
 

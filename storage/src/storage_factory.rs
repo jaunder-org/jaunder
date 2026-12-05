@@ -11,7 +11,10 @@ use std::sync::Arc;
 use sqlx::{PgPool, SqlitePool};
 
 use crate::backend::WriteScopeFactoryBackend;
+use crate::jobs::{DeadLetterQueue, JobQueue, JobStore, RunnerQueue};
 use crate::posts::{PostProjectionRefreshError, refresh};
+#[cfg(any(test, feature = "test-support"))]
+use crate::test_support::WholeJobQueue;
 use crate::{
     AudienceStorage, AudienceStore, EmailVerificationStorage, EmailVerificationStore,
     FeedCacheStorage, FeedCacheStore, FeedEventStorage, FeedEventStore, InviteStorage, InviteStore,
@@ -197,6 +200,46 @@ impl StorageFactory {
         match &self.inner {
             StorageFactoryInner::Sqlite(pool) => Arc::new(FeedEventStore::new(pool.clone())),
             StorageFactoryInner::Postgres(pool) => Arc::new(FeedEventStore::new(pool.clone())),
+        }
+    }
+
+    /// Constructs the background job queue, as producers enqueue to it, over the
+    /// owned pool.
+    #[must_use]
+    pub fn jobs(&self) -> Arc<dyn JobQueue> {
+        match &self.inner {
+            StorageFactoryInner::Sqlite(pool) => Arc::new(JobStore::new(pool.clone())),
+            StorageFactoryInner::Postgres(pool) => Arc::new(JobStore::new(pool.clone())),
+        }
+    }
+
+    /// Constructs the background job queue, as the runner claims and settles
+    /// its jobs, over the owned pool.
+    #[must_use]
+    pub fn runner_queue(&self) -> Arc<dyn RunnerQueue> {
+        match &self.inner {
+            StorageFactoryInner::Sqlite(pool) => Arc::new(JobStore::new(pool.clone())),
+            StorageFactoryInner::Postgres(pool) => Arc::new(JobStore::new(pool.clone())),
+        }
+    }
+
+    /// Constructs the background job queue's dead letters over the owned pool.
+    #[must_use]
+    pub fn dead_letter_queue(&self) -> Arc<dyn DeadLetterQueue> {
+        match &self.inner {
+            StorageFactoryInner::Sqlite(pool) => Arc::new(JobStore::new(pool.clone())),
+            StorageFactoryInner::Postgres(pool) => Arc::new(JobStore::new(pool.clone())),
+        }
+    }
+
+    /// Constructs the whole background job queue, for a test that plays
+    /// producer, runner and operator at once.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn whole_job_queue(&self) -> Arc<dyn WholeJobQueue> {
+        match &self.inner {
+            StorageFactoryInner::Sqlite(pool) => Arc::new(JobStore::new(pool.clone())),
+            StorageFactoryInner::Postgres(pool) => Arc::new(JobStore::new(pool.clone())),
         }
     }
 

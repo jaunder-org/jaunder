@@ -145,13 +145,27 @@ the matching Revision instant with their distinct timezone strings. The reader
 matrix restores the new fixture through real directory and archive inputs on
 both backends and checks the durable Session kinds, Passkey microseconds and all
 prior wire roles. No production formatter supplies this oracle's expected
-strings.
+strings. Schema 55 has since replaced it as the current writer oracle.
 
 Format-1/2 historical materialization is still exercised through both input
 forms and backends, but now must reject `media.created_at` as a noncanonical
 comparable cell, leaving the target unchanged. Merely substituting schema 54
 cannot turn those cells into valid current input. No fixture bytes are silently
 upgraded, no supplied backup is normalized, and format support is not retired.
+
+## Schema-55 jobs format-3 evidence
+
+`format-3-schema-55.zip` adds a hand-authored `db/jobs.ndjson` to the schema-54
+row examples: one pending, one claimed and one dead job, each with the canonical
+instants of its status; the dead job keeps a failure class and its free-text
+diagnostic. Migration 0055 adds only that table. Its provenance manifest pins
+schema 55; every other payload member is unchanged, and so is every older ZIP.
+The schema-54 entry is now historical-schema rejection evidence.
+
+The schema-55 writer oracle adds `db/jobs.ndjson` to the path inventory and
+checks the exact members of one seeded job of each status. The reader matrix
+checks that each restored instant compares exactly, through the job queue, on
+both backends and from both input forms.
 
 ## Retirement
 

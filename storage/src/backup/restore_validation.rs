@@ -2,6 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::InstanceId;
+use crate::jobs::{FailureClass, JobKind, JobStatus};
 use common::audience::AudienceName;
 use common::bio::Bio;
 use common::display_name::DisplayName;
@@ -99,6 +100,7 @@ pub(crate) fn validate_restore_row(
             validate_typed_restore_row::<IdempotencyKeysRestoreRow>(row, report);
         }
         "invites" => validate_typed_restore_row::<InvitesRestoreRow>(row, report),
+        "jobs" => validate_typed_restore_row::<JobsRestoreRow>(row, report),
         "media" => validate_typed_restore_row::<MediaRestoreRow>(row, report),
         "password_resets" => validate_typed_restore_row::<PasswordResetsRestoreRow>(row, report),
         "post_media" => validate_typed_restore_row::<PostMediaRestoreRow>(row, report),
@@ -331,6 +333,12 @@ typed_restore_row!(InvitesRestoreRow, "invites" {
     code: InviteCode => ("code", "invite code"),
 });
 
+typed_restore_row!(JobsRestoreRow, "jobs" {
+    kind: JobKind => ("kind", "job kind"),
+    status: JobStatus => ("status", "job status"),
+    failure: FailureClass => ("failure", "job failure class"),
+});
+
 typed_restore_row!(MediaRestoreRow, "media" {
     sha256: ContentHash => ("sha256", "content hash"),
     filename: Filename => ("filename", "filename"),
@@ -546,6 +554,9 @@ pub(crate) const RESTORE_COLUMN_COVERAGE: &[RestoreColumnCoverage] = &[
     covered("feed_events", "phase", RestoreBadValue::Text("sideways")),
     covered("idempotency_keys", "key", RestoreBadValue::Text("")),
     covered("invites", "code", RestoreBadValue::Text("!")),
+    covered("jobs", "kind", RestoreBadValue::Text(" ")),
+    covered("jobs", "status", RestoreBadValue::Text("sideways")),
+    covered("jobs", "failure", RestoreBadValue::Text("sideways")),
     covered("media", "sha256", RestoreBadValue::Text("bad")),
     covered("media", "filename", RestoreBadValue::Text("my photo.jpg")),
     covered("media", "source", RestoreBadValue::Text("sideways")),
@@ -715,6 +726,9 @@ const BACKED_UP_DOMAIN_COLUMNS: &[(&str, &str)] = &[
     ("feed_events", "phase"),
     ("idempotency_keys", "key"),
     ("invites", "code"),
+    ("jobs", "kind"),
+    ("jobs", "status"),
+    ("jobs", "failure"),
     ("media", "content_type"),
     ("media", "filename"),
     ("media", "sha256"),

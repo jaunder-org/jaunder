@@ -31,7 +31,10 @@ use host::{
     feed::FeedEventPhase,
     password::Password,
 };
-use jaunder::cli::{Cli, Commands, DeadLetterAction, SiteConfigAction, StorageArgs, WebsubAction};
+use jaunder::cli::{
+    Cli, Commands, DeadLetterAction, JobDeadLetterAction, JobsAction, SiteConfigAction,
+    StorageArgs, WebsubAction,
+};
 use jaunder::commands::{
     CommandOutput, ServeCapturePaths, app_password_create, cmd_backup, cmd_init, cmd_restore,
     cmd_serve, prepare_server,
@@ -39,7 +42,8 @@ use jaunder::commands::{
 use sqlx::{postgres::PgPoolOptions, sqlite::SqlitePoolOptions};
 use storage::{
     BackupError, BackupManifest, BackupMode, OperatorStatus, ThemeAssetManager, ThemeOwner,
-    open_database, open_existing_database, open_existing_database_with_observer,
+    jobs::FailureClass, open_database, open_existing_database,
+    open_existing_database_with_observer,
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -52,7 +56,8 @@ use crate::misc::backup_fixture::{
 };
 use storage::test_support::{
     Backend, PostgresDbGuard, PostgresTestConfig, SeedUser, UpdateRawPost, backends,
-    backends_matrix, compiled_theme_fixture, confirmed, create_site_theme,
+    backends_matrix, bury, compiled_theme_fixture, confirmed, create_site_theme,
+    job_queue::{Letter, letter},
     nonexistent_postgres_url, raw_media_filename_exists, rewrite_media_filename_in_backup,
     sqlite_url, theme_quota_limits, unique_postgres_url,
 };
@@ -737,6 +742,55 @@ async fn websub_dispatch_preserves_database_open_errors(#[case] backend: Backend
     );
 }
 
+fn jobs(action: JobDeadLetterAction) -> Commands {
+    Commands::Jobs {
+        action: JobsAction::DeadLetters { action },
+    }
+}
+
+#[apply(backends)]
+#[tokio::test]
+async fn jobs_dispatch_lists_and_redrives_the_exact_selection(#[case] backend: Backend) {
+    let env = InitializedCommandEnv::new(backend).await;
+    let args = env.args.clone();
+    let factory = open_existing_database(&args.db, &storage::StorageRuntimeConfig::default())
+        .await
+        .expect("open initialized database");
+    let now = UtcInstant::now();
+    let ids = bury::<Letter>(
+        factory.whole_job_queue(),
+        &factory.write_scope(),
+        vec![letter("a"), letter("b")],
+        FailureClass::Rejected.into(),
+        now,
+    )
+    .await;
+    let dead = async || {
+        let queue = factory.whole_job_queue();
+        let page = queue.dead_letters(None, None, PageSize::default()).await;
+        let jobs = page.expect("inspect dead letters").jobs;
+        jobs.iter().map(|job| job.id).collect::<Vec<_>>()
+    };
+
+    let list = JobDeadLetterAction::List {
+        storage: args.clone(),
+        kind: None,
+        cursor: None,
+        page_size: PageSize::default(),
+    };
+    let output = execute_command(jobs(list)).await.expect("list");
+    assert!(matches!(output, CommandOutput::None));
+    assert_eq!(dead().await.len(), 2, "listing changes nothing");
+
+    let redrive = JobDeadLetterAction::Redrive {
+        storage: args,
+        ids: vec![ids[0]],
+    };
+    let output = execute_command(jobs(redrive)).await.expect("redrive");
+    assert!(matches!(output, CommandOutput::None));
+    assert_eq!(dead().await, [ids[1]], "only the selected job is redriven");
+}
+
 // After cmd_init, the server responds to a simple health-check request.
 // Uses open_existing_database (the path cmd_serve takes) to build the router.
 #[apply(backends)]
@@ -1120,6 +1174,7 @@ async fn cmd_backup_covers_every_table_or_deliberately_excludes_it(#[case] backe
             "idempotency_keys",
             "instance_identity",
             "invites",
+            "jobs",
             "media",
             "passkey_credentials",
             "passkey_user_handles",
@@ -1194,8 +1249,8 @@ async fn cmd_backup_covers_every_table_or_deliberately_excludes_it(#[case] backe
     // SQLite's Post ID allocator is a migration-seeded table; PostgreSQL
     // reserves IDs through a sequence instead.
     let expected_table_count = match &args.db {
-        storage::DbConnectOptions::Sqlite(_) => 55,
-        storage::DbConnectOptions::Postgres { .. } => 54,
+        storage::DbConnectOptions::Sqlite(_) => 56,
+        storage::DbConnectOptions::Postgres { .. } => 55,
     };
     assert_eq!(
         live_table_count, expected_table_count,

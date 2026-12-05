@@ -96,10 +96,22 @@ pub(crate) fn trace_capture() -> (
     tracing::subscriber::DefaultGuard,
     Arc<std::sync::Mutex<Vec<u8>>>,
 ) {
+    trace_capture_at(tracing::Level::INFO)
+}
+
+/// Captures this thread's trace down to `level`.
+#[cfg(test)]
+pub(crate) fn trace_capture_at(
+    level: tracing::Level,
+) -> (
+    tracing::subscriber::DefaultGuard,
+    Arc<std::sync::Mutex<Vec<u8>>>,
+) {
     let output = Arc::new(std::sync::Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::fmt()
         .json()
         .with_ansi(false)
+        .with_max_level(level)
         .with_writer(SharedWriter(output.clone()))
         .finish();
     (tracing::subscriber::set_default(subscriber), output)
