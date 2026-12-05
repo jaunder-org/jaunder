@@ -1447,7 +1447,7 @@ mod reader_tests {
 
         const LEASE: Duration = Duration::from_mins(5);
         let instant = |text: &str| text.parse::<UtcInstant>().expect("fixture instant");
-        let queue = factory.jobs();
+        let queue = factory.whole_job_queue();
         let (pending, claimed) = (job_selection::<Pending>(), job_selection::<Claimed>());
         for (selection, at, expected) in [
             (&pending, "2026-11-30T12:00:00.999999999Z", false),

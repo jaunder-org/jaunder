@@ -27,6 +27,7 @@ const AUDITED_TRAITS: &[(&str, &[&str])] = &[
             "remove_member",
         ],
     ),
+    ("DeadLetterQueue", &["redrive", "prune"]),
     (
         "EmailVerificationStorage",
         &["create_email_verification", "use_email_verification"],
@@ -50,18 +51,7 @@ const AUDITED_TRAITS: &[(&str, &[&str])] = &[
         ],
     ),
     ("InviteStorage", &["create_invite", "claim_invite"]),
-    (
-        "JobQueue",
-        &[
-            "enqueue_many",
-            "claim",
-            "complete",
-            "retry",
-            "dead_letter",
-            "redrive",
-            "prune",
-        ],
-    ),
+    ("JobQueue", &["enqueue_many"]),
     ("MediaStorage", &["create_media", "try_delete_media"]),
     (
         "PasswordResetStorage",
@@ -109,6 +99,10 @@ const AUDITED_TRAITS: &[(&str, &[&str])] = &[
             "repair_malformed_hub",
             "commit_cache",
         ],
+    ),
+    (
+        "RunnerQueue",
+        &["claim", "complete", "retry", "dead_letter"],
     ),
     (
         "SessionStorage",

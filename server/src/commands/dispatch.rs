@@ -456,14 +456,19 @@ impl JobDeadLetterAction {
                 page_size,
             } => {
                 let factory = open_existing_storage(&storage).await?;
-                let queue = factory.jobs();
+                let queue = factory.dead_letter_queue();
                 let page = jobs::dead_letter_page(queue.as_ref(), kind, cursor, page_size).await?;
                 println!("{page}");
                 Ok(())
             }
             JobDeadLetterAction::Redrive { storage, ids } => {
                 let factory = open_existing_storage(&storage).await?;
-                jobs::cmd_dead_letters_redrive(factory.jobs(), &factory.write_scope(), &ids).await
+                jobs::cmd_dead_letters_redrive(
+                    factory.dead_letter_queue(),
+                    &factory.write_scope(),
+                    &ids,
+                )
+                .await
             }
         }
     }

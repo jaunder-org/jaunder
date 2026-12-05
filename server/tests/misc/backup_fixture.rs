@@ -27,7 +27,8 @@ use axum::{
     body::Body,
     http::{HeaderMap, Request, StatusCode, header},
 };
-use storage::jobs::{FailureClass, Job, JobQueue, NewJob};
+use storage::jobs::{FailureClass, Job, NewJob};
+use storage::test_support::WholeJobQueue;
 use storage::test_support::{
     SeedRawPost, bury, confirmed_for, fp, job_selection, passkey_credential_fixture,
     seed_local_subscription,
@@ -394,7 +395,7 @@ pub async fn populate_backup_fixture(args: &StorageArgs) -> BackupFixtureIds {
         author,
     )
     .await;
-    seed_backup_jobs(factory.jobs(), factory.write_scope()).await;
+    seed_backup_jobs(factory.whole_job_queue(), factory.write_scope()).await;
     let system = install_system_backup_fixture(&factory, args).await;
     std::fs::write(args.storage_path.join("media").join("avatar.txt"), "media")
         .expect("write media");
@@ -446,7 +447,7 @@ fn fixture_job_instant() -> UtcInstant {
 
 /// Leaves a dead and a pending [`BackupLetter`] and a claimed [`BackupParcel`],
 /// so that a row carries each comparable instant of a job.
-async fn seed_backup_jobs(queue: Arc<dyn JobQueue>, write_scope: storage::WriteScope) {
+async fn seed_backup_jobs(queue: Arc<dyn WholeJobQueue>, write_scope: storage::WriteScope) {
     let now = fixture_job_instant();
     let letter = |subject: &str| {
         NewJob::new(&BackupLetter {
@@ -481,7 +482,7 @@ async fn seed_backup_jobs(queue: Arc<dyn JobQueue>, write_scope: storage::WriteS
 }
 
 /// The restored jobs' instants compare as they did where they were written.
-async fn assert_restored_jobs(queue: Arc<dyn JobQueue>) {
+async fn assert_restored_jobs(queue: Arc<dyn WholeJobQueue>) {
     let now = fixture_job_instant();
     let letters = [job_selection::<BackupLetter>()];
     let earlier = now.checked_sub(Duration::from_micros(1)).expect("instant");
@@ -955,7 +956,7 @@ pub async fn assert_backup_fixture_restored(args: &StorageArgs, ids: &BackupFixt
     assert_restored_public_post_and_passkey(factory.posts(), factory.passkeys(), ids).await;
     assert_restored_named_post(factory.posts(), ids).await;
     assert_restored_side_tables(factory.user_config(), factory.media(), args, ids).await;
-    assert_restored_jobs(factory.jobs()).await;
+    assert_restored_jobs(factory.whole_job_queue()).await;
     assert_restored_system_theme_content(factory.themes(), args, ids).await;
     assert_restored_system_theme_http(&factory, args, ids).await;
     reconcile_restored_system_theme_content(&factory, args, ids).await;

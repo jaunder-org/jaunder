@@ -3,7 +3,7 @@ use std::sync::Arc;
 use common::{ids::JobId, pagination::PageSize, time::UtcInstant};
 use storage::{
     WriteScope,
-    jobs::{self, JobDiagnostic, JobKind, JobQueue},
+    jobs::{self, DeadLetterQueue, JobDiagnostic, JobKind},
 };
 
 use super::support;
@@ -16,7 +16,7 @@ use crate::cli::DeadLetterCursor;
 ///
 /// Returns an error if the page cannot be read or serialized.
 pub(super) async fn dead_letter_page(
-    queue: &dyn JobQueue,
+    queue: &dyn DeadLetterQueue,
     kind: Option<JobKind>,
     cursor: Option<DeadLetterCursor<JobId>>,
     page_size: PageSize,
@@ -53,7 +53,7 @@ pub(super) async fn dead_letter_page(
 ///
 /// Returns an error if the selected jobs cannot be redriven.
 pub(super) async fn cmd_dead_letters_redrive(
-    queue: Arc<dyn JobQueue>,
+    queue: Arc<dyn DeadLetterQueue>,
     write_scope: &WriteScope,
     ids: &[JobId],
 ) -> anyhow::Result<()> {
@@ -88,7 +88,9 @@ struct DeadLetterOutput<'a> {
 
 #[cfg(test)]
 mod tests {
-    use storage::jobs::{DeadLetter, DeadLetterPage, FailureClass, JobAttempts, MockJobQueue};
+    use storage::jobs::{
+        DeadLetter, DeadLetterPage, FailureClass, JobAttempts, MockDeadLetterQueue,
+    };
 
     use super::*;
 
@@ -121,7 +123,7 @@ mod tests {
             terminal_at,
             id: 43.into(),
         };
-        let mut queue = MockJobQueue::new();
+        let mut queue = MockDeadLetterQueue::new();
         queue
             .expect_dead_letters()
             .withf(move |kind, cursor, _| kind.is_none() && *cursor == Some(resumed))

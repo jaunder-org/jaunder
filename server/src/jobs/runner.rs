@@ -13,8 +13,8 @@ use host::error::{self, ErrorClass, ErrorKind, SwallowedSource};
 use storage::{
     WriteScope, WriteScopeError,
     jobs::{
-        ClaimedJob, Failure, FailureClass, JobAttempts, JobError, JobKind, JobQueue, JobVersion,
-        Requeued, Selection,
+        ClaimedJob, Failure, FailureClass, JobAttempts, JobError, JobKind, JobVersion, Requeued,
+        RunnerQueue, Selection,
     },
 };
 use tokio::time::{self, Instant};
@@ -100,7 +100,7 @@ struct Kind {
 
 /// Claims jobs of the registered kinds and runs them.
 pub struct JobRunner {
-    queue: Arc<dyn JobQueue>,
+    queue: Arc<dyn RunnerQueue>,
     write_scope: WriteScope,
     clock: fn() -> UtcInstant,
     kinds: HashMap<JobKind, Kind>,
@@ -117,7 +117,7 @@ impl JobRunner {
     ///
     /// Returns an error if a kind has two handlers.
     pub fn new(
-        queue: Arc<dyn JobQueue>,
+        queue: Arc<dyn RunnerQueue>,
         write_scope: WriteScope,
         clock: fn() -> UtcInstant,
         registrations: Vec<Registration>,
@@ -383,7 +383,7 @@ mod tests {
     use rstest_reuse::*;
     use serde::{Deserialize, Serialize};
     use storage::{
-        jobs::{Job, JobDiagnostic, MockJobQueue, NewJob},
+        jobs::{Job, JobDiagnostic, MockRunnerQueue, NewJob},
         test_support::{
             Backend, backends, job_queue::Fixture, job_selection, mock_write_scope,
             write_scope_with_commit_acknowledgement_loss,
@@ -983,7 +983,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_poll_that_finds_no_work_opens_no_write_scope() {
-        let mut queue = MockJobQueue::new();
+        let mut queue = MockRunnerQueue::new();
         queue.expect_has_work().returning(|_, _, _| Ok(false));
         let runner =
             JobRunner::new(Arc::new(queue), mock_write_scope(), now, Vec::new()).expect("runner");
@@ -995,7 +995,7 @@ mod tests {
     fn a_runner_refuses_an_unusable_interval_or_a_second_handler() {
         let runner = |registrations| {
             JobRunner::new(
-                Arc::new(MockJobQueue::new()),
+                Arc::new(MockRunnerQueue::new()),
                 mock_write_scope(),
                 now,
                 registrations,

@@ -5,12 +5,18 @@ use super::{CloseablePool, TestEnv, run_confirmed};
 use crate::{
     WriteScope,
     jobs::{
-        ClaimedJob, Failure, Job, JobAttempts, JobError, JobKind, JobQueue, JobVersion, NewJob,
-        Selection,
+        ClaimedJob, DeadLetterQueue, Failure, Job, JobAttempts, JobError, JobKind, JobQueue,
+        JobVersion, NewJob, RunnerQueue, Selection,
     },
 };
 use common::{ids::JobId, time::UtcInstant};
 use std::{sync::Arc, time::Duration};
+
+/// The whole job queue, for a test that plays producer, runner and operator at
+/// once. Production code holds only the part its caller needs.
+pub trait WholeJobQueue: JobQueue + RunnerQueue + DeadLetterQueue {}
+
+impl<T: JobQueue + RunnerQueue + DeadLetterQueue + ?Sized> WholeJobQueue for T {}
 
 /// Selects jobs of type `J`, each of which gets three attempts.
 #[must_use]
@@ -25,7 +31,7 @@ pub fn job_selection<J: Job>() -> Selection {
 /// Leaves a dead letter of each of `jobs`, of type `J`, terminated at `now`, and
 /// returns their ids. No other job of that type may be due.
 pub async fn bury<J: Job>(
-    queue: Arc<dyn JobQueue>,
+    queue: Arc<dyn WholeJobQueue>,
     write_scope: &WriteScope,
     jobs: Vec<NewJob>,
     failure: Failure,
@@ -115,8 +121,8 @@ pub mod queue {
 
     use crate::{
         WriteScopeError, WriteTransaction,
-        jobs::{ClaimedJob, DeadLetter, Job, JobError, JobQueue, NewJob, Selection},
-        test_support::{Backend, TestEnv, confirmed},
+        jobs::{ClaimedJob, DeadLetter, Job, JobError, NewJob, Selection},
+        test_support::{Backend, TestEnv, WholeJobQueue, confirmed},
     };
 
     pub(crate) const LEASE: Duration = Duration::from_mins(5);
@@ -151,7 +157,7 @@ pub mod queue {
     /// own.
     pub struct Fixture {
         pub env: TestEnv,
-        pub queue: Arc<dyn JobQueue>,
+        pub queue: Arc<dyn WholeJobQueue>,
     }
 
     impl Fixture {

@@ -36,7 +36,8 @@ use storage::{
     FeedEventStorage, InstanceId, InviteStorage, MediaContentLocks, MediaManager, MediaStorage,
     PasswordResetStorage, PostMediaOwnership, PostStorage, PublisherStorage, SessionStorage,
     SiteConfigStorage, StorageRuntimeConfig, SubscriptionStorage, ThemeAssetManager, ThemeManager,
-    ThemeStorage, UserConfigStorage, UserStorage, WriteScope, jobs::JobQueue,
+    ThemeStorage, UserConfigStorage, UserStorage, WriteScope,
+    jobs::{DeadLetterQueue, RunnerQueue},
 };
 
 /// Focused storage handles minted once by the serve composition root.
@@ -58,7 +59,8 @@ struct ServeStorage {
     user_config: Arc<dyn UserConfigStorage>,
     feed_cache: Arc<dyn FeedCacheStorage>,
     feed_events: Arc<dyn FeedEventStorage>,
-    jobs: Arc<dyn JobQueue>,
+    runner_queue: Arc<dyn RunnerQueue>,
+    dead_letter_queue: Arc<dyn DeadLetterQueue>,
     publisher: Arc<dyn PublisherStorage>,
     themes: Arc<dyn ThemeStorage>,
     write_scope: WriteScope,
@@ -81,7 +83,8 @@ impl ServeStorage {
             user_config: factory.user_config(),
             feed_cache: factory.feed_cache(),
             feed_events: factory.feed_events(),
-            jobs: factory.jobs(),
+            runner_queue: factory.runner_queue(),
+            dead_letter_queue: factory.dead_letter_queue(),
             publisher: factory.publisher(),
             themes: factory.themes(),
             write_scope: factory.write_scope(),
@@ -544,7 +547,7 @@ fn feed_worker(
 /// Registers every kind of job this server runs. There is none yet.
 fn job_runner(dependencies: &ServeStorage, clock: fn() -> UtcInstant) -> anyhow::Result<JobRunner> {
     JobRunner::new(
-        Arc::clone(&dependencies.jobs),
+        Arc::clone(&dependencies.runner_queue),
         dependencies.write_scope.clone(),
         clock,
         Vec::new(),
@@ -796,7 +799,7 @@ fn prepare_background_worker_setup_from_dependencies(
     )
     .with_sessions(Arc::clone(&dependencies.sessions))
     .with_jobs(
-        Arc::clone(&dependencies.jobs),
+        Arc::clone(&dependencies.dead_letter_queue),
         dependencies.write_scope.clone(),
     );
     let websub_capture = capture.map(|paths| paths.websub.clone());
@@ -1639,7 +1642,7 @@ mod tests {
     /// A runner of no kinds.
     fn idle_job_runner() -> JobRunner {
         JobRunner::new(
-            Arc::new(storage::jobs::MockJobQueue::new()),
+            Arc::new(storage::jobs::MockRunnerQueue::new()),
             storage::test_support::mock_write_scope(),
             UtcInstant::now,
             Vec::new(),

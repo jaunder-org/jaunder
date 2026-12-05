@@ -329,8 +329,8 @@ bind/executor bounds — each store impl restates exactly the subset it uses
 ([ADR-0019](adr/0019-generic-storage-backend-via-dialect.md)). Span names are
 backend-agnostic (`storage.posts.*`) with `db.system` distinguishing the
 backend. Pure-SQL helpers shared by both dialects live in `storage/src/sql.rs`
-and `storage/src/helpers.rs`. `jobs.rs` holds the `JobQueue` trait and its
-types.
+and `storage/src/helpers.rs`. `jobs.rs` holds the `JobQueue`, `RunnerQueue` and
+`DeadLetterQueue` traits and their types.
 
 Backup is the deliberate exception to the dedup: `storage/src/sqlite/backup.rs`
 and `storage/src/postgres/backup.rs` are kept as separate implementations
@@ -354,7 +354,9 @@ value. Services (mailer, WebSub client, background workers, and the media
 manager) are constructed in `server` and injected per-consumer as constructor
 parameters. No heterogeneous dependency holder crosses from composition into a
 runtime subsystem ([ADR-0016](adr/0016-dependency-injection-and-appstate.md)).
-It also mints the `Arc<dyn JobQueue>`.
+It also mints the job queue's three handles: `JobQueue` for producers,
+`RunnerQueue` for the runner and `DeadLetterQueue` for operators and
+maintenance.
 
 The web layer takes dependencies per-trait via Leptos context and receives
 `WriteScope` and `MediaContentLocks` as separate context values.
@@ -600,11 +602,14 @@ No kind is registered yet. The feed worker and `feed_events` are a separate
 mechanism, and whether other work adopts this one is open
 ([#2218](https://github.com/jaunder-org/jaunder/issues/2218)).
 
-**Queue.** `storage/src/jobs.rs` owns the `jobs` table, its `JobQueue` trait and
-the types producers name. A Job is stored as JSON under its kind and payload
-version, with an optional key and expiry. A row is pending, claimed or dead; a
-finished Job is deleted. Every write takes the caller's `WriteTransaction`, so a
-producer enqueues in the transaction of its own mutation
+**Queue.** `storage/src/jobs.rs` owns the `jobs` table, the types producers
+name, and one trait per caller: producers enqueue through `JobQueue`, the runner
+claims and settles through `RunnerQueue`, and operators and maintenance redrive
+and prune dead letters through `DeadLetterQueue`. A Job is stored as JSON under
+its kind and payload version, with an optional key and expiry. A row is pending,
+claimed or dead; a finished Job is deleted. Every write takes the caller's
+`WriteTransaction`, so a producer enqueues in the transaction of its own
+mutation
 ([ADR-0164](adr/0164-structural-write-scopes-and-mutation-outcomes.md)). A claim
 is fenced by the row's claim count, which only rises: once replaced, it can
 neither complete, retry nor dead-letter the Job. Delivery is at-least-once. A
@@ -753,16 +758,17 @@ Details in the testing section.
   ([structural write scopes and mutation outcomes](adr/0164-structural-write-scopes-and-mutation-outcomes.md)).
   Its explicit `run` boundary supplies a sealed mutable `WriteTransaction`
   capability, never storage lookup or arbitrary SQL. The closed audited
-  application surface has exactly 109 declarations: Audience (5), Email
-  Verification (2), Feed Cache (2), Feed Event (12), Invite (2), Job (7), Media
-  (2), Password Reset (2), Passkey (11), Post (12), Publisher (5), Session (5),
-  Site Config (11), Subscription (2), User Config (2), Theme (22), and User (5).
-  Theme Copy and editor Save include audited source validation
-  (`validate_system_copy_source`), coherent saved-source and serialized
-  selection reads (`copy_snapshot`, `selection_for_update`), and atomic
-  automatic-name, quota and draft creation (`create_theme_automatic`) in the
-  caller's scope. Cross-store account mutations compose these capability-taking
-  primitives as storage-owned functions
+  application surface has exactly 109 declarations: Audience (5), Dead Letter
+  Queue (2), Email Verification (2), Feed Cache (2), Feed Event (12), Invite
+  (2), Job Queue (1), Media (2), Password Reset (2), Passkey (11), Post (12),
+  Publisher (5), Runner Queue (4), Session (5), Site Config (11), Subscription
+  (2), User Config (2), Theme (22), and User (5). Theme Copy and editor Save
+  include audited source validation (`validate_system_copy_source`), coherent
+  saved-source and serialized selection reads (`copy_snapshot`,
+  `selection_for_update`), and atomic automatic-name, quota and draft creation
+  (`create_theme_automatic`) in the caller's scope. Cross-store account
+  mutations compose these capability-taking primitives as storage-owned
+  functions
   ([account mutations compose storage primitives](adr/0166-account-mutations-compose-storage-primitives.md)).
   Each declaration takes `&mut WriteTransaction`; there are no pool-backed,
   auto-committing, standalone, or compatibility mutation paths. The structural

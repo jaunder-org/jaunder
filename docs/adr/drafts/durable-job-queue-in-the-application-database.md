@@ -29,9 +29,13 @@ add.
   application database, on both backends. Each Job has a kind, a payload
   version, a JSON payload, an optional key and an optional expiry. A finished
   Job is deleted; a Job that fails for good becomes a dead letter.
-- **Queue trait.** `JobQueue` (`storage/src/jobs.rs`) is the only way to write
-  to the table. Every method takes the caller's `WriteTransaction`. It is not
-  designed to be swapped for another store.
+- **Queue traits.** Three traits in `storage/src/jobs.rs` are the only way to
+  write to the table, one per caller: producers enqueue through `JobQueue`, the
+  runner claims and settles through `RunnerQueue`, and operators and maintenance
+  redrive and prune through `DeadLetterQueue`. A caller holds only its own, so a
+  producer cannot claim a Job. One store implements all three. Every write takes
+  the caller's `WriteTransaction`. The store is not designed to be swapped for
+  another.
 - **Delivery.** Delivery is at-least-once, so a handler must tolerate running
   twice.
 - **Claims and keys.**
@@ -107,8 +111,8 @@ add.
   and versions it cannot handle, and leaves them for a build that can.
 - The audited write surface of
   [ADR-0164](../0164-structural-write-scopes-and-mutation-outcomes.md) grows
-  from 102 to 109 methods, the seven on `JobQueue`: Job (7). A handler receives
-  no transaction of the runner's.
+  from 102 to 109 methods: Dead Letter Queue (2), Job Queue (1) and Runner Queue
+  (4). A handler receives no transaction of the runner's.
 - Dead letters join the transient surfaces of
   [ADR-0167](../0167-bounded-transient-data-retention.md). Database maintenance
   deletes them seven days after they terminate, against the same frozen instant,

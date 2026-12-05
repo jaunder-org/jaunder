@@ -18,7 +18,7 @@ use host::{
 };
 use storage::{
     EmailVerificationStorage, FeedEventStorage, InviteStorage, PasskeyStorage,
-    PasswordResetStorage, SessionStorage, WriteScope, jobs::JobQueue,
+    PasswordResetStorage, SessionStorage, WriteScope, jobs::DeadLetterQueue,
 };
 use tokio::time::Instant;
 
@@ -35,7 +35,7 @@ pub(crate) struct DatabaseMaintenance {
     feed_events: Arc<dyn FeedEventStorage>,
     passkeys: Option<(Arc<dyn PasskeyStorage>, WriteScope)>,
     sessions: Option<Arc<dyn SessionStorage>>,
-    jobs: Option<(Arc<dyn JobQueue>, WriteScope)>,
+    jobs: Option<(Arc<dyn DeadLetterQueue>, WriteScope)>,
 }
 
 impl DatabaseMaintenance {
@@ -76,7 +76,11 @@ impl DatabaseMaintenance {
 
     /// Adds job dead-letter retention at the production composition root.
     #[must_use]
-    pub(crate) fn with_jobs(mut self, jobs: Arc<dyn JobQueue>, write_scope: WriteScope) -> Self {
+    pub(crate) fn with_jobs(
+        mut self,
+        jobs: Arc<dyn DeadLetterQueue>,
+        write_scope: WriteScope,
+    ) -> Self {
         self.jobs = Some((jobs, write_scope));
         self
     }
@@ -188,7 +192,7 @@ fn confirmed_passkey_prune(outcome: &MutationOutcome<u64>) -> Result<u64, sqlx::
 /// Deletes every dead letter past retention in one write scope. Its error says
 /// no more than that, as with Sessions: a diagnostic can quote a payload or a key.
 async fn prune_jobs(
-    jobs: &Arc<dyn JobQueue>,
+    jobs: &Arc<dyn DeadLetterQueue>,
     write_scope: &WriteScope,
     now: UtcInstant,
 ) -> Result<u64, std::io::Error> {

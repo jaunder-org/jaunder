@@ -758,7 +758,7 @@ async fn jobs_dispatch_lists_and_redrives_the_exact_selection(#[case] backend: B
         .expect("open initialized database");
     let now = UtcInstant::now();
     let ids = bury::<Letter>(
-        factory.jobs(),
+        factory.whole_job_queue(),
         &factory.write_scope(),
         vec![letter("a"), letter("b")],
         FailureClass::Rejected.into(),
@@ -766,7 +766,7 @@ async fn jobs_dispatch_lists_and_redrives_the_exact_selection(#[case] backend: B
     )
     .await;
     let dead = async || {
-        let queue = factory.jobs();
+        let queue = factory.whole_job_queue();
         let page = queue.dead_letters(None, None, PageSize::default()).await;
         let jobs = page.expect("inspect dead letters").jobs;
         jobs.iter().map(|job| job.id).collect::<Vec<_>>()

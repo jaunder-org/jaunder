@@ -467,7 +467,12 @@ pub struct DeadLetterPage {
     pub next_cursor: Option<DeadLetterCursor>,
 }
 
-/// The durable queue. A caller must roll back its transaction on any error.
+/// The durable queue as a producer sees it. A caller must roll back its
+/// transaction on any error.
+///
+/// The queue is split by caller: producers enqueue here, the runner claims and
+/// settles through [`RunnerQueue`], and operators and maintenance tend dead
+/// letters through [`DeadLetterQueue`]. One store implements all three.
 #[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
 #[async_trait]
 pub trait JobQueue: Send + Sync {
@@ -480,7 +485,13 @@ pub trait JobQueue: Send + Sync {
         jobs: Vec<NewJob>,
         now: UtcInstant,
     ) -> Result<(), JobError>;
+}
 
+/// The durable queue as the runner sees it: claiming jobs and settling them. A
+/// caller must roll back its transaction on any error.
+#[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
+#[async_trait]
+pub trait RunnerQueue: Send + Sync {
     /// Whether [`claim`](Self::claim) with the same arguments, and room for a
     /// job, has anything to do.
     async fn has_work(
@@ -533,7 +544,13 @@ pub trait JobQueue: Send + Sync {
         failure: Failure,
         now: UtcInstant,
     ) -> Result<(), JobError>;
+}
 
+/// The durable queue's dead letters, as operators and maintenance tend them. A
+/// caller must roll back its transaction on any error.
+#[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
+#[async_trait]
+pub trait DeadLetterQueue: Send + Sync {
     /// Replaces exact dead letters by new jobs, pending and due at `now`, or none
     /// of them. Each must be a retained, unexpired dead letter whose key has no
     /// pending or claimed job.
@@ -571,7 +588,8 @@ pub(crate) trait JobDialect: Backend {
     const KEY_ORDER: &'static str;
 }
 
-/// Generic [`JobQueue`] backed by any [`JobDialect`] database.
+/// Generic [`JobQueue`], [`RunnerQueue`] and [`DeadLetterQueue`] backed by any
+/// [`JobDialect`] database.
 pub(crate) struct JobStore<DB: Database> {
     pool: Pool<DB>,
 }
@@ -582,7 +600,7 @@ impl<DB: Database> JobStore<DB> {
     }
 }
 
-/// One claimed row, as [`JobQueue::claim`] reads it.
+/// One claimed row, as [`RunnerQueue::claim`] reads it.
 #[derive(Debug, FromRow)]
 pub(crate) struct ClaimedRow {
     id: JobId,
@@ -653,8 +671,8 @@ impl ClaimTime {
     }
 }
 
-/// A condition on one `jobs` row of a selected kind. [`JobQueue::has_work`] and
-/// [`JobQueue::claim`] are built from the same conditions, so they agree.
+/// A condition on one `jobs` row of a selected kind. [`RunnerQueue::has_work`] and
+/// [`RunnerQueue::claim`] are built from the same conditions, so they agree.
 #[derive(Clone, Copy)]
 enum Condition {
     /// It is lapsed, and expired or out of attempts.
@@ -936,22 +954,13 @@ where
 impl<DB> JobQueue for JobStore<DB>
 where
     DB: JobDialect,
-    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
     for<'q> String: Encode<'q, DB> + Type<DB>,
     for<'q> i32: Encode<'q, DB> + Type<DB>,
-    for<'q> i64: Encode<'q, DB> + Type<DB>,
     for<'q> UtcInstant: Encode<'q, DB> + Type<DB>,
     for<'q> Option<StoredJobKey>: Encode<'q, DB>,
     for<'q> Option<UtcInstant>: Encode<'q, DB>,
-    for<'q> Option<FailureClass>: Encode<'q, DB>,
-    for<'q> Option<JobDiagnostic>: Encode<'q, DB>,
-    for<'c> &'c Pool<DB>: Executor<'c, Database = DB>,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
     DB::Arguments: sqlx::IntoArguments<DB>,
-    ClaimedRow: for<'r> FromRow<'r, DB::Row>,
-    DeadLetterRow: for<'r> FromRow<'r, DB::Row>,
-    (JobId,): for<'r> FromRow<'r, DB::Row>,
-    (Exists,): for<'r> FromRow<'r, DB::Row>,
 {
     #[tracing::instrument(
         name = "storage.jobs.enqueue_many",
@@ -998,7 +1007,28 @@ where
         }
         Ok(())
     }
+}
 
+#[async_trait]
+impl<DB> RunnerQueue for JobStore<DB>
+where
+    DB: JobDialect,
+    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
+    for<'q> String: Encode<'q, DB> + Type<DB>,
+    for<'q> i32: Encode<'q, DB> + Type<DB>,
+    for<'q> i64: Encode<'q, DB> + Type<DB>,
+    for<'q> UtcInstant: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<StoredJobKey>: Encode<'q, DB>,
+    for<'q> Option<UtcInstant>: Encode<'q, DB>,
+    for<'q> Option<FailureClass>: Encode<'q, DB>,
+    for<'q> Option<JobDiagnostic>: Encode<'q, DB>,
+    for<'c> &'c Pool<DB>: Executor<'c, Database = DB>,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: sqlx::IntoArguments<DB>,
+    ClaimedRow: for<'r> FromRow<'r, DB::Row>,
+    (JobId,): for<'r> FromRow<'r, DB::Row>,
+    (Exists,): for<'r> FromRow<'r, DB::Row>,
+{
     #[tracing::instrument(
         name = "storage.jobs.has_work",
         skip_all,
@@ -1184,7 +1214,28 @@ where
         let connection = DB::write_connection(transaction)?;
         Self::bury_claimed(connection, job, failure, now).await
     }
+}
 
+#[async_trait]
+impl<DB> DeadLetterQueue for JobStore<DB>
+where
+    DB: JobDialect,
+    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
+    for<'q> String: Encode<'q, DB> + Type<DB>,
+    for<'q> i32: Encode<'q, DB> + Type<DB>,
+    for<'q> i64: Encode<'q, DB> + Type<DB>,
+    for<'q> UtcInstant: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<StoredJobKey>: Encode<'q, DB>,
+    for<'q> Option<UtcInstant>: Encode<'q, DB>,
+    for<'q> Option<FailureClass>: Encode<'q, DB>,
+    for<'q> Option<JobDiagnostic>: Encode<'q, DB>,
+    for<'c> &'c Pool<DB>: Executor<'c, Database = DB>,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: sqlx::IntoArguments<DB>,
+    DeadLetterRow: for<'r> FromRow<'r, DB::Row>,
+    (JobId,): for<'r> FromRow<'r, DB::Row>,
+    (Exists,): for<'r> FromRow<'r, DB::Row>,
+{
     #[tracing::instrument(
         name = "storage.jobs.redrive",
         skip_all,
@@ -1383,6 +1434,52 @@ mod tests {
 
         jobs.complete(&job).await.unwrap();
         assert_eq!(jobs.stored().await, 0);
+    }
+
+    /// Producers, the runner and operators each receive their own handle from
+    /// the factory, and all three act on one queue.
+    #[apply(backends)]
+    #[tokio::test]
+    async fn the_factorys_three_handles_share_one_queue(#[case] backend: Backend) {
+        let jobs = Fixture::new(backend).await;
+        let (producer, runner, operator) = jobs.env.job_queue_parts();
+        let selection = vec![job_selection::<Letter>()];
+        jobs.run(Box::new(move |transaction| {
+            Box::pin(async move {
+                producer
+                    .enqueue_many(transaction, vec![letter(SECRET)], at(0))
+                    .await
+            })
+        }))
+        .await
+        .unwrap();
+        assert!(runner.has_work(&selection, LEASE, at(0)).await.unwrap());
+
+        let buried = jobs
+            .run(Box::new(move |transaction| {
+                Box::pin(async move {
+                    let claimed = runner
+                        .claim(transaction, &selection, 1, LEASE, at(0))
+                        .await?;
+                    let failure = Failure::from(FailureClass::Rejected);
+                    runner
+                        .dead_letter(transaction, &claimed[0], failure, at(0))
+                        .await?;
+                    Ok::<_, JobError>(vec![claimed[0].id()])
+                })
+            }))
+            .await
+            .unwrap();
+        let page = operator.dead_letters(None, None, PageSize::default()).await;
+        let dead: Vec<JobId> = page.unwrap().jobs.iter().map(|job| job.id).collect();
+        assert_eq!(dead, buried);
+
+        jobs.run(Box::new(move |transaction| {
+            Box::pin(async move { operator.redrive(transaction, &buried, at(1)).await })
+        }))
+        .await
+        .unwrap();
+        assert_eq!(recipient(&jobs.claim_letter(at(1)).await), SECRET);
     }
 
     #[apply(backends)]
