@@ -147,9 +147,9 @@ proof, raw/default writes, strict absent-trigger restore, actual same-schema
 restores both directions, PG infinity/endpoints/precision and historical Org
 marker/publication round trips.
 
-## Addendum (2026-11-30): the backup population extended to jobs (#2227)
+## Addendum (2026-11-30): the backup population extended to the job queue (#2227)
 
-The durable job queue added a `jobs` table whose `next_attempt_at`,
+The durable job queue added a `job_queue` table whose `next_attempt_at`,
 `claimed_at`, `expires_at`, `terminal_at` and `created_at` columns SQL compares.
 Those columns joined the portable backup population of this decision: export
 wrote a PostgreSQL cell in the canonical fixed-nine form and restore refused a
@@ -159,9 +159,9 @@ compared correctly.
 They did not join the closed population in the table above. That set is what
 `normalize_comparable_instants_v1` rewrites and what the fixed triggers and
 constraints must match exactly, so adding a table to it would have made every
-database that had completed the operation refuse to open. `jobs` had no legacy
-cells to normalize: typed `UtcInstant` binds were its only writers from its
-first migration. Current state: [Storage](../ARCHITECTURE.md#storage).
+database that had completed the operation refuse to open. `job_queue` had no
+legacy cells to normalize: typed `UtcInstant` binds were its only writers from
+its first migration. Current state: [Storage](../ARCHITECTURE.md#storage).
 
 <!--
 Shipping an ADR includes updating docs/ARCHITECTURE.md (and CONTEXT.md when

@@ -4,13 +4,16 @@
 use super::{CloseablePool, TestEnv, run_confirmed};
 use crate::{
     WriteScope,
-    jobs::{
+    job_queue::{
         ClaimedJob, DeadLetterQueue, Failure, Job, JobAttempts, JobError, JobKind, JobQueue,
         JobVersion, NewJob, RunnerQueue, Selection,
     },
 };
 use common::{ids::JobId, time::UtcInstant};
 use std::{sync::Arc, time::Duration};
+
+#[cfg(any(test, feature = "test-utils"))]
+pub use queue::*;
 
 /// The whole job queue, for a test that plays producer, runner and operator at
 /// once. Production code holds only the part its caller needs.
@@ -78,7 +81,7 @@ pub async fn fail_job_writes(env: &TestEnv, write: JobWrite) {
     };
     let statements = match pool {
         CloseablePool::Sqlite(_) => vec![format!(
-            "CREATE TRIGGER fail_job_writes AFTER {event} ON jobs BEGIN {fail} END"
+            "CREATE TRIGGER fail_job_writes AFTER {event} ON job_queue BEGIN {fail} END"
         )],
         CloseablePool::Postgres(_) => vec![
             format!(
@@ -86,7 +89,7 @@ pub async fn fail_job_writes(env: &TestEnv, write: JobWrite) {
                  $$ BEGIN {fail} RETURN NULL; END $$"
             ),
             format!(
-                "CREATE TRIGGER fail_job_writes AFTER {event} ON jobs \
+                "CREATE TRIGGER fail_job_writes AFTER {event} ON job_queue \
                  FOR EACH ROW EXECUTE FUNCTION fail_job_writes()"
             ),
         ],
@@ -105,7 +108,7 @@ pub async fn fail_job_writes(env: &TestEnv, write: JobWrite) {
 pub async fn mend_job_writes(env: &TestEnv) {
     let mend = match env.base.pool() {
         CloseablePool::Sqlite(_) => "DROP TRIGGER fail_job_writes",
-        CloseablePool::Postgres(_) => "DROP TRIGGER fail_job_writes ON jobs",
+        CloseablePool::Postgres(_) => "DROP TRIGGER fail_job_writes ON job_queue",
     };
     env.execute_raw_sql(mend).await;
 }
@@ -121,7 +124,7 @@ pub mod queue {
 
     use crate::{
         WriteScopeError, WriteTransaction,
-        jobs::{ClaimedJob, DeadLetter, Job, JobError, NewJob, Selection},
+        job_queue::{ClaimedJob, DeadLetter, Job, JobError, NewJob, Selection},
         test_support::{Backend, TestEnv, WholeJobQueue, confirmed},
     };
 
@@ -163,7 +166,7 @@ pub mod queue {
     impl Fixture {
         pub async fn new(backend: Backend) -> Self {
             let env = backend.setup().await;
-            let queue = env.jobs();
+            let queue = env.job_queue();
             Self { env, queue }
         }
 
@@ -248,7 +251,7 @@ pub mod queue {
             self.env
                 .base
                 .pool()
-                .scalar_i64("SELECT COUNT(*) FROM jobs")
+                .scalar_i64("SELECT COUNT(*) FROM job_queue")
                 .await
                 .unwrap()
         }
@@ -268,7 +271,7 @@ pub mod queue {
         use super::{Fixture, LEASE, Letter, Operation, letter};
         use crate::{
             WriteScopeError,
-            jobs::{
+            job_queue::{
                 ClaimedJob, Failure, FailureClass, Job, JobError, JobRedriveError, NewJob, Requeued,
             },
             test_support::{bury, job_selection},

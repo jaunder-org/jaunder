@@ -50,7 +50,7 @@ impl Cli {
                 "smtp-test",
                 "backup",
                 "websub",
-                "jobs",
+                "job-queue",
             ];
             if !self.command[0]
                 .to_str()

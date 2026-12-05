@@ -22,7 +22,7 @@ pub use feed_cache::PostgresFeedCacheStorage;
 mod feed_events;
 pub use feed_events::PostgresFeedEventStorage;
 
-mod jobs;
+mod job_queue;
 
 mod password_resets;
 pub use password_resets::PostgresPasswordResetStorage;

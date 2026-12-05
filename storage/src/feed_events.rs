@@ -27,7 +27,7 @@ use crate::{
     WriteTransaction,
     backend::Backend,
     helpers,
-    jobs::JobDiagnostic,
+    job_queue::JobDiagnostic,
     sql::{QueryBuilderStorageExt, QueryStorageExt, SET_OPERATION_BIND_BATCH},
 };
 

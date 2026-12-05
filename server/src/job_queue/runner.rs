@@ -12,7 +12,7 @@ use futures_util::FutureExt;
 use host::error::{self, ErrorClass, ErrorKind, SwallowedSource};
 use storage::{
     WriteScope, WriteScopeError,
-    jobs::{
+    job_queue::{
         ClaimedJob, Failure, FailureClass, JobAttempts, JobError, JobKind, JobVersion, Requeued,
         RunnerQueue, Selection,
     },
@@ -151,7 +151,7 @@ impl JobRunner {
         let runner = Arc::new(self);
         let polling = Arc::clone(&runner);
         let poll = ScheduledWorkerGuard::spawn(
-            "server.jobs.run",
+            "server.job_queue.run",
             scheduled_worker::every(Instant::now() + interval, interval),
             move || {
                 let runner = Arc::clone(&polling);
@@ -167,7 +167,7 @@ impl JobRunner {
             report(
                 ErrorKind::Storage,
                 ErrorClass::Transient,
-                "server.jobs.claim",
+                "server.job_queue.claim",
             );
             return;
         };
@@ -238,7 +238,11 @@ impl JobRunner {
             Ok(Ok(performed)) => performed,
             Ok(Err(_elapsed)) => Err(FailureClass::Deadline.into()),
             Err(_panic) => {
-                report(ErrorKind::Internal, ErrorClass::Bug, "server.jobs.perform");
+                report(
+                    ErrorKind::Internal,
+                    ErrorClass::Bug,
+                    "server.job_queue.perform",
+                );
                 Err(FailureClass::Panic.into())
             }
         }
@@ -264,7 +268,7 @@ impl JobRunner {
                     report(
                         ErrorKind::Storage,
                         ErrorClass::Transient,
-                        "server.jobs.complete",
+                        "server.job_queue.complete",
                     );
                     FailureClass::Storage.diagnosed(error)
                 }
@@ -325,7 +329,7 @@ impl JobRunner {
                 report(
                     ErrorKind::Storage,
                     ErrorClass::Transient,
-                    "server.jobs.give_back",
+                    "server.job_queue.give_back",
                 );
                 return;
             }
@@ -383,7 +387,7 @@ mod tests {
     use rstest_reuse::*;
     use serde::{Deserialize, Serialize};
     use storage::{
-        jobs::{Job, JobDiagnostic, MockRunnerQueue, NewJob},
+        job_queue::{Job, JobDiagnostic, MockRunnerQueue, NewJob},
         test_support::{
             Backend, backends, job_queue::Fixture, job_selection, mock_write_scope,
             write_scope_with_commit_acknowledgement_loss,
@@ -787,7 +791,7 @@ mod tests {
         harness.enqueue(keyed_greeting()).await;
         let job = harness.claim_one().await;
         let pool = harness.jobs.env.base.pool();
-        pool.execute("UPDATE jobs SET claims = claims + 1")
+        pool.execute("UPDATE job_queue SET claims = claims + 1")
             .await
             .expect("replace the claim");
         harness.runner.run(job).await;
@@ -796,7 +800,7 @@ mod tests {
         assert_eq!(*harness.events(), noted);
         let signal = ended(1, "claim_lost", fails.then_some("transient"));
         assert_eq!(harness.signals(), [signal]);
-        let unsettled = "SELECT COUNT(*) FROM jobs WHERE status = 'claimed' AND attempts = 1";
+        let unsettled = "SELECT COUNT(*) FROM job_queue WHERE status = 'claimed' AND attempts = 1";
         assert_eq!(harness.count(unsettled).await, 1);
         assert_eq!(harness.jobs.stored().await, 1);
     }
@@ -825,9 +829,9 @@ mod tests {
 
         let trace = harness.trace();
         for context in [
-            "server.jobs.complete",
-            "server.jobs.give_back",
-            "server.jobs.claim",
+            "server.job_queue.complete",
+            "server.job_queue.give_back",
+            "server.job_queue.claim",
         ] {
             let reported = format!(r#""error.context":"{context}""#);
             assert_eq!(trace.matches(&reported).count(), 1, "{trace}");
@@ -879,7 +883,7 @@ mod tests {
         if waits {
             assert_eq!(harness.signals(), [ended(1, "retried", Some("deadline"))]);
             assert!(harness.is_due::<Greeting>(after(FIRST)).await);
-            let failed = "SELECT COUNT(*) FROM jobs WHERE status = 'pending' \
+            let failed = "SELECT COUNT(*) FROM job_queue WHERE status = 'pending' \
                           AND failure = 'deadline' AND attempts = 1";
             assert_eq!(harness.count(failed).await, 1);
         } else {
@@ -895,7 +899,7 @@ mod tests {
         for panics in 1..=2 {
             harness.enqueue_greeting().await;
             harness.work().await;
-            let failed = "SELECT COUNT(*) FROM jobs WHERE status = 'pending' \
+            let failed = "SELECT COUNT(*) FROM job_queue WHERE status = 'pending' \
                           AND failure = 'panic' AND attempts = 1";
             assert_eq!(harness.count(failed).await, panics);
         }
@@ -903,7 +907,7 @@ mod tests {
         assert!(!harness.is_due::<Greeting>(now()).await);
         assert!(harness.is_due::<Greeting>(after(FIRST)).await);
         let trace = harness.trace();
-        let reported = r#""error.context":"server.jobs.perform""#;
+        let reported = r#""error.context":"server.job_queue.perform""#;
         assert_eq!(trace.matches(reported).count(), 2, "{trace}");
         for hidden in ["secret", "Ada"] {
             assert!(!trace.contains(hidden), "{trace}");
@@ -932,7 +936,7 @@ mod tests {
     async fn no_more_jobs_run_at_once_than_the_concurrency(#[case] backend: Backend) {
         let harness = Harness::new(backend).await;
         let runner = &harness.runner;
-        let pending = "SELECT COUNT(*) FROM jobs WHERE status = 'pending'";
+        let pending = "SELECT COUNT(*) FROM job_queue WHERE status = 'pending'";
         harness.close();
         for _ in 0..=CONCURRENCY {
             harness.enqueue_greeting().await;

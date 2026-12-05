@@ -27,7 +27,7 @@ use axum::{
     body::Body,
     http::{HeaderMap, Request, StatusCode, header},
 };
-use storage::jobs::{FailureClass, Job, NewJob};
+use storage::job_queue::{FailureClass, Job, NewJob};
 use storage::test_support::WholeJobQueue;
 use storage::test_support::{
     SeedRawPost, bury, confirmed_for, fp, job_selection, passkey_credential_fixture,

@@ -1,51 +1,7 @@
-//! The durable background job queue and the vocabulary its producers and runner
-//! share.
-//!
-//! A job is a [`Job`] value stored as JSON under its kind and payload version. A
-//! row is `pending`, `claimed` or `dead`; a finished job is deleted. Every write
-//! joins the caller's [`WriteTransaction`], and the caller passes the time.
-//!
-//! - **Fence.** A claim is the row id plus the row's claim count, which every
-//!   claim raises and nothing lowers. Settling a job whose claim has been
-//!   replaced returns [`JobError::ClaimLost`] and changes nothing.
-//! - **Key.** A kind has at most one pending and one dead job per key, which
-//!   partial unique indexes enforce, and runs at most one job per key at a time.
-//!   Jobs without a key are independent.
-//! - **Attempts** are counted when a job is claimed, so one that kills the
-//!   process exhausts its budget.
-//! - **Kind and version.** A claim touches only the kinds and payload versions it
-//!   names. Other jobs stay as they are, expired or not, with one exception: a
-//!   lapsed job of another version of a named kind is deleted when a newer one
-//!   with its key is pending.
-//!
-//! **One job of a key at a time.** No lock guards a key. A job becomes claimed
-//! only from pending, and a pending job is neither claimed nor buried while a job
-//! with its key is claimed. On `PostgreSQL` an enqueue that meets the pending row
-//! a claim is taking waits for that claim to end, because the unique index's
-//! check waits for the row's updater. So a claim that sees the newer pending job
-//! also sees the claimed one. Only a lapsed claim lets two attempts overlap, and
-//! the fence stops the older one settling.
-//!
-//! **Changing status.** A claim and a burial update the row in place. A burial
-//! holds its row, deletes the key's dead letter, then makes the row dead; no
-//! other burial of that key can be under way, so it meets no other dead letter.
-//! A retry deletes its row and inserts it again as pending, and a redrive inserts
-//! a pending copy, each `ON CONFLICT`: meeting a pending job of its key, it waits
-//! for that job's writer and then gives way instead of failing the caller's
-//! transaction.
-//!
-//! **Waiting**, on `PostgreSQL`, cannot form a cycle among the queue's own
-//! operations. A claim, a redrive's take of its dead letters and a prune pass
-//! over held rows. An enqueue or a redrive waits only for pending places, which
-//! both take in (kind, key) byte order. Settling waits for the claimed row
-//! before anything else; a burial then waits only for its key's dead letter. A
-//! transaction that calls several operations must keep to the same order.
-//!
-//! A payload or key can name a person or carry a secret, and so can a failure's
-//! diagnostic, which may quote either or a remote reply. None of them is ever
-//! traced, and their types redact `Debug`.
+//! The job queue's SQL, shared by both backends. The rules it keeps are in the
+//! [parent module](super).
 
-use std::{collections::BTreeMap, fmt, str::FromStr, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use async_trait::async_trait;
 use common::{
@@ -53,530 +9,20 @@ use common::{
     pagination::{PageSize, RowLimit},
     time::UtcInstant,
 };
-use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{Database, Encode, Executor, FromRow, Pool, QueryBuilder, Type};
-use thiserror::Error;
 
+use super::{
+    ClaimedJob, DeadLetter, DeadLetterCursor, DeadLetterPage, DeadLetterQueue, Failure,
+    FailureClass, JobAttempts, JobClaims, JobDiagnostic, JobError, JobKind, JobQueue,
+    JobRedriveError, JobRedriveRejected, JobVersion, NewJob, Requeued, RunnerQueue, Selection,
+    StoredFailureClass, StoredJobKey, StoredJobPayload,
+};
 use crate::{
     WriteTransaction,
     backend::Backend,
     helpers,
     sql::{Exists, QueryBuilderStorageExt, SET_OPERATION_BIND_BATCH},
 };
-
-/// Work that can be stored and run later.
-pub trait Job: Serialize + DeserializeOwned + Send + Sync + 'static {
-    /// The stored name of this kind of work. It must not be blank.
-    const KIND: &'static str;
-    /// The stored payload's shape. A change that old payloads do not decode
-    /// under needs a new version.
-    const VERSION: u16;
-}
-
-/// The stored name of a kind of job. It is open text: a database can hold kinds
-/// that this build does not know.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, macros::StrNewtype)]
-pub struct JobKind(String);
-
-/// Error returned when a job kind is blank.
-#[derive(Debug, Error)]
-#[error("job kind must not be blank")]
-pub struct InvalidJobKind;
-
-impl FromStr for JobKind {
-    type Err = InvalidJobKind;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value.trim().is_empty() {
-            return Err(InvalidJobKind);
-        }
-        Ok(Self(value.to_owned()))
-    }
-}
-
-impl JobKind {
-    /// The kind of `J`.
-    #[must_use]
-    pub fn of<J: Job>() -> Self {
-        const { assert!(!J::KIND.trim_ascii().is_empty(), "job kind is blank") }
-        Self(J::KIND.to_owned())
-    }
-}
-
-/// The shape of a stored payload.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, macros::NumNewtype)]
-#[num_newtype(
-    inner = i32,
-    min = 0,
-    error = "job payload version must be a non-negative integer"
-)]
-pub struct JobVersion(i32);
-
-impl JobVersion {
-    /// The payload version of `J`.
-    #[must_use]
-    pub fn of<J: Job>() -> Self {
-        Self(i32::from(J::VERSION))
-    }
-}
-
-/// How many times a job has been started, or may be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, macros::NumNewtype)]
-#[num_newtype(
-    inner = i32,
-    min = 0,
-    error = "job attempts must be a non-negative integer"
-)]
-pub struct JobAttempts(i32);
-
-impl JobAttempts {
-    /// `count` attempts, or the largest number that can be stored.
-    #[must_use]
-    pub fn saturating(count: usize) -> Self {
-        Self(i32::try_from(count).unwrap_or(i32::MAX))
-    }
-}
-
-/// How many times a row has been claimed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, macros::SqlxBridge)]
-pub(crate) struct JobClaims(i64);
-
-/// Where a stored job is in its life. A finished job has no row.
-#[macros::text_enum(
-    sqlx,
-    error = InvalidJobStatus,
-    message = "job status must be \"pending\", \"claimed\", or \"dead\""
-)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[strum(serialize_all = "snake_case")]
-pub(crate) enum JobStatus {
-    Pending,
-    Claimed,
-    Dead,
-}
-
-/// Why an attempt, or a whole job, failed. The set is closed, and the class alone
-/// decides whether to retry and is all that metrics and traces carry; the text
-/// of a failure belongs in its [`JobDiagnostic`].
-#[macros::text_enum(
-    sqlx,
-    error = InvalidFailureClass,
-    message = "job failure must be a known failure class"
-)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::VariantArray)]
-#[strum(serialize_all = "snake_case")]
-pub enum FailureClass {
-    /// The attempt ran past its deadline.
-    Deadline,
-    /// The handler panicked.
-    Panic,
-    /// The database failed.
-    Storage,
-    /// Something in this server failed, such as rendering what the job sends.
-    Internal,
-    /// The site has no base URL.
-    MissingBaseUrl,
-    /// A remote system failed in a way that may pass.
-    Transient,
-    /// A remote system refused for good.
-    Rejected,
-    /// The instance is not configured for this work.
-    NotConfigured,
-    /// The stored payload is not a value of its kind and version.
-    UndecodablePayload,
-    /// The job's expiry passed before it could run.
-    Expired,
-    /// The last attempt started and never reported how it ended.
-    Exhausted,
-}
-
-impl FailureClass {
-    /// A failure of this class, explained by `detail`.
-    #[must_use]
-    pub fn diagnosed(self, detail: impl fmt::Display) -> Failure {
-        Failure {
-            class: self,
-            diagnostic: Some(JobDiagnostic::bounded(&detail.to_string())),
-        }
-    }
-}
-
-/// What an operator is told of a failure: free text that may quote a payload or
-/// a remote reply, such as an SMTP reply naming its recipient. It is stored with
-/// the job and never traced, logged or counted.
-#[derive(Clone, PartialEq, Eq, macros::SqlxBridge)]
-pub struct JobDiagnostic(String);
-
-impl JobDiagnostic {
-    /// `value`, cut to 1,024 characters with "…" in place of the rest.
-    #[must_use]
-    pub fn bounded(value: &str) -> Self {
-        const LIMIT: usize = 1_024;
-        if value.chars().count() <= LIMIT {
-            return Self(value.to_owned());
-        }
-        let prefix: String = value.chars().take(LIMIT - 1).collect();
-        Self(format!("{prefix}…"))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for JobDiagnostic {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("JobDiagnostic(redacted)")
-    }
-}
-
-/// A failure's class and, where there is one, its diagnostic.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Failure {
-    pub class: FailureClass,
-    pub diagnostic: Option<JobDiagnostic>,
-}
-
-impl From<FailureClass> for Failure {
-    fn from(class: FailureClass) -> Self {
-        Self {
-            class,
-            diagnostic: None,
-        }
-    }
-}
-
-impl Failure {
-    /// Whether another attempt would be pointless.
-    #[must_use]
-    pub fn is_terminal(&self) -> bool {
-        match self.class {
-            FailureClass::Deadline
-            | FailureClass::Panic
-            | FailureClass::Storage
-            | FailureClass::Internal
-            | FailureClass::MissingBaseUrl
-            | FailureClass::Transient => false,
-            FailureClass::Rejected
-            | FailureClass::NotConfigured
-            | FailureClass::UndecodablePayload
-            | FailureClass::Expired
-            | FailureClass::Exhausted => true,
-        }
-    }
-}
-
-/// A stored failure class, which a newer build may have added.
-#[derive(macros::SqlxBridge)]
-struct StoredFailureClass(String);
-
-/// A job's stored JSON.
-#[derive(Clone, macros::SqlxBridge)]
-pub(crate) struct StoredJobPayload(String);
-
-impl fmt::Debug for StoredJobPayload {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("StoredJobPayload(redacted)")
-    }
-}
-
-/// What makes two jobs of one kind the same work.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, macros::SqlxBridge)]
-pub(crate) struct StoredJobKey(String);
-
-impl fmt::Debug for StoredJobKey {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("StoredJobKey(redacted)")
-    }
-}
-
-/// A job value that has no JSON form. Serde's own error is dropped because it
-/// may quote the value.
-#[derive(Debug, Error)]
-#[error("a job could not be encoded")]
-pub struct UnencodableJob;
-
-/// A job ready to be enqueued.
-#[derive(Clone, Debug)]
-pub struct NewJob {
-    kind: JobKind,
-    version: JobVersion,
-    payload: StoredJobPayload,
-    key: Option<StoredJobKey>,
-    expires_at: Option<UtcInstant>,
-}
-
-impl NewJob {
-    /// Encodes `job`, with no key and no expiry.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`UnencodableJob`] when `job` has no JSON form.
-    pub fn new<J: Job>(job: &J) -> Result<Self, UnencodableJob> {
-        let payload = serde_json::to_string(job).map_err(|_| UnencodableJob)?;
-        Ok(Self {
-            kind: JobKind::of::<J>(),
-            version: JobVersion::of::<J>(),
-            payload: StoredJobPayload(payload),
-            key: None,
-            expires_at: None,
-        })
-    }
-
-    /// Makes this job the same work as any other of its kind with `key`.
-    #[must_use]
-    pub fn keyed(mut self, key: impl fmt::Display) -> Self {
-        self.key = Some(StoredJobKey(key.to_string()));
-        self
-    }
-
-    /// Stops this job from running at or after `expires_at`.
-    #[must_use]
-    pub fn expiring_at(mut self, expires_at: UtcInstant) -> Self {
-        self.expires_at = Some(expires_at);
-        self
-    }
-}
-
-/// What a runner can take of one kind.
-#[derive(Clone, Debug)]
-pub struct Selection {
-    pub kind: JobKind,
-    /// The one payload version handled.
-    pub version: JobVersion,
-    /// How many attempts a job of this kind gets.
-    pub attempt_budget: JobAttempts,
-}
-
-/// One claimed job, with the claim that fences it. It carries the whole row,
-/// which nothing changes while the claim holds, so that a retry can store it
-/// again.
-#[derive(Clone, Debug)]
-pub struct ClaimedJob {
-    id: JobId,
-    claims: JobClaims,
-    kind: JobKind,
-    version: JobVersion,
-    payload: StoredJobPayload,
-    key: Option<StoredJobKey>,
-    attempt: JobAttempts,
-    attempt_budget: JobAttempts,
-    expires_at: Option<UtcInstant>,
-    created_at: UtcInstant,
-}
-
-impl ClaimedJob {
-    #[must_use]
-    pub fn id(&self) -> JobId {
-        self.id
-    }
-
-    #[must_use]
-    pub fn kind(&self) -> &JobKind {
-        &self.kind
-    }
-
-    /// Which attempt this is, from one.
-    #[must_use]
-    pub fn attempt(&self) -> JobAttempts {
-        self.attempt
-    }
-
-    /// Reads the payload as a `J`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a terminal failure when the payload is not a `J`, diagnosed by
-    /// serde's error, which may quote the payload.
-    pub fn decode<J: Job>(&self) -> Result<J, Failure> {
-        serde_json::from_str(&self.payload.0)
-            .map_err(|error| FailureClass::UndecodablePayload.diagnosed(error))
-    }
-
-    /// Whether another attempt at `next_attempt_at` is out of the question.
-    fn is_spent_by(&self, next_attempt_at: UtcInstant) -> bool {
-        self.attempt >= self.attempt_budget
-            || self
-                .expires_at
-                .is_some_and(|expiry| expiry <= next_attempt_at)
-    }
-}
-
-/// Where an unfinished job went.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Requeued {
-    /// It waits for another attempt.
-    Pending,
-    /// A newer job with its key is pending, and has taken on the later wait.
-    Superseded,
-    /// It cannot run again.
-    DeadLettered,
-}
-
-/// Failure of a queue operation.
-#[derive(Debug, Error)]
-pub enum JobError {
-    #[error("database error: {0}")]
-    Db(#[from] sqlx::Error),
-    /// The claim has been replaced or settled, and nothing was changed.
-    #[error("the job's claim is no longer held")]
-    ClaimLost,
-}
-
-/// Failure while atomically redriving an exact operator selection.
-#[derive(Debug, Error)]
-pub enum JobRedriveError {
-    #[error("database error: {0}")]
-    Db(#[from] sqlx::Error),
-    #[error(transparent)]
-    Rejected(#[from] JobRedriveRejected),
-}
-
-/// Exact-ID redrive rejected.
-#[derive(Clone, Debug, PartialEq, Eq, Error)]
-#[error(
-    "one or more jobs are absent, expired, not dead-lettered, or have newer work under the same key"
-)]
-pub struct JobRedriveRejected;
-
-/// Stable keyset position for newest-first dead-letter inspection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeadLetterCursor {
-    pub terminal_at: UtcInstant,
-    pub id: JobId,
-}
-
-/// What an operator sees of one dead job: neither its payload nor its key, but
-/// its failure's diagnostic, which may quote either.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeadLetter {
-    pub id: JobId,
-    pub kind: JobKind,
-    pub attempts: JobAttempts,
-    pub terminal_at: UtcInstant,
-    /// Absent when this build does not know the stored class.
-    pub failure: Option<FailureClass>,
-    pub diagnostic: Option<JobDiagnostic>,
-}
-
-/// A bounded dead-letter page and the cursor for its successor.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeadLetterPage {
-    pub jobs: Vec<DeadLetter>,
-    pub next_cursor: Option<DeadLetterCursor>,
-}
-
-/// The durable queue as a producer sees it. A caller must roll back its
-/// transaction on any error.
-///
-/// The queue is split by caller: producers enqueue here, the runner claims and
-/// settles through [`RunnerQueue`], and operators and maintenance tend dead
-/// letters through [`DeadLetterQueue`]. One store implements all three.
-#[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
-#[async_trait]
-pub trait JobQueue: Send + Sync {
-    /// Makes `jobs` pending and due at `now`. A pending job with the same kind
-    /// and key is replaced in place: it keeps its wait and gets a fresh payload,
-    /// expiry and attempt count. Of two such jobs in one call the later wins.
-    async fn enqueue_many(
-        &self,
-        transaction: &mut WriteTransaction,
-        jobs: Vec<NewJob>,
-        now: UtcInstant,
-    ) -> Result<(), JobError>;
-}
-
-/// The durable queue as the runner sees it: claiming jobs and settling them. A
-/// caller must roll back its transaction on any error.
-#[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
-#[async_trait]
-pub trait RunnerQueue: Send + Sync {
-    /// Whether [`claim`](Self::claim) with the same arguments, and room for a
-    /// job, has anything to do.
-    async fn has_work(
-        &self,
-        selections: &[Selection],
-        lease: Duration,
-        now: UtcInstant,
-    ) -> Result<bool, JobError>;
-
-    /// Claims up to `free` jobs, due or with a claim older than `lease`, the
-    /// longest due first whatever their kind. Jobs that have expired or used
-    /// their attempts become dead letters. A lapsed job, of whatever payload
-    /// version, is deleted when a newer one with its key is pending. A pending
-    /// job waits, neither claimed nor buried, while one with its key is
-    /// claimed. With no room, it does nothing.
-    async fn claim(
-        &self,
-        transaction: &mut WriteTransaction,
-        selections: &[Selection],
-        free: usize,
-        lease: Duration,
-        now: UtcInstant,
-    ) -> Result<Vec<ClaimedJob>, JobError>;
-
-    /// Deletes a finished job.
-    async fn complete(
-        &self,
-        transaction: &mut WriteTransaction,
-        job: &ClaimedJob,
-    ) -> Result<(), JobError>;
-
-    /// Returns a failed job to wait until `next_attempt_at`. It becomes a dead
-    /// letter, keeping `failure`, if its attempts are used up or it would have
-    /// expired by then.
-    async fn retry(
-        &self,
-        transaction: &mut WriteTransaction,
-        job: &ClaimedJob,
-        failure: Failure,
-        next_attempt_at: UtcInstant,
-        now: UtcInstant,
-    ) -> Result<Requeued, JobError>;
-
-    /// Gives up on a job. A keyed dead letter replaces the one before it for
-    /// its kind and key.
-    async fn dead_letter(
-        &self,
-        transaction: &mut WriteTransaction,
-        job: &ClaimedJob,
-        failure: Failure,
-        now: UtcInstant,
-    ) -> Result<(), JobError>;
-}
-
-/// The durable queue's dead letters, as operators and maintenance tend them. A
-/// caller must roll back its transaction on any error.
-#[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
-#[async_trait]
-pub trait DeadLetterQueue: Send + Sync {
-    /// Replaces exact dead letters by new jobs, pending and due at `now`, or none
-    /// of them. Each must be a retained, unexpired dead letter whose key has no
-    /// pending or claimed job.
-    async fn redrive(
-        &self,
-        transaction: &mut WriteTransaction,
-        ids: &[JobId],
-        now: UtcInstant,
-    ) -> Result<(), JobRedriveError>;
-
-    /// Deletes the dead letters past retention and returns how many it deleted.
-    /// One that another transaction holds is left for a later prune.
-    async fn prune(
-        &self,
-        transaction: &mut WriteTransaction,
-        now: UtcInstant,
-    ) -> Result<u64, JobError>;
-
-    /// Lists dead letters, newest first.
-    async fn dead_letters(
-        &self,
-        kind: Option<JobKind>,
-        cursor: Option<DeadLetterCursor>,
-        page_size: PageSize,
-    ) -> Result<DeadLetterPage, JobError>;
-}
 
 /// The clauses that [`JobStore`]'s SQL spells differently per backend.
 pub(crate) trait JobDialect: Backend {
@@ -671,7 +117,7 @@ impl ClaimTime {
     }
 }
 
-/// A condition on one `jobs` row of a selected kind. [`RunnerQueue::has_work`] and
+/// A condition on one `job_queue` row of a selected kind. [`RunnerQueue::has_work`] and
 /// [`RunnerQueue::claim`] are built from the same conditions, so they agree.
 #[derive(Clone, Copy)]
 enum Condition {
@@ -692,8 +138,8 @@ enum Condition {
 /// Whether a job of the same kind and key has a given status.
 fn same_key(status: &str) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM jobs other WHERE other.kind = jobs.kind \
-         AND other.job_key = jobs.job_key AND other.status = '{status}')"
+        "EXISTS (SELECT 1 FROM job_queue other WHERE other.kind = job_queue.kind \
+         AND other.job_key = job_queue.job_key AND other.status = '{status}')"
     )
 }
 
@@ -836,7 +282,7 @@ where
         time: ClaimTime,
         limit: RowLimit,
     ) -> QueryBuilder<DB> {
-        let mut query = QueryBuilder::new("WITH chosen AS (SELECT id FROM jobs WHERE ");
+        let mut query = QueryBuilder::new("WITH chosen AS (SELECT id FROM job_queue WHERE ");
         Self::push_selected(&mut query, condition, selections, time);
         query
             .push(" ORDER BY next_attempt_at, id LIMIT ")
@@ -873,7 +319,7 @@ where
         connection: &mut DB::Connection,
         job: &ClaimedJob,
     ) -> Result<(), JobError> {
-        let mut query = QueryBuilder::new("DELETE FROM jobs");
+        let mut query = QueryBuilder::new("DELETE FROM job_queue");
         Self::push_fence(&mut query, job);
         Self::fenced(connection, query).await
     }
@@ -888,14 +334,14 @@ where
             return Ok(());
         }
         let mut query = QueryBuilder::<DB>::new(
-            "DELETE FROM jobs WHERE status = 'dead' AND EXISTS (SELECT 1 FROM jobs dying \
-             WHERE dying.kind = jobs.kind AND dying.job_key = jobs.job_key AND dying.id IN (",
+            "DELETE FROM job_queue WHERE status = 'dead' AND EXISTS (SELECT 1 FROM job_queue dying \
+             WHERE dying.kind = job_queue.kind AND dying.job_key = job_queue.job_key AND dying.id IN (",
         );
         push_ids(&mut query, ids);
         query.push("))");
         query.build().execute(&mut *connection).await?;
         let mut query = QueryBuilder::<DB>::new(
-            "UPDATE jobs SET status = 'dead', claimed_at = NULL WHERE id IN (",
+            "UPDATE job_queue SET status = 'dead', claimed_at = NULL WHERE id IN (",
         );
         push_ids(&mut query, ids);
         query.push(")");
@@ -913,7 +359,7 @@ where
     ) -> Result<(), sqlx::Error> {
         let mut query = Self::choose(condition, selections, time, CLAIM_SWEEP);
         query
-            .push("UPDATE jobs SET failure = CASE WHEN expires_at <= ")
+            .push("UPDATE job_queue SET failure = CASE WHEN expires_at <= ")
             .push_storage_bind(time.now)
             .push(" THEN ")
             .push_storage_bind(Some(FailureClass::Expired))
@@ -936,7 +382,7 @@ where
         failure: Failure,
         now: UtcInstant,
     ) -> Result<(), JobError> {
-        let mut query = QueryBuilder::new("UPDATE jobs SET failure = ");
+        let mut query = QueryBuilder::new("UPDATE job_queue SET failure = ");
         query
             .push_storage_bind(Some(failure.class))
             .push(", diagnostic = ")
@@ -963,7 +409,7 @@ where
     DB::Arguments: sqlx::IntoArguments<DB>,
 {
     #[tracing::instrument(
-        name = "storage.jobs.enqueue_many",
+        name = "storage.job_queue.enqueue_many",
         skip_all,
         fields(db.system = DB::DB_SYSTEM, count = jobs.len())
     )]
@@ -990,7 +436,7 @@ where
         let jobs: Vec<NewJob> = keyed.into_values().chain(unkeyed).collect();
         for jobs in jobs.chunks(SET_OPERATION_BIND_BATCH) {
             let mut query = QueryBuilder::<DB>::new(
-                "INSERT INTO jobs (kind, payload_version, payload, job_key, expires_at, \
+                "INSERT INTO job_queue (kind, payload_version, payload, job_key, expires_at, \
                  next_attempt_at, created_at) ",
             );
             query.push_values(jobs, |mut row, job| {
@@ -1030,7 +476,7 @@ where
     (Exists,): for<'r> FromRow<'r, DB::Row>,
 {
     #[tracing::instrument(
-        name = "storage.jobs.has_work",
+        name = "storage.job_queue.has_work",
         skip_all,
         fields(db.system = DB::DB_SYSTEM)
     )]
@@ -1041,7 +487,8 @@ where
         now: UtcInstant,
     ) -> Result<bool, JobError> {
         let time = ClaimTime::new(lease, now);
-        let mut query = QueryBuilder::<DB>::new("SELECT EXISTS (SELECT 1 FROM jobs WHERE FALSE");
+        let mut query =
+            QueryBuilder::<DB>::new("SELECT EXISTS (SELECT 1 FROM job_queue WHERE FALSE");
         for condition in [
             Condition::LapsedForGood,
             Condition::LapsedAndSuperseded,
@@ -1057,7 +504,7 @@ where
     }
 
     #[tracing::instrument(
-        name = "storage.jobs.claim",
+        name = "storage.job_queue.claim",
         skip_all,
         fields(db.system = DB::DB_SYSTEM)
     )]
@@ -1083,14 +530,14 @@ where
             time,
             CLAIM_SWEEP,
         );
-        query.push("DELETE FROM jobs WHERE id IN (SELECT id FROM chosen)");
+        query.push("DELETE FROM job_queue WHERE id IN (SELECT id FROM chosen)");
         query.build().execute(&mut *connection).await?;
         Self::bury_chosen(connection, Condition::PendingForGood, selections, time).await?;
 
         let limit = RowLimit::at_most(i64::try_from(free).unwrap_or(i64::MAX));
         let mut query = Self::choose(Condition::Claimable, selections, time, limit);
         query
-            .push("UPDATE jobs SET status = 'claimed', claims = claims + 1, ")
+            .push("UPDATE job_queue SET status = 'claimed', claims = claims + 1, ")
             .push("attempts = attempts + 1, claimed_at = ")
             .push_storage_bind(time.now)
             .push(
@@ -1123,7 +570,7 @@ where
     }
 
     #[tracing::instrument(
-        name = "storage.jobs.complete",
+        name = "storage.job_queue.complete",
         skip_all,
         fields(db.system = DB::DB_SYSTEM)
     )]
@@ -1137,7 +584,7 @@ where
     }
 
     #[tracing::instrument(
-        name = "storage.jobs.retry",
+        name = "storage.job_queue.retry",
         skip_all,
         fields(db.system = DB::DB_SYSTEM)
     )]
@@ -1159,7 +606,7 @@ where
         // its id, it waits for that job and gives way to it.
         Self::take_claimed(&mut *connection, job).await?;
         let mut query = QueryBuilder::<DB>::new(
-            "INSERT INTO jobs (id, kind, payload_version, payload, job_key, attempts, claims, \
+            "INSERT INTO job_queue (id, kind, payload_version, payload, job_key, attempts, claims, \
              next_attempt_at, expires_at, failure, diagnostic, created_at) VALUES (",
         );
         query
@@ -1185,7 +632,7 @@ where
             return Ok(Requeued::Pending);
         }
         let mut query = QueryBuilder::<DB>::new(
-            "UPDATE jobs SET next_attempt_at = CASE WHEN next_attempt_at < ",
+            "UPDATE job_queue SET next_attempt_at = CASE WHEN next_attempt_at < ",
         );
         query
             .push_storage_bind(next_attempt_at)
@@ -1200,7 +647,7 @@ where
     }
 
     #[tracing::instrument(
-        name = "storage.jobs.dead_letter",
+        name = "storage.job_queue.dead_letter",
         skip_all,
         fields(db.system = DB::DB_SYSTEM)
     )]
@@ -1237,7 +684,7 @@ where
     (Exists,): for<'r> FromRow<'r, DB::Row>,
 {
     #[tracing::instrument(
-        name = "storage.jobs.redrive",
+        name = "storage.job_queue.redrive",
         skip_all,
         fields(db.system = DB::DB_SYSTEM, count = ids.len())
     )]
@@ -1254,7 +701,7 @@ where
         // The pending places come first, taken as an enqueue takes them, so
         // that no dead letter is held while this waits for one.
         let mut query = QueryBuilder::<DB>::new(
-            "INSERT INTO jobs (kind, payload_version, payload, job_key, expires_at, \
+            "INSERT INTO job_queue (kind, payload_version, payload, job_key, expires_at, \
              next_attempt_at, created_at) SELECT kind, payload_version, payload, job_key, \
              expires_at, ",
         );
@@ -1262,7 +709,7 @@ where
             .push_storage_bind(now)
             .push(", ")
             .push_storage_bind(now)
-            .push(" FROM jobs WHERE status = 'dead' AND id IN (");
+            .push(" FROM job_queue WHERE status = 'dead' AND id IN (");
         push_ids(&mut query, ids);
         query
             .push(") ORDER BY ")
@@ -1280,7 +727,7 @@ where
         // Holding the pending places, this sees any claimed job of their keys:
         // only a pending job becomes claimed.
         let mut query =
-            QueryBuilder::<DB>::new("WITH chosen AS (SELECT id FROM jobs WHERE id IN (");
+            QueryBuilder::<DB>::new("WITH chosen AS (SELECT id FROM job_queue WHERE id IN (");
         push_ids(&mut query, ids);
         query
             .push(") AND status = 'dead' AND terminal_at > ")
@@ -1290,7 +737,7 @@ where
             .push(") AND NOT ")
             .push(same_key("claimed"))
             .push(DB::SKIP_LOCKED)
-            .push(") DELETE FROM jobs WHERE id IN (SELECT id FROM chosen) RETURNING id");
+            .push(") DELETE FROM job_queue WHERE id IN (SELECT id FROM chosen) RETURNING id");
         let taken: Vec<JobId> = query
             .build_query_scalar()
             .fetch_all(&mut *connection)
@@ -1302,7 +749,7 @@ where
     }
 
     #[tracing::instrument(
-        name = "storage.jobs.prune",
+        name = "storage.job_queue.prune",
         skip_all,
         fields(db.system = DB::DB_SYSTEM)
     )]
@@ -1315,12 +762,12 @@ where
         // Passing over held dead letters keeps a prune from waiting for, and
         // so deadlocking with, a burial replacing one.
         let mut query = QueryBuilder::<DB>::new(
-            "WITH chosen AS (SELECT id FROM jobs WHERE status = 'dead' AND terminal_at <= ",
+            "WITH chosen AS (SELECT id FROM job_queue WHERE status = 'dead' AND terminal_at <= ",
         );
         query
             .push_storage_bind(helpers::dead_letter_cutoff(now))
             .push(DB::SKIP_LOCKED)
-            .push(") DELETE FROM jobs WHERE id IN (SELECT id FROM chosen) RETURNING id");
+            .push(") DELETE FROM job_queue WHERE id IN (SELECT id FROM chosen) RETURNING id");
         let pruned = query
             .build_query_scalar::<JobId>()
             .fetch_all(&mut *connection)
@@ -1329,7 +776,7 @@ where
     }
 
     #[tracing::instrument(
-        name = "storage.jobs.dead_letters",
+        name = "storage.job_queue.dead_letters",
         skip_all,
         fields(db.system = DB::DB_SYSTEM)
     )]
@@ -1343,7 +790,7 @@ where
             QueryBuilder::<DB>::new("SELECT id, kind, terminal_at, failure, diagnostic, ");
         query
             .push(ATTEMPTS)
-            .push(" FROM jobs WHERE status = 'dead'");
+            .push(" FROM job_queue WHERE status = 'dead'");
         if let Some(kind) = kind {
             query.push(" AND kind = ").push_storage_bind(kind);
         }
@@ -1386,6 +833,7 @@ where
     }
 }
 
+/// The queue's rules, one operation at a time, on both backends.
 #[cfg(test)]
 mod tests {
     use rstest::*;
@@ -1393,7 +841,7 @@ mod tests {
     use serde::Deserialize;
     use strum::VariantArray;
 
-    use super::*;
+    use super::{super::*, *};
     use crate::{
         WriteScopeError,
         test_support::{
@@ -1552,7 +1000,7 @@ mod tests {
             Requeued::Pending
         );
         let failed =
-            "SELECT COUNT(*) FROM jobs WHERE failure IS NOT NULL OR diagnostic IS NOT NULL";
+            "SELECT COUNT(*) FROM job_queue WHERE failure IS NOT NULL OR diagnostic IS NOT NULL";
         let pool = jobs.env.base.pool();
         assert_eq!(pool.scalar_i64(failed).await.unwrap(), 1);
 
@@ -1644,7 +1092,7 @@ mod tests {
         let diagnostic = dead[0].diagnostic.as_ref().map(JobDiagnostic::as_str);
         assert_eq!(diagnostic, Some(DIAGNOSTIC));
         // A dead job is not claimed, though it keeps its claim count.
-        let unclaimed = "SELECT COUNT(*) FROM jobs WHERE status = 'dead' \
+        let unclaimed = "SELECT COUNT(*) FROM job_queue WHERE status = 'dead' \
              AND claimed_at IS NULL AND claims = 3";
         let pool = jobs.env.base.pool();
         assert_eq!(pool.scalar_i64(unclaimed).await.unwrap(), 1);
@@ -1795,19 +1243,19 @@ mod tests {
         .await;
         assert!(!jobs.has_letters(lapsed(0)).await);
         assert!(jobs.claim_letters(lapsed(0)).await.is_empty());
-        let pending = "SELECT COUNT(*) FROM jobs WHERE status = 'pending' AND claims = 0";
+        let pending = "SELECT COUNT(*) FROM job_queue WHERE status = 'pending' AND claims = 0";
         assert_eq!(jobs.env.base.pool().scalar_i64(pending).await.unwrap(), 2);
 
         // Nor when claimed and long lapsed.
         jobs.env
             .base
             .pool()
-            .execute("UPDATE jobs SET status = 'claimed', claimed_at = next_attempt_at")
+            .execute("UPDATE job_queue SET status = 'claimed', claimed_at = next_attempt_at")
             .await
             .unwrap();
         assert!(!jobs.has_letters(lapsed(0)).await);
         assert!(jobs.claim_letters(lapsed(0)).await.is_empty());
-        let claimed = "SELECT COUNT(*) FROM jobs WHERE status = 'claimed' AND claims = 0";
+        let claimed = "SELECT COUNT(*) FROM job_queue WHERE status = 'claimed' AND claims = 0";
         assert_eq!(jobs.env.base.pool().scalar_i64(claimed).await.unwrap(), 2);
     }
 
@@ -1844,11 +1292,11 @@ mod tests {
     ) {
         let damage = match damage {
             "failure = 'from_the_future'" => {
-                "UPDATE jobs SET failure = 'from_the_future' WHERE job_key = 'bad'"
+                "UPDATE job_queue SET failure = 'from_the_future' WHERE job_key = 'bad'"
             }
-            "claims = -5" => "UPDATE jobs SET claims = -5 WHERE job_key = 'bad'",
-            "attempts = -5" => "UPDATE jobs SET attempts = -5 WHERE job_key = 'bad'",
-            _ => "UPDATE jobs SET attempts = 2147483647 WHERE job_key = 'bad'",
+            "claims = -5" => "UPDATE job_queue SET claims = -5 WHERE job_key = 'bad'",
+            "attempts = -5" => "UPDATE job_queue SET attempts = -5 WHERE job_key = 'bad'",
+            _ => "UPDATE job_queue SET attempts = 2147483647 WHERE job_key = 'bad'",
         };
         let jobs = Fixture::new(backend).await;
         let mut bad = letter("bad").keyed("bad");
@@ -1887,7 +1335,7 @@ mod tests {
             .base
             .pool()
             .execute(
-                "UPDATE jobs SET failure = 'from_the_future', attempts = -5 WHERE job_key = 'bad'",
+                "UPDATE job_queue SET failure = 'from_the_future', attempts = -5 WHERE job_key = 'bad'",
             )
             .await
             .unwrap();
@@ -1910,7 +1358,7 @@ mod tests {
         let mut buried = Vec::new();
         while jobs.has_letters(at(1)).await {
             assert!(jobs.claim_letters(at(1)).await.is_empty());
-            let dead = "SELECT COUNT(*) FROM jobs WHERE status = 'dead'";
+            let dead = "SELECT COUNT(*) FROM job_queue WHERE status = 'dead'";
             let dead = jobs.env.base.pool().scalar_i64(dead).await.unwrap();
             buried.push(u64::try_from(dead).unwrap());
         }
@@ -2060,7 +1508,7 @@ mod tests {
         jobs.enqueue(vec![letter("a")], at(0)).await;
         let job = jobs.claim_letter(at(0)).await;
         let pool = jobs.env.base.pool();
-        pool.execute("DROP TABLE jobs").await.unwrap();
+        pool.execute("DROP TABLE job_queue").await.unwrap();
 
         let selection = job_selection::<Letter>();
         let read = jobs

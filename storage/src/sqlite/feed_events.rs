@@ -12,7 +12,7 @@ use crate::feed_events::{
     FeedEventRedriveError, FeedEventStore,
 };
 
-use crate::jobs::JobDiagnostic;
+use crate::job_queue::JobDiagnostic;
 use crate::sql::QueryStorageExt;
 use crate::sql::RowCount;
 /// SQLite-backed feed-event storage.

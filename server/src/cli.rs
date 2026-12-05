@@ -25,7 +25,7 @@ use common::username::Username;
 use host::config_key::SiteConfigKey;
 use host::feed::FeedEventPhase;
 use host::password::Password;
-use storage::{DbConnectOptions, FeedEventDeadLetterCursor, jobs::JobKind};
+use storage::{DbConnectOptions, FeedEventDeadLetterCursor, job_queue::JobKind};
 
 #[derive(Parser, Clone)]
 #[command(name = "jaunder", version, about = "A self-hosted social reader")]
@@ -496,9 +496,9 @@ pub enum Commands {
     /// Inspect and redrive background jobs that failed for good.
     ///
     /// The storage directory must already be initialized via `jaunder init`.
-    Jobs {
+    JobQueue {
         #[command(subcommand)]
-        action: JobsAction,
+        action: JobQueueAction,
     },
     /// Validate, package, or render a portable Theme Package repository without opening storage.
     Theme {
@@ -638,9 +638,9 @@ pub enum DeadLetterAction {
     },
 }
 
-/// `jobs` actions for operator dead-letter recovery.
+/// `job-queue` actions for operator dead-letter recovery.
 #[derive(Subcommand, Clone)]
-pub enum JobsAction {
+pub enum JobQueueAction {
     /// List or redrive jobs that failed for good.
     DeadLetters {
         #[command(subcommand)]
@@ -1697,17 +1697,17 @@ mod tests {
         assert_eq!(ids, vec![FeedEventId::from(42), FeedEventId::from(43)]);
     }
 
-    // --- jobs dead-letters ---
+    // --- job-queue dead-letters ---
 
     fn job_dead_letters(args: &[&str]) -> Result<JobDeadLetterAction, clap::Error> {
-        let all = ["jaunder", "jobs", "dead-letters"]
+        let all = ["jaunder", "job-queue", "dead-letters"]
             .into_iter()
             .chain(args.iter().copied());
-        let Commands::Jobs {
-            action: JobsAction::DeadLetters { action },
+        let Commands::JobQueue {
+            action: JobQueueAction::DeadLetters { action },
         } = Cli::try_parse_from(all)?.command.expect("subcommand")
         else {
-            unreachable!("parse yields jobs dead-letters")
+            unreachable!("parse yields job-queue dead-letters")
         };
         Ok(action)
     }

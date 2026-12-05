@@ -11,7 +11,7 @@ use std::sync::Arc;
 use sqlx::{PgPool, SqlitePool};
 
 use crate::backend::WriteScopeFactoryBackend;
-use crate::jobs::{DeadLetterQueue, JobQueue, JobStore, RunnerQueue};
+use crate::job_queue::{DeadLetterQueue, JobQueue, JobStore, RunnerQueue};
 use crate::posts::{PostProjectionRefreshError, refresh};
 #[cfg(any(test, feature = "test-support"))]
 use crate::test_support::WholeJobQueue;
@@ -206,7 +206,7 @@ impl StorageFactory {
     /// Constructs the background job queue, as producers enqueue to it, over the
     /// owned pool.
     #[must_use]
-    pub fn jobs(&self) -> Arc<dyn JobQueue> {
+    pub fn job_queue(&self) -> Arc<dyn JobQueue> {
         match &self.inner {
             StorageFactoryInner::Sqlite(pool) => Arc::new(JobStore::new(pool.clone())),
             StorageFactoryInner::Postgres(pool) => Arc::new(JobStore::new(pool.clone())),

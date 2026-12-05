@@ -1,6 +1,6 @@
 use sqlx::Postgres;
 
-use crate::jobs::JobDialect;
+use crate::job_queue::JobDialect;
 
 impl JobDialect for Postgres {
     const SKIP_LOCKED: &'static str = " FOR UPDATE SKIP LOCKED";
@@ -11,13 +11,11 @@ impl JobDialect for Postgres {
 /// The queue's rules between two live transactions, under `READ COMMITTED`.
 /// Each test holds one transaction open at a known point, runs another, and
 /// asserts from the database's own lock waits whether the second waits for the
-/// first or passes it by, before ending the first. Any database error fails
-/// these tests, so none of them lets a unique violation or a deadlock out.
+/// first or passes it by, before ending the first. Any database error fails these
+/// tests, so none of them lets a unique violation or a deadlock out.
 #[cfg(test)]
 mod tests {
-    use std::fmt::Debug;
-
-    use std::sync::Arc;
+    use std::{fmt::Debug, sync::Arc};
 
     use common::{ids::JobId, time::UtcInstant};
     use rstest::*;
@@ -26,7 +24,7 @@ mod tests {
 
     use crate::{
         WriteScopeError,
-        jobs::{ClaimedJob, FailureClass, JobError, JobRedriveError, NewJob, Requeued},
+        job_queue::{ClaimedJob, FailureClass, JobError, JobRedriveError, NewJob, Requeued},
         sql::RowCount,
         test_support::{
             Backend, confirmed,
@@ -214,7 +212,7 @@ mod tests {
                 .await;
             self.env
                 .execute_raw_sql(
-                    "CREATE TRIGGER pause_deletion AFTER DELETE ON jobs FOR EACH ROW \
+                    "CREATE TRIGGER pause_deletion AFTER DELETE ON job_queue FOR EACH ROW \
                      WHEN (OLD.status = 'dead') EXECUTE FUNCTION pause_deletion()",
                 )
                 .await;
@@ -899,8 +897,12 @@ mod tests {
         let jobs = Fixture::new(backend).await;
         let alter = match collated {
             Collated::Neither => None,
-            Collated::Keys => Some("ALTER TABLE jobs ALTER COLUMN job_key TYPE TEXT COLLATE p_l"),
-            Collated::Kinds => Some("ALTER TABLE jobs ALTER COLUMN kind TYPE TEXT COLLATE p_l"),
+            Collated::Keys => {
+                Some("ALTER TABLE job_queue ALTER COLUMN job_key TYPE TEXT COLLATE p_l")
+            }
+            Collated::Kinds => {
+                Some("ALTER TABLE job_queue ALTER COLUMN kind TYPE TEXT COLLATE p_l")
+            }
         };
         if let Some(alter) = alter {
             // Sorts "p" before "l", unlike their bytes.

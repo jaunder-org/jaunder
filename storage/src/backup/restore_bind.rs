@@ -14,7 +14,7 @@ use serde_json::Value;
 
 /// The approved comparable population only; this is not catalog discovery or
 /// an extensible export registry. It is the migration and trigger population of
-/// ADR-0245 plus `jobs`, which has no legacy cells to migrate. `Some(true)`
+/// ADR-0245 plus `job_queue`, which has no legacy cells to migrate. `Some(true)`
 /// denotes a nullable selected cell.
 pub(crate) fn comparable_instant_nullability(table: &str, column: &str) -> Option<bool> {
     match (table, column) {
@@ -23,7 +23,7 @@ pub(crate) fn comparable_instant_nullability(table: &str, column: &str) -> Optio
         | ("sessions", "created_at" | "last_used_at")
         | ("invites" | "email_verifications" | "password_resets", "created_at" | "expires_at")
         | ("media" | "idempotency_keys" | "passkey_credentials", "created_at")
-        | ("feed_events" | "jobs", "next_attempt_at" | "created_at")
+        | ("feed_events" | "job_queue", "next_attempt_at" | "created_at")
         | ("feed_cache", "representation_modified_at" | "generated_at")
         | ("passkey_registration_ceremonies" | "passkey_authentication_ceremonies", "expires_at") => {
             Some(false)
@@ -32,7 +32,7 @@ pub(crate) fn comparable_instant_nullability(table: &str, column: &str) -> Optio
         | ("invites" | "email_verifications" | "password_resets", "used_at")
         | ("passkey_credentials", "last_used_at")
         | ("feed_events", "claimed_at" | "terminal_at" | "regenerated_at" | "pinged_at")
-        | ("jobs", "claimed_at" | "expires_at" | "terminal_at")
+        | ("job_queue", "claimed_at" | "expires_at" | "terminal_at")
         | ("passkey_registration_ceremonies" | "passkey_authentication_ceremonies", "claimed_at") => {
             Some(true)
         }

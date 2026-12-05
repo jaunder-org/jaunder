@@ -329,8 +329,8 @@ bind/executor bounds — each store impl restates exactly the subset it uses
 ([ADR-0019](adr/0019-generic-storage-backend-via-dialect.md)). Span names are
 backend-agnostic (`storage.posts.*`) with `db.system` distinguishing the
 backend. Pure-SQL helpers shared by both dialects live in `storage/src/sql.rs`
-and `storage/src/helpers.rs`. `jobs.rs` holds the `JobQueue`, `RunnerQueue` and
-`DeadLetterQueue` traits and their types.
+and `storage/src/helpers.rs`. `job_queue/` holds the `JobQueue`, `RunnerQueue`
+and `DeadLetterQueue` traits, their types and their SQL.
 
 Backup is the deliberate exception to the dedup: `storage/src/sqlite/backup.rs`
 and `storage/src/postgres/backup.rs` are kept as separate implementations
@@ -602,14 +602,14 @@ No kind is registered yet. The feed worker and `feed_events` are a separate
 mechanism, and whether other work adopts this one is open
 ([#2218](https://github.com/jaunder-org/jaunder/issues/2218)).
 
-**Queue.** `storage/src/jobs.rs` owns the `jobs` table, the types producers
-name, and one trait per caller: producers enqueue through `JobQueue`, the runner
-claims and settles through `RunnerQueue`, and operators and maintenance redrive
-and prune dead letters through `DeadLetterQueue`. A Job is stored as JSON under
-its kind and payload version, with an optional key and expiry. A row is pending,
-claimed or dead; a finished Job is deleted. Every write takes the caller's
-`WriteTransaction`, so a producer enqueues in the transaction of its own
-mutation
+**Queue.** `storage/src/job_queue/` owns the `job_queue` table, the types
+producers name, and one trait per caller: producers enqueue through `JobQueue`,
+the runner claims and settles through `RunnerQueue`, and operators and
+maintenance redrive and prune dead letters through `DeadLetterQueue`. A Job is
+stored as JSON under its kind and payload version, with an optional key and
+expiry. A row is pending, claimed or dead; a finished Job is deleted. Every
+write takes the caller's `WriteTransaction`, so a producer enqueues in the
+transaction of its own mutation
 ([ADR-0164](adr/0164-structural-write-scopes-and-mutation-outcomes.md)). A claim
 is fenced by the row's claim count, which only rises: once replaced, it can
 neither complete, retry nor dead-letter the Job. Delivery is at-least-once. A
@@ -631,21 +631,21 @@ row `ON CONFLICT`, waiting for and giving way to a newer Job of the key. Claims,
 redrives and prunes pass over held rows, and enqueues and redrives take pending
 places in (kind, key) byte order, so the queue does not deadlock itself.
 
-**Runner.** `JobRunner` (`server/src/jobs/runner.rs`) polls at a fixed interval.
-It reads whether there is work before it opens a write scope, so an idle runner
-never takes SQLite's write lock. A claim holds for a five-minute lease and
-counts the attempt, so a Job that kills the process exhausts its budget. Each
-claimed Job runs in its own task. One policy covers every kind: at most four
-Jobs run at once, the longest due first, under one deadline and one backoff
-schedule. Handlers are constructor-injected and registered at the serve
+**Runner.** `JobRunner` (`server/src/job_queue/runner.rs`) polls at a fixed
+interval. It reads whether there is work before it opens a write scope, so an
+idle runner never takes SQLite's write lock. A claim holds for a five-minute
+lease and counts the attempt, so a Job that kills the process exhausts its
+budget. Each claimed Job runs in its own task. One policy covers every kind: at
+most four Jobs run at once, the longest due first, under one deadline and one
+backoff schedule. Handlers are constructor-injected and registered at the serve
 composition root; only the runner holds them
 ([ADR-0016](adr/0016-dependency-injection-and-appstate.md)).
 
-**Handler contract** (`server/src/jobs/handler.rs`). A handler has one method,
-`perform`. It does the work with no transaction of the runner's open, under a
-deadline shorter than the lease; it may open short write scopes of its own. The
-runner then completes the Job in a transaction of its own. A panic fails the
-attempt; the runner reports it without its text.
+**Handler contract** (`server/src/job_queue/handler.rs`). A handler has one
+method, `perform`. It does the work with no transaction of the runner's open,
+under a deadline shorter than the lease; it may open short write scopes of its
+own. The runner then completes the Job in a transaction of its own. A panic
+fails the attempt; the runner reports it without its text.
 
 **Failure.** A `Failure` is a closed `FailureClass` and an optional
 `JobDiagnostic`. The class alone decides whether the Job is retried, and it is
@@ -796,7 +796,7 @@ Details in the testing section.
   multi-reference Posts. Writers acquire it before their short database
   identity-lock scopes and retain it through filesystem cleanup, so no database
   transaction spans filesystem I/O and no Post reference can race file removal.
-  The job `Handler` contract (`server/src/jobs/handler.rs`) receives no
+  The job `Handler` contract (`server/src/job_queue/handler.rs`) receives no
   transaction: a handler only performs its job and returns
   `Result<(), Failure>`, and any write it makes goes through a write scope of
   its own and audited methods. The runner then settles the Job in a transaction
@@ -3180,10 +3180,10 @@ CSR consume the same resolved identity for its title, optional tagline, and
 metadata; the existing public-theme `masthead` and `site-title` concepts remain
 the complete Style Contract surface.
 
-`jobs dead-letters list` and `redrive` inspect background jobs that failed for
-good and enqueue exact ones again, under new ids. The list prints no payload or
-key, though a failure's diagnostic may quote either. A redriven job runs as it
-was first requested, even if a newer one has since finished.
+`job-queue dead-letters list` and `redrive` inspect background jobs that failed
+for good and enqueue exact ones again, under new ids. The list prints no payload
+or key, though a failure's diagnostic may quote either. A redriven job runs as
+it was first requested, even if a newer one has since finished.
 
 **Transient-data cleanup.** The
 [bounded transient-data retention decision](adr/0167-bounded-transient-data-retention.md)
@@ -4157,8 +4157,8 @@ DATE/zone semantics intact. Public-read APIs likewise take an explicit
 `UtcInstant` `now`, preserving ADR-0027's visibility behavior. Direct
 first-party Chrono and chrono-tz dependencies and uses are removed. Chrono may
 remain transitively through unavoidable third-party implementation dependencies
-([Jiff time model](adr/0182-jiff-time-model.md)). The instants of `jobs` join
-only the portable backup population: its PostgreSQL cells export, and its
+([Jiff time model](adr/0182-jiff-time-model.md)). The instants of `job_queue`
+join only the portable backup population: its PostgreSQL cells export, and its
 restored cells are admitted, in canonical form, but the closed normalization and
 trigger population does not include the table.
 
@@ -4256,7 +4256,7 @@ rstest templates — lives inside `storage` as the `test_support` module, gated
 `#[cfg(any(test, feature = "test-support"))]` (`storage/src/lib.rs:47-51`)
 ([ADR-0033](adr/0033-shared-db-test-harness-crate.md)). Its
 `storage/src/test_support/mod.rs` facade declares the ten cohesive leaves
-(`backend`, `feeds`, `invites`, `jobs`, `mail`, `media`, `post_service`,
+(`backend`, `feeds`, `invites`, `job_queue`, `mail`, `media`, `post_service`,
 `postgres`, `posts`, and `users`) and re-exports their public harness surface
 ([ADR-0128](adr/0128-mod-rs-assembles-module-surface.md)). `storage`'s own tests
 reach it through `cfg(test)`; external test crates enable the `test-support`

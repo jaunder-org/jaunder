@@ -23,7 +23,7 @@ use crate::backup::BackupRunner;
 use crate::cli::StorageArgs;
 use crate::create_router_with_trusted_proxies;
 use crate::feed::worker::FeedWorker;
-use crate::jobs::{self, JobRunner, JobRunnerGuard};
+use crate::job_queue::{self, JobRunner, JobRunnerGuard};
 use crate::maintenance::{self, DatabaseMaintenance};
 use crate::metrics::{self, SaturationSources};
 use crate::publisher::PublisherService;
@@ -37,7 +37,7 @@ use storage::{
     PasswordResetStorage, PostMediaOwnership, PostStorage, PublisherStorage, SessionStorage,
     SiteConfigStorage, StorageRuntimeConfig, SubscriptionStorage, ThemeAssetManager, ThemeManager,
     ThemeStorage, UserConfigStorage, UserStorage, WriteScope,
-    jobs::{DeadLetterQueue, RunnerQueue},
+    job_queue::{DeadLetterQueue, RunnerQueue},
 };
 
 /// Focused storage handles minted once by the serve composition root.
@@ -290,8 +290,8 @@ struct BackgroundWorkerSetup {
     backup: BackupRunner,
     feed_worker: FeedWorker,
     feed_interval: Duration,
-    jobs: JobRunner,
-    jobs_interval: Duration,
+    job_runner: JobRunner,
+    job_runner_interval: Duration,
 }
 
 /// The running workers. One that did not start, or is not configured, is absent.
@@ -299,7 +299,7 @@ struct BackgroundWorkers {
     maintenance: ScheduledWorkerGuard,
     backup: Option<ScheduledWorkerGuard>,
     feed: Option<ScheduledWorkerGuard>,
-    jobs: Option<JobRunnerGuard>,
+    job_runner: Option<JobRunnerGuard>,
 }
 struct SaturationMetricsSetup {
     observables: SaturationObservableGuard,
@@ -325,12 +325,12 @@ impl BackgroundWorkers {
                 .await?,
             backup: None,
             feed: None,
-            jobs: None,
+            job_runner: None,
         };
         let rest = async {
             workers.backup = crate::backup::start_backup_worker(setup.backup).await?;
             workers.feed = Some(setup.feed_worker.start(setup.feed_interval)?);
-            workers.jobs = Some(setup.jobs.start(setup.jobs_interval)?);
+            workers.job_runner = Some(setup.job_runner.start(setup.job_runner_interval)?);
             Ok(())
         };
         // A worker that fails to start takes down those already running.
@@ -344,8 +344,8 @@ impl BackgroundWorkers {
     }
 
     fn stop(&self) {
-        if let Some(jobs) = &self.jobs {
-            jobs.stop();
+        if let Some(job_runner) = &self.job_runner {
+            job_runner.stop();
         }
         if let Some(feed) = &self.feed {
             feed.stop();
@@ -358,8 +358,8 @@ impl BackgroundWorkers {
 
     async fn shutdown(self) {
         self.stop();
-        if let Some(jobs) = self.jobs {
-            jobs.shutdown().await;
+        if let Some(job_runner) = self.job_runner {
+            job_runner.shutdown().await;
         }
         if let Some(feed) = self.feed {
             feed.shutdown().await;
@@ -786,7 +786,7 @@ fn prepare_background_worker_setup_from_dependencies(
     dependencies: &ServeStorage,
     storage: &StorageArgs,
     backup: BackupRunner,
-    jobs: JobRunner,
+    job_runner: JobRunner,
     capture: Option<&ServeCapturePaths>,
 ) -> BackgroundWorkerSetup {
     let maintenance = database_maintenance(
@@ -798,7 +798,7 @@ fn prepare_background_worker_setup_from_dependencies(
         dependencies.write_scope.clone(),
     )
     .with_sessions(Arc::clone(&dependencies.sessions))
-    .with_jobs(
+    .with_job_queue(
         Arc::clone(&dependencies.dead_letter_queue),
         dependencies.write_scope.clone(),
     );
@@ -821,8 +821,8 @@ fn prepare_background_worker_setup_from_dependencies(
         backup,
         feed_worker,
         feed_interval,
-        jobs,
-        jobs_interval: poll_interval(capture.is_some(), jobs::POLL_INTERVAL),
+        job_runner,
+        job_runner_interval: poll_interval(capture.is_some(), job_queue::POLL_INTERVAL),
     }
 }
 
@@ -902,12 +902,12 @@ async fn prepare_server_with_trusted_proxies(
         runtime,
         &storage.storage_path,
     );
-    let jobs = job_runner(&dependencies, UtcInstant::now)?;
+    let job_runner = job_runner(&dependencies, UtcInstant::now)?;
     let worker_setup = prepare_background_worker_setup_from_dependencies(
         &dependencies,
         storage,
         backup.clone(),
-        jobs,
+        job_runner,
         capture,
     );
     let saturation_metrics = prepare_saturation_metrics(
@@ -1547,7 +1547,7 @@ mod tests {
 
     #[rstest]
     #[case::feed(FEED_POLL_INTERVAL, Duration::from_secs(10))]
-    #[case::jobs(jobs::POLL_INTERVAL, Duration::from_secs(1))]
+    #[case::job_queue(job_queue::POLL_INTERVAL, Duration::from_secs(1))]
     fn polling_workers_share_an_interval_only_for_capture(
         #[case] production: Duration,
         #[case] expected: Duration,
@@ -1593,8 +1593,8 @@ mod tests {
         storage: &StorageArgs,
         backup_site_config: Arc<dyn SiteConfigStorage>,
         feed_interval: Duration,
-        jobs: JobRunner,
-        jobs_interval: Duration,
+        job_runner: JobRunner,
+        job_runner_interval: Duration,
     ) -> BackgroundWorkerSetup {
         let factory =
             storage::open_existing_database(&storage.db, &StorageRuntimeConfig::default())
@@ -1634,15 +1634,15 @@ mod tests {
                 crate::websub::default_client(None),
             ),
             feed_interval,
-            jobs,
-            jobs_interval,
+            job_runner,
+            job_runner_interval,
         }
     }
 
     /// A runner of no kinds.
     fn idle_job_runner() -> JobRunner {
         JobRunner::new(
-            Arc::new(storage::jobs::MockRunnerQueue::new()),
+            Arc::new(storage::job_queue::MockRunnerQueue::new()),
             storage::test_support::mock_write_scope(),
             UtcInstant::now,
             Vec::new(),
@@ -1982,7 +1982,7 @@ mod tests {
         Duration::from_secs(1),
         "feed worker interval must be non-zero"
     )]
-    #[case::jobs(
+    #[case::job_queue(
         Duration::from_secs(1),
         Duration::ZERO,
         "job runner interval must be non-zero"
@@ -1990,7 +1990,7 @@ mod tests {
     #[tokio::test]
     async fn background_workers_roll_back_the_others_when_one_fails_to_start(
         #[case] feed_interval: Duration,
-        #[case] jobs_interval: Duration,
+        #[case] job_runner_interval: Duration,
         #[case] message: &str,
     ) {
         let temp = TempDir::new().expect("temp dir");
@@ -2008,7 +2008,7 @@ mod tests {
                 factory.site_config(),
                 feed_interval,
                 idle_job_runner(),
-                jobs_interval,
+                job_runner_interval,
             )
             .await,
         )

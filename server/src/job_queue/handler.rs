@@ -2,7 +2,7 @@
 //! one runner holds handlers of every kind.
 
 use async_trait::async_trait;
-use storage::jobs::{ClaimedJob, Failure, Job, JobAttempts};
+use storage::job_queue::{ClaimedJob, Failure, Job, JobAttempts};
 
 /// Runs one kind of job.
 ///

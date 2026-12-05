@@ -1,9 +1,9 @@
 //! Both-backend test environment provisioning, rstest templates, and test-held
 //! pool/transaction primitives. Postgres clone URL lifecycle lives in [`super::postgres`];
 //! this leaf selects and wires that lifecycle into a uniform harness surface.
-use super::jobs::WholeJobQueue;
+use super::job_queue::WholeJobQueue;
 use super::postgres::{PG_URL_FILE, PostgresDbGuard, PostgresTestConfig, template_postgres_url};
-use crate::jobs::{DeadLetterQueue, JobQueue, RunnerQueue};
+use crate::job_queue::{DeadLetterQueue, JobQueue, RunnerQueue};
 #[cfg(test)]
 use crate::posts::media::PersistedMediaSubjectKind;
 use crate::posts::tags::{INSERT_POST_TAG, UPSERT_TAG_RETURNING_ID};
@@ -606,7 +606,7 @@ impl TestEnv {
 
     /// Mints the whole background job queue for this test's backend.
     #[must_use]
-    pub fn jobs(&self) -> Arc<dyn WholeJobQueue> {
+    pub fn job_queue(&self) -> Arc<dyn WholeJobQueue> {
         self.factory.whole_job_queue()
     }
 
@@ -621,7 +621,7 @@ impl TestEnv {
         Arc<dyn DeadLetterQueue>,
     ) {
         (
-            self.factory.jobs(),
+            self.factory.job_queue(),
             self.factory.runner_queue(),
             self.factory.dead_letter_queue(),
         )

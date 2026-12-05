@@ -3,7 +3,7 @@ use std::sync::Arc;
 use common::{ids::JobId, pagination::PageSize, time::UtcInstant};
 use storage::{
     WriteScope,
-    jobs::{self, DeadLetterQueue, JobDiagnostic, JobKind},
+    job_queue::{self, DeadLetterQueue, JobDiagnostic, JobKind},
 };
 
 use super::support;
@@ -21,8 +21,9 @@ pub(super) async fn dead_letter_page(
     cursor: Option<DeadLetterCursor<JobId>>,
     page_size: PageSize,
 ) -> anyhow::Result<String> {
-    let cursor = cursor
-        .map(|DeadLetterCursor { terminal_at, id }| jobs::DeadLetterCursor { terminal_at, id });
+    let cursor = cursor.map(
+        |DeadLetterCursor { terminal_at, id }| job_queue::DeadLetterCursor { terminal_at, id },
+    );
     let page = queue.dead_letters(kind, cursor, page_size).await?;
     let output = DeadLetterPageOutput {
         jobs: page
@@ -39,7 +40,7 @@ pub(super) async fn dead_letter_page(
             .collect(),
         next_cursor: page
             .next_cursor
-            .map(|jobs::DeadLetterCursor { terminal_at, id }| {
+            .map(|job_queue::DeadLetterCursor { terminal_at, id }| {
                 DeadLetterCursor { terminal_at, id }.to_string()
             }),
     };
@@ -88,7 +89,7 @@ struct DeadLetterOutput<'a> {
 
 #[cfg(test)]
 mod tests {
-    use storage::jobs::{
+    use storage::job_queue::{
         DeadLetter, DeadLetterPage, FailureClass, JobAttempts, MockDeadLetterQueue,
     };
 
@@ -114,12 +115,12 @@ mod tests {
                 ),
                 dead(41, None, None),
             ],
-            next_cursor: Some(jobs::DeadLetterCursor {
+            next_cursor: Some(job_queue::DeadLetterCursor {
                 terminal_at,
                 id: 41.into(),
             }),
         };
-        let resumed = jobs::DeadLetterCursor {
+        let resumed = job_queue::DeadLetterCursor {
             terminal_at,
             id: 43.into(),
         };

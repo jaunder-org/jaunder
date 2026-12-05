@@ -17,7 +17,7 @@ use crate::feed_cache::{
 use crate::feed_events::FeedEventAttempts;
 use crate::helpers::{SerializedPostTags, SessionCreatedAt, SessionLastUsedAt, StoredSessionLabel};
 use crate::invites::{InviteCreatedAt, InviteExpiresAt};
-use crate::jobs::{
+use crate::job_queue::{
     FailureClass, JobAttempts, JobClaims, JobDiagnostic, JobKind, JobStatus, JobVersion,
     StoredJobKey, StoredJobPayload,
 };

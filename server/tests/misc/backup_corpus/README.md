@@ -153,16 +153,17 @@ comparable cell, leaving the target unchanged. Merely substituting schema 54
 cannot turn those cells into valid current input. No fixture bytes are silently
 upgraded, no supplied backup is normalized, and format support is not retired.
 
-## Schema-55 jobs format-3 evidence
+## Schema-55 job queue format-3 evidence
 
-`format-3-schema-55.zip` adds a hand-authored `db/jobs.ndjson` to the schema-54
-row examples: one pending, one claimed and one dead job, each with the canonical
-instants of its status; the dead job keeps a failure class and its free-text
-diagnostic. Migration 0055 adds only that table. Its provenance manifest pins
-schema 55; every other payload member is unchanged, and so is every older ZIP.
-The schema-54 entry is now historical-schema rejection evidence.
+`format-3-schema-55.zip` adds a hand-authored `db/job_queue.ndjson` to the
+schema-54 row examples: one pending, one claimed and one dead job, each with the
+canonical instants of its status; the dead job keeps a failure class and its
+free-text diagnostic. Migration 0055 adds only that table. Its provenance
+manifest pins schema 55; every other payload member is unchanged, and so is
+every older ZIP. The schema-54 entry is now historical-schema rejection
+evidence.
 
-The schema-55 writer oracle adds `db/jobs.ndjson` to the path inventory and
+The schema-55 writer oracle adds `db/job_queue.ndjson` to the path inventory and
 checks the exact members of one seeded job of each status. The reader matrix
 checks that each restored instant compares exactly, through the job queue, on
 both backends and from both input forms.

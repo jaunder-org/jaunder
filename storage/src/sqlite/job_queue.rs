@@ -1,6 +1,6 @@
 use sqlx::Sqlite;
 
-use crate::jobs::JobDialect;
+use crate::job_queue::JobDialect;
 
 impl JobDialect for Sqlite {
     // A write scope holds SQLite's one writer lock, so no row is locked by

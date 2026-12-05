@@ -1426,7 +1426,7 @@ mod reader_tests {
     /// instants that status carries.
     async fn assert_reader_job_inventory(factory: &storage::StorageFactory) {
         use std::time::Duration;
-        use storage::jobs::{DeadLetter, FailureClass, Job, JobAttempts, JobDiagnostic};
+        use storage::job_queue::{DeadLetter, FailureClass, Job, JobAttempts, JobDiagnostic};
         use storage::test_support::job_selection;
 
         #[derive(serde::Serialize, serde::Deserialize)]
@@ -1905,7 +1905,7 @@ mod writer_tests {
     // Migration 0055 adds only the jobs table.
     fn schema_55_v3_tables() -> Vec<&'static str> {
         let mut tables = schema_52_v3_tables();
-        tables.push("jobs");
+        tables.push("job_queue");
         tables.sort_unstable();
         tables
     }
@@ -1953,7 +1953,7 @@ mod writer_tests {
             seeded_source: "post_permalink_aliases preserves a prior User-qualified identity",
         },
         WriterRole {
-            name: "jobs",
+            name: "job_queue",
             seeded_source: "JobQueue leaves one pending, one claimed and one dead job",
         },
         WriterRole {
@@ -2200,7 +2200,7 @@ mod writer_tests {
                 ],
             ),
             (
-                "jobs",
+                "job_queue",
                 &[
                     "next_attempt_at",
                     "claimed_at",
@@ -2508,7 +2508,7 @@ mod writer_tests {
         const ENQUEUED: &str = "2026-11-30T12:00:00.000000000Z";
         const EXPIRY: &str = "2026-11-30T13:00:00.000000000Z";
         let letter = |subject: &str| Value::from(format!("{{\"subject\":\"{subject}\"}}"));
-        let jobs = table_rows(rows, "jobs");
+        let jobs = table_rows(rows, "job_queue");
         assert_eq!(
             jobs.len(),
             3,
@@ -2720,7 +2720,7 @@ mod writer_tests {
                 "Session kinds",
                 "boolean",
                 "integer",
-                "jobs",
+                "job_queue",
                 "media bytes",
                 "null",
                 "passkey credential",

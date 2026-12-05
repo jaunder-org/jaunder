@@ -18,7 +18,7 @@ use host::{
 };
 use storage::{
     EmailVerificationStorage, FeedEventStorage, InviteStorage, PasskeyStorage,
-    PasswordResetStorage, SessionStorage, WriteScope, jobs::DeadLetterQueue,
+    PasswordResetStorage, SessionStorage, WriteScope, job_queue::DeadLetterQueue,
 };
 use tokio::time::Instant;
 
@@ -35,7 +35,7 @@ pub(crate) struct DatabaseMaintenance {
     feed_events: Arc<dyn FeedEventStorage>,
     passkeys: Option<(Arc<dyn PasskeyStorage>, WriteScope)>,
     sessions: Option<Arc<dyn SessionStorage>>,
-    jobs: Option<(Arc<dyn DeadLetterQueue>, WriteScope)>,
+    dead_letter_queue: Option<(Arc<dyn DeadLetterQueue>, WriteScope)>,
 }
 
 impl DatabaseMaintenance {
@@ -52,7 +52,7 @@ impl DatabaseMaintenance {
             feed_events,
             passkeys: None,
             sessions: None,
-            jobs: None,
+            dead_letter_queue: None,
         }
     }
 
@@ -76,12 +76,12 @@ impl DatabaseMaintenance {
 
     /// Adds job dead-letter retention at the production composition root.
     #[must_use]
-    pub(crate) fn with_jobs(
+    pub(crate) fn with_job_queue(
         mut self,
-        jobs: Arc<dyn DeadLetterQueue>,
+        queue: Arc<dyn DeadLetterQueue>,
         write_scope: WriteScope,
     ) -> Self {
-        self.jobs = Some((jobs, write_scope));
+        self.dead_letter_queue = Some((queue, write_scope));
         self
     }
 
@@ -117,8 +117,11 @@ impl DatabaseMaintenance {
                 prune_passkey_ceremonies(passkeys, write_scope, now).await,
             );
         }
-        if let Some((jobs, write_scope)) = &self.jobs {
-            report_cleanup(Domain::Jobs, prune_jobs(jobs, write_scope, now).await);
+        if let Some((queue, write_scope)) = &self.dead_letter_queue {
+            report_cleanup(
+                Domain::JobQueue,
+                prune_job_queue(queue, write_scope, now).await,
+            );
         }
     }
 
@@ -191,20 +194,20 @@ fn confirmed_passkey_prune(outcome: &MutationOutcome<u64>) -> Result<u64, sqlx::
 
 /// Deletes every dead letter past retention in one write scope. Its error says
 /// no more than that, as with Sessions: a diagnostic can quote a payload or a key.
-async fn prune_jobs(
-    jobs: &Arc<dyn DeadLetterQueue>,
+async fn prune_job_queue(
+    queue: &Arc<dyn DeadLetterQueue>,
     write_scope: &WriteScope,
     now: UtcInstant,
 ) -> Result<u64, std::io::Error> {
-    let jobs = Arc::clone(jobs);
+    let queue = Arc::clone(queue);
     let outcome = write_scope
-        .run(move |transaction| Box::pin(async move { jobs.prune(transaction, now).await }))
+        .run(move |transaction| Box::pin(async move { queue.prune(transaction, now).await }))
         .await;
     let Ok(MutationOutcome::Confirmed(pruned)) = outcome else {
         return Err(std::io::Error::other("job cleanup failed"));
     };
     if pruned != 0 {
-        metrics::retention_pruned(Domain::Jobs, pruned);
+        metrics::retention_pruned(Domain::JobQueue, pruned);
     }
     Ok(pruned)
 }
@@ -255,7 +258,7 @@ mod tests {
         FeedEventError, MockEmailVerificationStorage, MockFeedEventStorage, MockInviteStorage,
         MockPasskeyStorage, MockPasswordResetStorage, MockSessionStorage, PerformCreationError,
         PostBookkeepingExpectation, PostCreation, PostFormat,
-        jobs::FailureClass,
+        job_queue::FailureClass,
         perform_post_creation_at,
         test_support::{
             Backend, JobWrite, SeedUser, TestEnv, backends, bury, confirmed, fail_job_writes,
@@ -452,7 +455,7 @@ mod tests {
     async fn bury_letters(env: &TestEnv, count: usize, now: UtcInstant) {
         let letters = (0..count).map(|_| letter("a")).collect();
         let failure = FailureClass::Rejected.into();
-        bury::<Letter>(env.jobs(), &env.write_scope(), letters, failure, now).await;
+        bury::<Letter>(env.job_queue(), &env.write_scope(), letters, failure, now).await;
     }
 
     #[apply(backends)]
@@ -468,17 +471,17 @@ mod tests {
         let now = "2026-11-08T12:00:00Z".parse().unwrap();
         let stores = successful_stores(now);
         maintenance(stores.0, stores.1, stores.2, stores.3)
-            .with_jobs(env.jobs(), env.write_scope())
+            .with_job_queue(env.job_queue(), env.write_scope())
             .run_at(now)
             .await;
         drop(guard);
 
         let trace = trace_text(&output);
         assert!(
-            trace.contains(r#""retention.domain":"jobs","pruned":2"#),
+            trace.contains(r#""retention.domain":"job_queue","pruned":2"#),
             "{trace}"
         );
-        let left = "SELECT COUNT(*) FROM jobs";
+        let left = "SELECT COUNT(*) FROM job_queue";
         assert_eq!(env.base.pool().scalar_i64(left).await.unwrap(), 1);
     }
 
@@ -492,7 +495,7 @@ mod tests {
         let now = "2026-11-30T12:00:00Z".parse().unwrap();
         let stores = successful_stores(now);
         let service = maintenance(stores.0, stores.1, stores.2, stores.3)
-            .with_jobs(env.jobs(), env.write_scope());
+            .with_job_queue(env.job_queue(), env.write_scope());
         let (guard, output) = trace_capture();
         service.run_at(now).await;
         drop(guard);
@@ -506,7 +509,7 @@ mod tests {
 
         mend_job_writes(&env).await;
         service.run_at(now).await;
-        let left = "SELECT COUNT(*) FROM jobs";
+        let left = "SELECT COUNT(*) FROM job_queue";
         assert_eq!(env.base.pool().scalar_i64(left).await.unwrap(), 0);
     }
 

@@ -32,7 +32,7 @@ use host::{
     password::Password,
 };
 use jaunder::cli::{
-    Cli, Commands, DeadLetterAction, JobDeadLetterAction, JobsAction, SiteConfigAction,
+    Cli, Commands, DeadLetterAction, JobDeadLetterAction, JobQueueAction, SiteConfigAction,
     StorageArgs, WebsubAction,
 };
 use jaunder::commands::{
@@ -42,7 +42,7 @@ use jaunder::commands::{
 use sqlx::{postgres::PgPoolOptions, sqlite::SqlitePoolOptions};
 use storage::{
     BackupError, BackupManifest, BackupMode, OperatorStatus, ThemeAssetManager, ThemeOwner,
-    jobs::FailureClass, open_database, open_existing_database,
+    job_queue::FailureClass, open_database, open_existing_database,
     open_existing_database_with_observer,
 };
 use tempfile::TempDir;
@@ -742,9 +742,9 @@ async fn websub_dispatch_preserves_database_open_errors(#[case] backend: Backend
     );
 }
 
-fn jobs(action: JobDeadLetterAction) -> Commands {
-    Commands::Jobs {
-        action: JobsAction::DeadLetters { action },
+fn job_queue(action: JobDeadLetterAction) -> Commands {
+    Commands::JobQueue {
+        action: JobQueueAction::DeadLetters { action },
     }
 }
 
@@ -778,7 +778,7 @@ async fn jobs_dispatch_lists_and_redrives_the_exact_selection(#[case] backend: B
         cursor: None,
         page_size: PageSize::default(),
     };
-    let output = execute_command(jobs(list)).await.expect("list");
+    let output = execute_command(job_queue(list)).await.expect("list");
     assert!(matches!(output, CommandOutput::None));
     assert_eq!(dead().await.len(), 2, "listing changes nothing");
 
@@ -786,7 +786,7 @@ async fn jobs_dispatch_lists_and_redrives_the_exact_selection(#[case] backend: B
         storage: args,
         ids: vec![ids[0]],
     };
-    let output = execute_command(jobs(redrive)).await.expect("redrive");
+    let output = execute_command(job_queue(redrive)).await.expect("redrive");
     assert!(matches!(output, CommandOutput::None));
     assert_eq!(dead().await, [ids[1]], "only the selected job is redriven");
 }
@@ -1174,7 +1174,7 @@ async fn cmd_backup_covers_every_table_or_deliberately_excludes_it(#[case] backe
             "idempotency_keys",
             "instance_identity",
             "invites",
-            "jobs",
+            "job_queue",
             "media",
             "passkey_credentials",
             "passkey_user_handles",

@@ -25,11 +25,11 @@ add.
 
 ## Decision
 
-- **Table.** Background work is stored as Jobs in a `jobs` table in the
+- **Table.** Background work is stored as Jobs in a `job_queue` table in the
   application database, on both backends. Each Job has a kind, a payload
   version, a JSON payload, an optional key and an optional expiry. A finished
   Job is deleted; a Job that fails for good becomes a dead letter.
-- **Queue traits.** Three traits in `storage/src/jobs.rs` are the only way to
+- **Queue traits.** Three traits in `storage/src/job_queue/` are the only way to
   write to the table, one per caller: producers enqueue through `JobQueue`, the
   runner claims and settles through `RunnerQueue`, and operators and maintenance
   redrive and prune through `DeadLetterQueue`. A caller holds only its own, so a
@@ -90,12 +90,12 @@ add.
     but never traced, logged or counted, since it may quote a payload or a
     remote reply. No diagnostic text is reduced to a class.
 - **Dead letters.** They are kept for seven days. An operator lists and redrives
-  them with `jaunder jobs`.
+  them with `jaunder job-queue`.
 
 ## Consequences
 
-- Real databases carry a `jobs` table and the `jaunder jobs` command. Reversing
-  this decision needs a follow-up migration, not a revert.
+- Real databases carry a `job_queue` table and the `jaunder job-queue` command.
+  Reversing this decision needs a follow-up migration, not a revert.
 - Work on the queue survives restarts, and its retries outlast about nine hours
   of a dependency's outage.
 - A handler can run more than once for one Job, so its effect can repeat.
@@ -105,8 +105,8 @@ add.
   #2227 report on that issue lists what a feed-publication port would need
   first.
 - A dead letter's diagnostic can quote a payload or a remote reply, so the
-  database and `jaunder jobs` output can hold that much more personal data until
-  it is pruned.
+  database and `jaunder job-queue` output can hold that much more personal data
+  until it is pruned.
 - Changing a payload's shape needs a new payload version. A build ignores kinds
   and versions it cannot handle, and leaves them for a build that can.
 - The audited write surface of
