@@ -9,8 +9,9 @@ use sqlx::{Error, PgConnection, Pool, Postgres};
 use crate::feed_events::{
     self, ClaimedFeedEventRow, ClaimedRow, DeadLetterRow, FeedEventDeadLetterCursor,
     FeedEventDeadLetterError, FeedEventDialect, FeedEventError, FeedEventRecord,
-    FeedEventRedriveError, FeedEventStore, StoredFeedDiagnostic,
+    FeedEventRedriveError, FeedEventStore,
 };
+use crate::job_queue::JobDiagnostic;
 use crate::sql::QueryStorageExt;
 use crate::sql::RowCount;
 
@@ -195,7 +196,7 @@ impl FeedEventDialect for Postgres {
     async fn retry_regeneration(
         connection: &mut PgConnection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         next_attempt_at: UtcInstant,
     ) -> Result<(), FeedEventError> {
         sqlx::query(
@@ -214,7 +215,7 @@ impl FeedEventDialect for Postgres {
     async fn dead_letter_regeneration(
         connection: &mut PgConnection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         now: UtcInstant,
     ) -> Result<(), FeedEventError> {
         sqlx::query(
@@ -233,7 +234,7 @@ impl FeedEventDialect for Postgres {
     async fn retry_publication(
         connection: &mut PgConnection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         next_attempt_at: UtcInstant,
     ) -> Result<(), FeedEventError> {
         sqlx::query(
@@ -252,7 +253,7 @@ impl FeedEventDialect for Postgres {
     async fn dead_letter_publication(
         connection: &mut PgConnection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         now: UtcInstant,
     ) -> Result<(), FeedEventError> {
         sqlx::query(

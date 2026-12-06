@@ -13,7 +13,9 @@ use common::time::UtcInstant;
 use serde_json::Value;
 
 /// The approved comparable population only; this is not catalog discovery or
-/// an extensible export registry. `Some(true)` denotes a nullable selected cell.
+/// an extensible export registry. It is the migration and trigger population of
+/// ADR-0245 plus `job_queue`, which has no legacy cells to migrate. `Some(true)`
+/// denotes a nullable selected cell.
 pub(crate) fn comparable_instant_nullability(table: &str, column: &str) -> Option<bool> {
     match (table, column) {
         ("posts" | "post_revisions", "created_at" | "updated_at")
@@ -21,7 +23,7 @@ pub(crate) fn comparable_instant_nullability(table: &str, column: &str) -> Optio
         | ("sessions", "created_at" | "last_used_at")
         | ("invites" | "email_verifications" | "password_resets", "created_at" | "expires_at")
         | ("media" | "idempotency_keys" | "passkey_credentials", "created_at")
-        | ("feed_events", "next_attempt_at" | "created_at")
+        | ("feed_events" | "job_queue", "next_attempt_at" | "created_at")
         | ("feed_cache", "representation_modified_at" | "generated_at")
         | ("passkey_registration_ceremonies" | "passkey_authentication_ceremonies", "expires_at") => {
             Some(false)
@@ -30,6 +32,7 @@ pub(crate) fn comparable_instant_nullability(table: &str, column: &str) -> Optio
         | ("invites" | "email_verifications" | "password_resets", "used_at")
         | ("passkey_credentials", "last_used_at")
         | ("feed_events", "claimed_at" | "terminal_at" | "regenerated_at" | "pinged_at")
+        | ("job_queue", "claimed_at" | "expires_at" | "terminal_at")
         | ("passkey_registration_ceremonies" | "passkey_authentication_ceremonies", "claimed_at") => {
             Some(true)
         }
@@ -45,14 +48,16 @@ pub(crate) fn restore_table_bind_value(
     value: &Value,
 ) -> Result<RestoreBindValue, BackupError> {
     if let Some(nullable) = comparable_instant_nullability(table, &column.name) {
+        // PostgreSQL prepares a table's insert once, from its first row's bind
+        // types, so an absent instant must bind as one.
         if nullable && value.is_null() {
-            return Ok(RestoreBindValue::Null);
+            return Ok(RestoreBindValue::Instant(None));
         }
         if let Some(text) = value.as_str()
             && let Ok(instant) = text.parse::<UtcInstant>()
             && instant.to_string() == text
         {
-            return Ok(RestoreBindValue::Instant(instant));
+            return Ok(RestoreBindValue::Instant(Some(instant)));
         }
         return Err(BackupError::InvalidBackup(format!(
             "noncanonical comparable instant in {table}.{}",
@@ -220,7 +225,7 @@ mod tests {
 #[derive(Debug)]
 pub(crate) enum RestoreBindValue {
     Null,
-    Instant(UtcInstant),
+    Instant(Option<UtcInstant>),
     Boolean(RestoreBoolean),
     Integer(RestoreInteger),
     Real {

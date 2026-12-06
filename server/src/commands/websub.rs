@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::support;
+use crate::cli::DeadLetterCursor;
 use common::ids::FeedEventId;
 use common::pagination::PageSize;
 use common::time::UtcInstant;
@@ -74,7 +75,11 @@ fn format_dead_letter_page(page: &FeedEventDeadLetterPage) -> anyhow::Result<Str
         .collect();
     let output = DeadLetterPageOutput {
         events,
-        next_cursor: page.next_cursor.map(format_cursor),
+        next_cursor: page
+            .next_cursor
+            .map(|FeedEventDeadLetterCursor { terminal_at, id }| {
+                DeadLetterCursor { terminal_at, id }.to_string()
+            }),
     };
     Ok(serde_json::to_string(&output)?)
 }
@@ -93,10 +98,6 @@ struct DeadLetterOutput<'a> {
     attempts: i32,
     terminal_at: String,
     diagnostic: Option<&'a str>,
-}
-
-fn format_cursor(cursor: FeedEventDeadLetterCursor) -> String {
-    format!("{},{}", cursor.terminal_at, i64::from(cursor.id))
 }
 
 #[cfg(test)]

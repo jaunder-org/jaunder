@@ -1,6 +1,7 @@
-//! Helper functions for row type conversions and cryptographic operations.
+//! Helper functions for row type conversions and cryptographic operations, and the
+//! retention cutoff that the queues' dead letters share.
 
-use std::{fmt, io, str::FromStr};
+use std::{fmt, io, str::FromStr, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +44,15 @@ impl StoredSessionLabel {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// How long a queue keeps its dead letters for inspection and redrive.
+const DEAD_LETTER_RETENTION: Duration = Duration::from_hours(168);
+
+/// The instant at or before which a terminated dead letter has left retention.
+pub(crate) fn dead_letter_cutoff(now: UtcInstant) -> UtcInstant {
+    now.checked_sub(DEAD_LETTER_RETENTION)
+        .unwrap_or(UtcInstant::MIN)
 }
 
 /// Preserves an already-selected primary result while reporting a failed

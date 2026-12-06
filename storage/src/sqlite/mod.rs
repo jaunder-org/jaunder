@@ -22,6 +22,8 @@ pub use feed_cache::SqliteFeedCacheStorage;
 mod feed_events;
 pub use feed_events::SqliteFeedEventStorage;
 
+mod job_queue;
+
 mod password_resets;
 pub use password_resets::SqlitePasswordResetStorage;
 

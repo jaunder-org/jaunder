@@ -10,14 +10,14 @@ use storage::{BackupRestoreOutcome, DatabaseLockGuard, FeedWindowMutation, Stora
 
 use crate::{
     cli::{
-        Commands, DeadLetterAction, DeadLetterCursor, SiteConfigAction, StorageArgs, ThemeAction,
-        TrustedProxyEntry, WebsubAction,
+        Commands, DeadLetterAction, JobDeadLetterAction, JobQueueAction, SiteConfigAction,
+        StorageArgs, ThemeAction, TrustedProxyEntry, WebsubAction,
     },
     publisher::SiteIdentityMutation,
 };
 
 use super::{
-    account, backup,
+    account, backup, job_queue,
     lifecycle::{self, ServeCapturePaths},
     shut_down, site_config, storage_bootstrap, support, websub,
 };
@@ -325,6 +325,7 @@ impl Commands {
             Commands::SiteConfig { action } => action.execute().await.map(|()| CommandOutput::None),
             Commands::Theme { action } => action.execute().await.map(|()| CommandOutput::None),
             Commands::Websub { action } => action.execute().await.map(|()| CommandOutput::None),
+            Commands::JobQueue { action } => action.execute().await.map(|()| CommandOutput::None),
         }
     }
 }
@@ -409,7 +410,7 @@ impl DeadLetterAction {
                 websub::cmd_dead_letters_list(
                     factory.feed_events().as_ref(),
                     phase,
-                    cursor.map(DeadLetterCursor::into_inner),
+                    cursor.map(Into::into),
                     page_size,
                 )
                 .await
@@ -418,6 +419,53 @@ impl DeadLetterAction {
                 let factory = open_existing_storage(&storage).await?;
                 websub::cmd_dead_letters_redrive(
                     factory.feed_events(),
+                    &factory.write_scope(),
+                    &ids,
+                )
+                .await
+            }
+        }
+    }
+}
+
+impl JobQueueAction {
+    /// Dispatch a `job-queue` leaf group.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the selected leaf's failure.
+    pub async fn execute(self) -> anyhow::Result<()> {
+        match self {
+            JobQueueAction::DeadLetters { action } => action.execute().await,
+        }
+    }
+}
+
+impl JobDeadLetterAction {
+    /// Dispatch a `job-queue dead-letters` leaf.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the selected leaf's failure.
+    pub async fn execute(self) -> anyhow::Result<()> {
+        match self {
+            JobDeadLetterAction::List {
+                storage,
+                kind,
+                cursor,
+                page_size,
+            } => {
+                let factory = open_existing_storage(&storage).await?;
+                let queue = factory.dead_letter_queue();
+                let page =
+                    job_queue::dead_letter_page(queue.as_ref(), kind, cursor, page_size).await?;
+                println!("{page}");
+                Ok(())
+            }
+            JobDeadLetterAction::Redrive { storage, ids } => {
+                let factory = open_existing_storage(&storage).await?;
+                job_queue::cmd_dead_letters_redrive(
+                    factory.dead_letter_queue(),
                     &factory.write_scope(),
                     &ids,
                 )

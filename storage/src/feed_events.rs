@@ -26,6 +26,8 @@ use crate::WriteScope;
 use crate::{
     WriteTransaction,
     backend::Backend,
+    helpers,
+    job_queue::JobDiagnostic,
     sql::{QueryBuilderStorageExt, QueryStorageExt, SET_OPERATION_BIND_BATCH},
 };
 
@@ -40,25 +42,6 @@ pub(crate) struct FeedEventAttempts(i32);
 
 impl FeedEventAttempts {
     const fn into_i32(self) -> i32 {
-        self.0
-    }
-}
-
-/// Free-form feed processing diagnostic retained for operators.
-#[derive(Debug, macros::SqlxBridge)]
-pub(crate) struct StoredFeedDiagnostic(String);
-
-impl StoredFeedDiagnostic {
-    fn bounded(value: &str) -> Self {
-        const LIMIT: usize = 1_024;
-        if value.chars().count() <= LIMIT {
-            return Self(value.to_owned());
-        }
-        let prefix: String = value.chars().take(LIMIT - 1).collect();
-        Self(format!("{prefix}…"))
-    }
-
-    fn into_inner(self) -> String {
         self.0
     }
 }
@@ -80,8 +63,8 @@ pub(crate) struct ClaimedFeedEventRow {
     phase: FeedEventPhase,
     regeneration_attempts: FeedEventAttempts,
     publication_attempts: FeedEventAttempts,
-    regeneration_diagnostic: Option<StoredFeedDiagnostic>,
-    publication_diagnostic: Option<StoredFeedDiagnostic>,
+    regeneration_diagnostic: Option<JobDiagnostic>,
+    publication_diagnostic: Option<JobDiagnostic>,
     next_attempt_at: UtcInstant,
     claimed_at: Option<UtcInstant>,
     terminal_at: Option<UtcInstant>,
@@ -99,7 +82,7 @@ pub(crate) struct DeadLetterRow {
     phase: FeedEventPhase,
     attempts: FeedEventAttempts,
     terminal_at: UtcInstant,
-    diagnostic: Option<StoredFeedDiagnostic>,
+    diagnostic: Option<JobDiagnostic>,
 }
 
 impl DeadLetterRow {
@@ -119,7 +102,9 @@ impl DeadLetterRow {
             phase: self.phase,
             attempts: self.attempts.into_i32(),
             terminal_at: self.terminal_at,
-            diagnostic: self.diagnostic.map(StoredFeedDiagnostic::into_inner),
+            diagnostic: self
+                .diagnostic
+                .map(|diagnostic| diagnostic.as_str().to_owned()),
         })
     }
 }
@@ -198,8 +183,10 @@ impl From<ClaimedFeedEventRow> for ClaimedRow {
         };
         let regeneration_attempts = regeneration_attempts.into_i32();
         let publication_attempts = publication_attempts.into_i32();
-        let regeneration_diagnostic = regeneration_diagnostic.map(StoredFeedDiagnostic::into_inner);
-        let publication_diagnostic = publication_diagnostic.map(StoredFeedDiagnostic::into_inner);
+        let regeneration_diagnostic =
+            regeneration_diagnostic.map(|diagnostic| diagnostic.as_str().to_owned());
+        let publication_diagnostic =
+            publication_diagnostic.map(|diagnostic| diagnostic.as_str().to_owned());
         Self::Record(Box::new(FeedEventRecord {
             id,
             feed_path,
@@ -504,7 +491,7 @@ pub(crate) trait FeedEventDialect: Backend {
     async fn retry_regeneration(
         connection: &mut Self::Connection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         next_attempt_at: UtcInstant,
     ) -> Result<(), FeedEventError>;
 
@@ -512,7 +499,7 @@ pub(crate) trait FeedEventDialect: Backend {
     async fn dead_letter_regeneration(
         connection: &mut Self::Connection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         now: UtcInstant,
     ) -> Result<(), FeedEventError>;
 
@@ -520,7 +507,7 @@ pub(crate) trait FeedEventDialect: Backend {
     async fn retry_publication(
         connection: &mut Self::Connection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         next_attempt_at: UtcInstant,
     ) -> Result<(), FeedEventError>;
 
@@ -528,7 +515,7 @@ pub(crate) trait FeedEventDialect: Backend {
     async fn dead_letter_publication(
         connection: &mut Self::Connection,
         ids: &[FeedEventId],
-        error: &StoredFeedDiagnostic,
+        error: &JobDiagnostic,
         now: UtcInstant,
     ) -> Result<(), FeedEventError>;
     /// Requeue a stale generation with a fresh regeneration budget.
@@ -576,12 +563,6 @@ const INSERT_FEED_EVENT: &str =
 
 /// The maximum rows one terminal-retention statement may delete.
 const TERMINAL_PRUNE_LIMIT: RowLimit = RowLimit::at_most(200);
-const FAILED_EVENT_RETENTION: Duration = Duration::from_hours(168);
-
-fn failed_event_cutoff(now: UtcInstant) -> UtcInstant {
-    now.checked_sub(FAILED_EVENT_RETENTION)
-        .unwrap_or(UtcInstant::MIN)
-}
 
 impl<DB: Database> FeedEventStore<DB> {
     #[must_use]
@@ -729,7 +710,7 @@ where
             return Err(FeedEventRedriveRejected.into());
         }
         let connection = DB::write_connection(transaction)?;
-        let failed_cutoff = failed_event_cutoff(now);
+        let failed_cutoff = helpers::dead_letter_cutoff(now);
         if DB::redrive_dead_letters(connection, ids, now, failed_cutoff).await? {
             Ok(())
         } else {
@@ -787,7 +768,7 @@ where
             return Ok(());
         }
         let connection = DB::write_connection(transaction)?;
-        let error = StoredFeedDiagnostic::bounded(error);
+        let error = JobDiagnostic::bounded(error);
         DB::retry_regeneration(connection, ids, &error, next_attempt_at).await
     }
 
@@ -807,7 +788,7 @@ where
             return Ok(());
         }
         let connection = DB::write_connection(transaction)?;
-        let error = StoredFeedDiagnostic::bounded(error);
+        let error = JobDiagnostic::bounded(error);
         DB::dead_letter_regeneration(connection, ids, &error, now).await
     }
 
@@ -827,7 +808,7 @@ where
             return Ok(());
         }
         let connection = DB::write_connection(transaction)?;
-        let error = StoredFeedDiagnostic::bounded(error);
+        let error = JobDiagnostic::bounded(error);
         DB::retry_publication(connection, ids, &error, next_attempt_at).await
     }
 
@@ -847,7 +828,7 @@ where
             return Ok(());
         }
         let connection = DB::write_connection(transaction)?;
-        let error = StoredFeedDiagnostic::bounded(error);
+        let error = JobDiagnostic::bounded(error);
         DB::dead_letter_publication(connection, ids, &error, now).await
     }
 
@@ -892,7 +873,7 @@ where
         fields(db.system = DB::DB_SYSTEM)
     )]
     async fn prune_terminal_events(&self, now: UtcInstant) -> Result<u64, FeedEventError> {
-        let failed_cutoff = failed_event_cutoff(now);
+        let failed_cutoff = helpers::dead_letter_cutoff(now);
         let mut deleted = 0;
         loop {
             let batch =
@@ -934,15 +915,6 @@ mod tests {
     use crate::test_support::{Backend, backends, confirmed_for, fp};
     use rstest::*;
     use rstest_reuse::*;
-
-    #[test]
-    fn diagnostics_are_truncated_at_a_unicode_scalar_boundary() {
-        let value = format!("{}{}", "🦀".repeat(1_024), "tail");
-        let bounded = StoredFeedDiagnostic::bounded(&value).into_inner();
-        assert_eq!(bounded.chars().count(), 1_024);
-        assert_eq!(bounded.chars().last(), Some('…'));
-        assert!(bounded.starts_with(&"🦀".repeat(1_023)));
-    }
 
     async fn confirmed<T>(
         scope: &WriteScope,
@@ -2300,9 +2272,7 @@ mod tests {
         let claimed_rows = crate::with_closeable_pool!(env.base.pool(), pool, {
             for fixture in &fixtures {
                 let attempts = FeedEventAttempts(fixture.2);
-                let diagnostic = fixture
-                    .3
-                    .map(|error| StoredFeedDiagnostic(error.to_owned()));
+                let diagnostic = fixture.3.map(JobDiagnostic::bounded);
                 sqlx::query(
                     "INSERT INTO feed_events \
                      (feed_url, status, phase, regeneration_attempts, publication_attempts, \

@@ -14,9 +14,13 @@ use crate::feed_cache::{
     FeedCacheGeneratedAt, FeedCacheRepresentationModifiedAt, StoredFeedBody,
     StoredFeedSemanticFingerprint,
 };
-use crate::feed_events::{FeedEventAttempts, StoredFeedDiagnostic};
+use crate::feed_events::FeedEventAttempts;
 use crate::helpers::{SerializedPostTags, SessionCreatedAt, SessionLastUsedAt, StoredSessionLabel};
 use crate::invites::{InviteCreatedAt, InviteExpiresAt};
+use crate::job_queue::{
+    FailureClass, JobAttempts, JobClaims, JobDiagnostic, JobKind, JobStatus, JobVersion,
+    StoredJobKey, StoredJobPayload,
+};
 use crate::media::MediaDeleteMode;
 use crate::passkeys::{
     PasskeyCredentialId, PasskeyLabel, PasskeyRpAdvisoryLockKey, PasskeyUserHandle,
@@ -44,7 +48,7 @@ use common::email::Email;
 use common::etag::ETag;
 use common::idempotency_key::IdempotencyKey;
 use common::ids::{
-    AudienceId, ChannelId, FeedEventId, PostId, RevisionId, SubscriptionId, TagId, UserId,
+    AudienceId, ChannelId, FeedEventId, JobId, PostId, RevisionId, SubscriptionId, TagId, UserId,
 };
 use common::media::{
     ByteSize, ContentHash, ContentType, Filename, MediaReferenceForm, MediaReferenceKind,
@@ -208,8 +212,18 @@ approve_storage_binds!(
     DisplayName,
     ETag,
     Email,
+    FailureClass,
     FeedEventId,
     Filename,
+    JobAttempts,
+    JobClaims,
+    JobId,
+    JobKind,
+    JobStatus,
+    JobVersion,
+    JobDiagnostic,
+    StoredJobKey,
+    StoredJobPayload,
     IdempotencyKey,
     IdempotencyAdvisoryLockKey,
     InstanceId,
@@ -285,7 +299,6 @@ approve_storage_binds!(
     SessionLastUsedAt,
     StoredFeedBody,
     StoredFeedSemanticFingerprint,
-    StoredFeedDiagnostic,
     PublisherGeneration,
     StoredPostSearchPattern,
     StoredPostSearchText,

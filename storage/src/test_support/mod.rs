@@ -14,6 +14,7 @@
 mod backend;
 mod feed_cache;
 mod feeds;
+pub mod job_queue;
 mod mail;
 mod media;
 mod post_service;
@@ -41,6 +42,9 @@ pub use crate::media_manager::{TestMediaManagerParts, media_manager_for_test};
 
 pub use feed_cache::SeedFeedCache;
 pub use feeds::fp;
+pub use job_queue::{
+    JobWrite, WholeJobQueue, bury, fail_job_writes, job_selection, mend_job_writes,
+};
 pub use mail::noop_mailer;
 pub(crate) use media::RawMediaFilename;
 #[cfg(any(test, feature = "test-utils"))]

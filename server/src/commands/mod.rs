@@ -1,6 +1,7 @@
 mod account;
 mod backup;
 mod dispatch;
+mod job_queue;
 mod lifecycle;
 mod shut_down;
 mod site_config;

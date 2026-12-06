@@ -1,5 +1,6 @@
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use jiff::{Timestamp, civil, tz::TimeZone};
 use serde::{Deserialize, Serialize, de};
@@ -177,6 +178,13 @@ impl UtcInstant {
         amount: A,
     ) -> Result<Self, InvalidInstant> {
         Self::from_timestamp(self.0.checked_sub(amount).map_err(|_| InvalidInstant)?)
+    }
+
+    /// The instant `wait` after this one, or [`Self::MAX`]. For an expiry or a wait
+    /// that ends past the last instant, which is as good as never.
+    #[must_use]
+    pub fn saturating_add(self, wait: Duration) -> Self {
+        self.checked_add(wait).unwrap_or(Self::MAX)
     }
 
     /// The current wall-clock instant in UTC.
@@ -542,7 +550,6 @@ mod tests {
 
     #[test]
     fn utc_instant_checked_arithmetic_rejects_library_and_application_overflow() {
-        use std::time::Duration;
         assert!(
             UtcInstant::MIN
                 .checked_sub(Duration::from_nanos(1))
@@ -574,6 +581,20 @@ mod tests {
             "9999-12-30T22:00:00.999999999-00:01"
                 .parse::<UtcInstant>()
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn utc_instant_saturating_add_stops_at_the_last_instant() {
+        let hour = Duration::from_hours(1);
+        assert_eq!(
+            UtcInstant::MIN.saturating_add(hour).to_string(),
+            "0001-01-01T01:00:00.000000000Z"
+        );
+        assert_eq!(UtcInstant::MAX.saturating_add(hour), UtcInstant::MAX);
+        assert_eq!(
+            UtcInstant::MIN.saturating_add(Duration::MAX),
+            UtcInstant::MAX
         );
     }
 
