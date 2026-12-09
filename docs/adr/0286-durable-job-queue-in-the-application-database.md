@@ -1,6 +1,6 @@
-# ADR-DRAFT: Durable job queue in the application database
+# ADR-0286: Durable job queue in the application database
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-01
 - Issue: [#2227](https://github.com/jaunder-org/jaunder/issues/2227)
 
@@ -17,7 +17,7 @@ whether one background-work mechanism could serve more than one kind of work.
 
 The work has to be enqueued in the transaction of the mutation that causes it,
 so that, for example, an Invitation and its mail commit together or neither does
-([ADR-0164](../0164-structural-write-scopes-and-mutation-outcomes.md)). Jaunder
+([ADR-0164](0164-structural-write-scopes-and-mutation-outcomes.md)). Jaunder
 runs on SQLite or PostgreSQL with no other service. Moving the queue to an
 external broker, such as a Redis-like store, was considered and deferred. It
 would have given up transactional enqueue, and nothing yet needed what it would
@@ -110,11 +110,11 @@ add.
 - Changing a payload's shape needs a new payload version. A build ignores kinds
   and versions it cannot handle, and leaves them for a build that can.
 - The audited write surface of
-  [ADR-0164](../0164-structural-write-scopes-and-mutation-outcomes.md) grows
-  from 102 to 109 methods: Dead Letter Queue (2), Job Queue (1) and Runner Queue
-  (4). A handler receives no transaction of the runner's.
+  [ADR-0164](0164-structural-write-scopes-and-mutation-outcomes.md) grows from
+  102 to 109 methods: Dead Letter Queue (2), Job Queue (1) and Runner Queue (4).
+  A handler receives no transaction of the runner's.
 - Dead letters join the transient surfaces of
-  [ADR-0167](../0167-bounded-transient-data-retention.md). Database maintenance
+  [ADR-0167](0167-bounded-transient-data-retention.md). Database maintenance
   deletes them seven days after they terminate, against the same frozen instant,
   and reports a failure without the database's text. Pending and claimed Jobs
   are work, not retained data.
