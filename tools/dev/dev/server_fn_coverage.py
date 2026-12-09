@@ -19,7 +19,9 @@ lives with it (ADR-0120).
 **Attribution walks ancestors.** An instrument span's parent is its request
 span, whose parent is the `e2e.test` span, so a hit walks `parent_span_id`
 upward to a known test. A walk that reaches none is an orphan, recorded by
-reason rather than dropped, since a silent drop would understate coverage.
+reason rather than dropped, since a silent drop would understate coverage. A
+walk that reaches a parent the capture lacks, other than the run-wide one,
+means a span was lost, and the capture is refused as incomplete.
 """
 
 import json
@@ -33,6 +35,7 @@ from dev.traces import (
     Filters,
     Span,
     get_attr,
+    injected_parents,
     parse_spans,
     read_instance_diag_logs,
     read_trace_member,
@@ -153,7 +156,7 @@ def _attribute(start: Span, by_id: dict[str, Span], tests: dict[str, str]) -> st
         if parent in tests:
             return tests[parent]
         if parent not in by_id:
-            raise _Orphan(f"unknown-parent:{parent}")
+            raise _Orphan(f"unknown-parent:{parent}", parent)
         current = by_id[parent]
     raise _Orphan("depth-exceeded")
 
@@ -162,16 +165,28 @@ class _Orphan(Exception):
     """Why a hit reached no test: `no-parent`, `unknown-parent:<id>` (the id is
     the evidence of where the chain came from) or `depth-exceeded`."""
 
+    def __init__(self, reason: str, missing: str = "") -> None:
+        super().__init__(reason)
+        self.missing = missing
+
 
 def extract(spans: list[Span], inventory: list[ServerFn]) -> Coverage:
-    """Coverage of `inventory` by one lane's spans."""
+    """Coverage of `inventory` by one lane's spans.
+
+    A chain may end at the run-wide parent, which the capture never holds: a
+    hit before any test began is an orphan. Any other missing parent is a span
+    the capture lost, so the capture is refused (#2210) rather than its hit
+    read as an attribution leak.
+    """
     by_id = {span.span_id: span for span in spans if span.span_id}
     tests = {
         span.span_id: get_attr(span.raw, TEST_TITLE_ATTR)
         for span in spans
         if span.name == TEST_SPAN and span.span_id
     }
+    run_parents = injected_parents(spans)
     coverage = Coverage()
+    lost: set[str] = set()
     for span in spans:
         fn = _identify(span, inventory)
         if fn is None:
@@ -179,9 +194,17 @@ def extract(spans: list[Span], inventory: list[ServerFn]) -> Coverage:
         try:
             title = _attribute(span, by_id, tests)
         except _Orphan as orphan:
+            if orphan.missing and orphan.missing not in run_parents:
+                lost.add(f"{span.name} ({span.span_id}) under {orphan.missing}")
             coverage.orphans.setdefault(fn.qualified, set()).add(str(orphan))
         else:
             coverage.covered.setdefault(fn.qualified, set()).add(title)
+    if lost:
+        raise EvidenceError(
+            "the capture is incomplete: server-fn span(s) descend from a span it "
+            f"lacks — {'; '.join(sorted(lost))} — re-run the lane; do not "
+            f"regenerate the snapshot from this capture"
+        )
     return coverage
 
 
