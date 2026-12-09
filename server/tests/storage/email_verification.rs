@@ -6,7 +6,7 @@ use common::time::UtcInstant;
 use common::token::RawToken;
 use rstest::*;
 use rstest_reuse::*;
-use storage::test_support::{Backend, SeedUser, backends, confirmed_for};
+use storage::test_support::{Backend, SeedUser, backends, backends_matrix, confirmed_for};
 use storage::{
     EmailVerificationConsumption, EmailVerificationStorage, UseEmailVerificationError, WriteScope,
     WriteScopeError,
@@ -137,9 +137,17 @@ async fn use_email_verification_unknown_token_returns_not_found(#[case] backend:
     );
 }
 
-#[apply(backends)]
+/// Mail carrying the first link to an address may have been delivered before its
+/// attempt was retried, so a second link to the same address leaves it valid.
+#[apply(backends_matrix)]
+#[case::same_address("alice@example.com", true)]
+#[case::another_address("alice2@example.com", false)]
 #[tokio::test]
-async fn second_email_verification_supersedes_first(#[case] backend: Backend) {
+async fn second_email_verification_supersedes_first_unless_to_the_same_address(
+    backend: Backend,
+    #[case] second_address: &str,
+    #[case] first_stays_valid: bool,
+) {
     let env = backend.setup().await;
 
     let user_id = SeedUser::new()
@@ -157,12 +165,11 @@ async fn second_email_verification_supersedes_first(#[case] backend: Backend) {
     )
     .await;
 
-    // Create a second verification; the first should be superseded.
     let second_token = create_email_verification(
         env.email_verifications(),
         env.write_scope(),
         user_id,
-        "alice2@example.com".parse().unwrap(),
+        second_address.parse().unwrap(),
         expires_at,
     )
     .await;
@@ -171,8 +178,14 @@ async fn second_email_verification_supersedes_first(#[case] backend: Backend) {
     let consumption =
         use_email_verification(env.email_verifications(), env.write_scope(), second_token).await;
     assert_eq!(consumption.user_id, user_id);
-    assert_eq!(consumption.email, "alice2@example.com");
+    assert_eq!(consumption.email, second_address);
 
+    if first_stays_valid {
+        let consumption =
+            use_email_verification(env.email_verifications(), env.write_scope(), first_token).await;
+        assert_eq!(consumption.email, "alice@example.com");
+        return;
+    }
     // First token is now either NotFound or Expired.
     let err =
         use_email_verification_result(env.email_verifications(), env.write_scope(), first_token)

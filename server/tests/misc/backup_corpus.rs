@@ -1982,7 +1982,7 @@ mod writer_tests {
 
     #[apply(backends)]
     #[tokio::test]
-    async fn current_writer_satisfies_independent_schema_55_v3_raw_wire_oracle(
+    async fn current_writer_satisfies_independent_schema_56_v3_raw_wire_oracle(
         #[case] backend: Backend,
     ) {
         for output in CorpusIoMode::ALL {
@@ -2015,7 +2015,7 @@ mod writer_tests {
             };
 
             assert_writer_version_is_uniquely_supported(&extracted);
-            assert_schema_55_v3_raw_wire_oracle(&extracted, output, &ids);
+            assert_schema_56_v3_raw_wire_oracle(&extracted, output, &ids);
         }
     }
 
@@ -2053,7 +2053,7 @@ mod writer_tests {
             format_compatibility_diagnostic("format-3 is the sole current writer oracle")
         );
     }
-    fn assert_schema_55_v3_raw_wire_oracle(
+    fn assert_schema_56_v3_raw_wire_oracle(
         export: &Path,
         output: CorpusIoMode,
         ids: &BackupFixtureIds,
@@ -2089,9 +2089,9 @@ mod writer_tests {
         );
         assert_eq!(
             manifest["schema_version"],
-            Value::from(55),
+            Value::from(56),
             "{}",
-            format_compatibility_diagnostic("current writer must match the schema-55 oracle")
+            format_compatibility_diagnostic("current writer must match the schema-56 oracle")
         );
         assert!(
             manifest["schema_checksum"].is_string(),

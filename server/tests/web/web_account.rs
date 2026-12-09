@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use common::MutationOutcome;
 use common::content_license::ContentLicense;
-use common::mailer::test_utils::CapturingMailSender;
+use common::mailer::MailAvailability;
 use common::registration::RegistrationPolicy;
 use common::test_support::{
     parse_bio, parse_display_name, parse_email, parse_invite_ttl_hours, parse_session_label,
@@ -13,15 +13,19 @@ use jiff::ToSpan;
 use server_fn::ServerFn;
 use storage::{EmailVerified, ProfileUpdate};
 
+use host::test_support::metrics::CountedMetrics;
 use rstest::*;
 use rstest_reuse::*;
 
 use crate::helpers::{
-    create_operator_and_session, create_session_for, create_user_and_session, make_app, post_form,
-    post_server_fn, post_server_fn_request_fixture, session_cookie,
+    assert_nothing_enqueued, create_operator_and_session, create_session_for,
+    create_user_and_session, enqueued, make_app, post_form, post_server_fn,
+    post_server_fn_request_fixture, session_cookie,
 };
+use storage::mail_jobs::InvitationMail;
 use storage::test_support::{
-    Backend, SeedUser, backends, write_scope_with_commit_acknowledgement_loss,
+    Backend, JobWrite, SeedUser, backends, fail_job_writes,
+    write_scope_with_commit_acknowledgement_loss,
 };
 
 #[derive(serde::Serialize)]
@@ -506,12 +510,12 @@ async fn revoke_session_removes_session_and_reauth_fails(#[case] backend: Backen
 #[apply(backends)]
 #[tokio::test]
 async fn create_invite_nested_request_maps_fields(#[case] backend: Backend) {
+    let counted = CountedMetrics::install();
     let env = backend
         .setup()
         .registration(RegistrationPolicy::OperatorInvites)
         .await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base; mail = MailAvailability::Available);
     let cookie = create_operator_and_session(
         std::sync::Arc::clone(&env.users()),
         std::sync::Arc::clone(&env.sessions()),
@@ -531,25 +535,27 @@ async fn create_invite_nested_request_maps_fields(#[case] backend: Backend) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "create_invite failed: {body}");
+    counted.assert("jaunder.auth.invites", &[("event", "created")], 1);
 
-    let sent = mailer.sent();
-    assert_eq!(sent.len(), 1, "expected one invite email");
-    assert_eq!(sent[0].to.len(), 1);
-    assert_eq!(sent[0].to[0], "invitee@example.com");
     assert!(
-        sent[0]
-            .body_text
-            .contains("https://example.com/register?invite_code="),
-        "email should contain the invite link, got: {}",
-        sent[0].body_text
-    );
-    assert!(
-        sent[0].body_text.contains("expires in 37 hours"),
-        "email should preserve the requested TTL, got: {}",
-        sent[0].body_text
+        body.contains("invitee@example.com"),
+        "the response names whom the invitation goes to: {body}"
     );
     let invites = env.invites().list_invites().await.unwrap();
     assert_eq!(invites.len(), 1, "expected one stored invite");
+    let expires_with_it = "SELECT COUNT(*) FROM job_queue JOIN invites \
+         ON job_queue.expires_at = invites.expires_at WHERE job_key IS NULL";
+    let pool = env.base.pool();
+    assert_eq!(pool.scalar_i64(expires_with_it).await.unwrap(), 1);
+    let mail = enqueued::<InvitationMail>(&env).await;
+    assert_eq!(mail.len(), 1, "expected one invitation mail");
+    assert_eq!(mail[0].code.as_ref(), invites[0].code.as_ref());
+    assert_eq!(mail[0].recipient, "invitee@example.com");
+    assert_eq!(mail[0].ttl.value(), 37);
+    assert!(
+        !body.contains(invites[0].code.as_ref()),
+        "the response must not carry the code: {body}"
+    );
     let stored_ttl = invites[0].expires_at.value() - invites[0].created_at.value();
     let expected_expiry = invites[0]
         .created_at
@@ -622,8 +628,7 @@ async fn invitation_policy_role_matrix_enforces_authority_without_side_effects(
         (RegistrationPolicy::Open, false, false),
     ] {
         let env = backend.setup().registration(policy).await;
-        let mailer = Arc::new(CapturingMailSender::new());
-        let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+        let app = make_app!(&env, &env.base; mail = MailAvailability::Available);
         let member_cookie = create_user_and_session(
             std::sync::Arc::clone(&env.users()),
             std::sync::Arc::clone(&env.sessions()),
@@ -685,9 +690,9 @@ async fn invitation_policy_role_matrix_enforces_authority_without_side_effects(
             expected_invites,
         );
         assert_eq!(
-            mailer.sent().len(),
+            enqueued::<InvitationMail>(&env).await.len(),
             expected_invites,
-            "{policy:?} unauthorized issuance must not send mail"
+            "{policy:?} unauthorized issuance must not enqueue mail"
         );
 
         let (anonymous_list_status, _) = post_form(
@@ -735,29 +740,46 @@ async fn invitation_policy_role_matrix_enforces_authority_without_side_effects(
     }
 }
 
-// create_invite errors when the site base URL is unset — and sends no email (no orphan).
+/// What fails the creation of an invitation.
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    /// The invitation and its mail stand or fall together.
+    Enqueue,
+    NoMail,
+    NoBaseUrl,
+}
+
 #[apply(backends)]
 #[tokio::test]
-async fn create_invite_without_base_url_errors_and_sends_nothing(#[case] backend: Backend) {
-    let env = backend
+async fn create_invite_that_fails_leaves_neither_invitation_nor_mail(
+    #[case] backend: Backend,
+    #[values(Fault::Enqueue, Fault::NoMail, Fault::NoBaseUrl)] fault: Fault,
+) {
+    let counted = CountedMetrics::install();
+    let setup = backend
         .setup()
-        .registration(RegistrationPolicy::OperatorInvites)
-        .base_url(None)
-        .await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
-    let cookie = create_operator_and_session(
-        std::sync::Arc::clone(&env.users()),
-        std::sync::Arc::clone(&env.sessions()),
-        env.write_scope(),
-    )
-    .await
-    .cookie();
-    let (status, _) = post_server_fn(
-        app.clone(),
+        .registration(RegistrationPolicy::OperatorInvites);
+    let env = match fault {
+        Fault::NoBaseUrl => setup.base_url(None).await,
+        _ => setup.await,
+    };
+    // The default app cannot send mail.
+    let app = if let Fault::NoMail = fault {
+        make_app!(&env, &env.base)
+    } else {
+        make_app!(&env, &env.base; mail = MailAvailability::Available)
+    };
+    let cookie = create_operator_and_session(env.users(), env.sessions(), env.write_scope())
+        .await
+        .cookie();
+    if let Fault::Enqueue = fault {
+        fail_job_writes(&env, JobWrite::Insert).await;
+    }
+    let (status, body) = post_server_fn(
+        app,
         &web::invites::Create {
             request: web::invites::CreateInviteRequest {
-                expires_in_hours: Some(parse_invite_ttl_hours("24")),
+                expires_in_hours: None,
                 recipient_email: parse_email("invitee@example.com"),
             },
         },
@@ -765,15 +787,14 @@ async fn create_invite_without_base_url_errors_and_sends_nothing(#[case] backend
     )
     .await;
 
-    assert_ne!(status, StatusCode::OK, "a missing base URL must error");
-    assert!(
-        mailer.sent().is_empty(),
-        "no email must be sent when the base URL is unset"
-    );
-    assert!(
-        env.invites().list_invites().await.unwrap().is_empty(),
-        "no invite must be created when the base URL is unset"
-    );
+    let expected = match fault {
+        Fault::NoBaseUrl => StatusCode::BAD_REQUEST,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    assert_eq!(status, expected, "{body}");
+    assert!(env.invites().list_invites().await.unwrap().is_empty());
+    assert_nothing_enqueued(&env).await;
+    counted.assert("jaunder.auth.invites", &[("event", "created")], 0);
 }
 
 // create_invite rejects a malformed recipient address before creating any invite.
@@ -781,8 +802,7 @@ async fn create_invite_without_base_url_errors_and_sends_nothing(#[case] backend
 #[tokio::test]
 async fn create_invite_invalid_recipient_returns_error(#[case] backend: Backend) {
     let env = backend.setup().await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base; mail = MailAvailability::Available);
     let cookie = create_operator_and_session(
         std::sync::Arc::clone(&env.users()),
         std::sync::Arc::clone(&env.sessions()),
@@ -801,57 +821,58 @@ async fn create_invite_invalid_recipient_returns_error(#[case] backend: Backend)
     .await;
 
     assert_ne!(status, StatusCode::OK, "a malformed recipient must error");
-    assert!(
-        mailer.sent().is_empty(),
-        "no email must be sent for a malformed recipient"
-    );
+    assert_nothing_enqueued(&env).await;
     assert!(
         env.invites().list_invites().await.unwrap().is_empty(),
         "no invite must be created for a malformed recipient"
     );
 }
 
-// create_invite propagates a mail-send failure (the noop mailer reports NotConfigured).
+// The invitation and its mail may be there, so the answer says so, and one that is
+// not known to exist is not counted.
 #[apply(backends)]
 #[tokio::test]
-async fn create_invite_send_failure_returns_error(#[case] backend: Backend) {
+async fn create_invite_whose_commit_is_not_acknowledged_is_uncertain(#[case] backend: Backend) {
+    let counted = CountedMetrics::install();
     let env = backend
         .setup()
         .registration(RegistrationPolicy::OperatorInvites)
         .await;
-    let app = make_app!(&env, &env.base);
-    let cookie = create_operator_and_session(
-        std::sync::Arc::clone(&env.users()),
-        std::sync::Arc::clone(&env.sessions()),
-        env.write_scope(),
-    )
-    .await
-    .cookie();
+    let write_scope = write_scope_with_commit_acknowledgement_loss(&env.write_scope());
+    let app = make_app!(&env, &env.base; override_write_scope = write_scope, auth_write_scope = env.write_scope(), mail = MailAvailability::Available);
+    let cookie = create_operator_and_session(env.users(), env.sessions(), env.write_scope())
+        .await
+        .cookie();
 
-    // `post_server_fn` uses the noop mailer, whose `send_email` fails with
-    // `NotConfigured`.
-    let (status, _) = post_server_fn(
-        app.clone(),
+    let recipient = parse_email("invitee@example.com");
+    let (status, body) = post_server_fn(
+        app,
         &web::invites::Create {
             request: web::invites::CreateInviteRequest {
-                expires_in_hours: Some(parse_invite_ttl_hours("24")),
-                recipient_email: parse_email("invitee@example.com"),
+                expires_in_hours: None,
+                recipient_email: recipient.clone(),
             },
         },
         Some(&cookie),
     )
     .await;
 
-    assert_ne!(status, StatusCode::OK, "a mail-send failure must error");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<MutationOutcome<common::email::Email>>(&body).expect("outcome"),
+        MutationOutcome::CommitIndeterminate(recipient)
+    );
+    assert_eq!(env.invites().list_invites().await.unwrap().len(), 1);
+    assert_eq!(enqueued::<InvitationMail>(&env).await.len(), 1);
+    counted.assert("jaunder.auth.invites", &[("event", "created")], 0);
 }
 
-// create_invite with an out-of-range expiry (u64::MAX hours) errors before emailing.
+// create_invite with an out-of-range expiry (u64::MAX hours) enqueues nothing.
 #[apply(backends)]
 #[tokio::test]
 async fn create_invite_large_hours_returns_error(#[case] backend: Backend) {
     let env = backend.setup().await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base; mail = MailAvailability::Available);
     let cookie = create_operator_and_session(
         std::sync::Arc::clone(&env.users()),
         std::sync::Arc::clone(&env.sessions()),
@@ -872,11 +893,7 @@ async fn create_invite_large_hours_returns_error(#[case] backend: Backend) {
     // The out-of-range expiry is rejected at typed-arg decode (`Option<InviteTtlHours>`,
     // #582) — the framework's status, before the handler runs.
     assert_ne!(status, StatusCode::OK);
-    // The overflow must be caught before any email is attempted (proves ordering).
-    assert!(
-        mailer.sent().is_empty(),
-        "an out-of-range expiry must error before emailing"
-    );
+    assert_nothing_enqueued(&env).await;
     assert!(
         env.invites().list_invites().await.unwrap().is_empty(),
         "an out-of-range expiry must not create an invite"
@@ -884,7 +901,7 @@ async fn create_invite_large_hours_returns_error(#[case] backend: Backend) {
 }
 
 // #582: an omitted `expires_in_hours` (the field left out entirely) decodes the optional
-// `InviteTtlHours` arg to `None` → the 168 default → the invite is created and emailed.
+// `InviteTtlHours` arg to `None` → the 168 default → the invitation is created.
 #[apply(backends)]
 #[tokio::test]
 async fn create_invite_omits_hours_uses_default(#[case] backend: Backend) {
@@ -892,8 +909,7 @@ async fn create_invite_omits_hours_uses_default(#[case] backend: Backend) {
         .setup()
         .registration(RegistrationPolicy::OperatorInvites)
         .await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base; mail = MailAvailability::Available);
     let cookie = create_operator_and_session(
         std::sync::Arc::clone(&env.users()),
         std::sync::Arc::clone(&env.sessions()),
@@ -914,13 +930,9 @@ async fn create_invite_omits_hours_uses_default(#[case] backend: Backend) {
     .await;
 
     assert_eq!(status, StatusCode::OK, "omitted TTL should default: {body}");
-    let sent = mailer.sent();
-    assert_eq!(sent.len(), 1, "default-TTL invite should be emailed");
-    assert!(
-        sent[0].body_text.contains("expires in 168 hours"),
-        "omitted TTL should use the 168-hour default, got: {}",
-        sent[0].body_text
-    );
+    let mail = enqueued::<InvitationMail>(&env).await;
+    assert_eq!(mail.len(), 1, "default-TTL invitation should be enqueued");
+    assert_eq!(mail[0].ttl.value(), 168);
 }
 
 // #582: an *empty-present* `expires_in_hours=` (what the ValidatedInput submits when the
@@ -933,8 +945,7 @@ async fn create_invite_empty_hours_uses_default(#[case] backend: Backend) {
         .setup()
         .registration(RegistrationPolicy::OperatorInvites)
         .await;
-    let mailer = Arc::new(CapturingMailSender::new());
-    let app = make_app!(&env, &env.base; override_mailer = mailer.clone());
+    let app = make_app!(&env, &env.base; mail = MailAvailability::Available);
     let cookie = create_operator_and_session(
         std::sync::Arc::clone(&env.users()),
         std::sync::Arc::clone(&env.sessions()),
@@ -953,13 +964,9 @@ async fn create_invite_empty_hours_uses_default(#[case] backend: Backend) {
     .await;
 
     assert_eq!(status, StatusCode::OK, "empty TTL should default: {body}");
-    let sent = mailer.sent();
-    assert_eq!(sent.len(), 1, "default-TTL invite should be emailed");
-    assert!(
-        sent[0].body_text.contains("expires in 168 hours"),
-        "empty TTL should use the 168-hour default, got: {}",
-        sent[0].body_text
-    );
+    let mail = enqueued::<InvitationMail>(&env).await;
+    assert_eq!(mail.len(), 1, "default-TTL invitation should be enqueued");
+    assert_eq!(mail[0].ttl.value(), 168);
 }
 
 // revoke_session returns error when target session does not exist.

@@ -1,11 +1,14 @@
 //! Password-reset vertical — wasm-only UI (ADR-0070): the forgot-password and
 //! reset-password pages.
 
-use super::api::{Confirm, ConfirmPasswordResetRequest, PasswordResetIdentifier, Request};
+use super::api::{Confirm, ConfirmPasswordResetRequest, Request};
 use crate::error::WebError;
 use crate::forms::{self, Field, ValidatedInput};
 use crate::topbar::Topbar;
-use common::{MutationOutcome, password::PasswordShape, token::RawToken};
+use common::{
+    MutationOutcome, password::PasswordShape, password_reset::PasswordResetIdentifier,
+    token::RawToken,
+};
 use leptos::prelude::*;
 use leptos_router::components::Redirect;
 
@@ -45,7 +48,7 @@ pub fn ForgotPasswordPage() -> impl IntoView {
                             Ok(()) => {
                                 view! {
                                     <p>
-                                        "If there is a verified email address on file, a reset link has been sent. Check your email."
+                                        "If there is a verified email address on file, a reset link will be sent to it."
                                     </p>
                                 }
                                     .into_any()

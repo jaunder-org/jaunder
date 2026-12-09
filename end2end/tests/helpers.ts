@@ -398,7 +398,7 @@ export async function setAndVerifyEmail(
     await goto(page, "/profile/email");
     await page.fill('input[name="email"]', email);
     await click(page, SEL.submit);
-    await expectFlash(page, "Check your email");
+    await expectFlash(page, "A verification link will be sent");
     const mail = await mailbox.waitForNewEmail();
     const token = extractToken(mail);
     allowSecondBoot(
@@ -413,10 +413,8 @@ export async function setAndVerifyEmail(
 /**
  * Submit `/forgot-password` for a username-or-email identifier.
  *
- * Deliberately makes no assertion about the response: callers assert different
- * things about it — the happy path expects a neutral confirmation that does not
- * reveal whether the user exists, while the no-verified-email path expects an
- * error — so the shared part stops at the submit.
+ * Deliberately makes no assertion about the response, which is the same whether
+ * or not the identifier names an account: callers assert it.
  *
  * **Boots the page** (#867): `/forgot-password` is reached from outside a
  * session, and for both current callers it is the page's entry.

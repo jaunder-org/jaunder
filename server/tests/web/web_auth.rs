@@ -28,7 +28,6 @@ macro_rules! secure_app {
             $env,
             &($env).base;
             instance_id = storage::InstanceId::new(),
-            mailer = storage::test_support::noop_mailer(),
             secure_cookies = true,
             resolver = std::sync::Arc::new(
                 jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new(),

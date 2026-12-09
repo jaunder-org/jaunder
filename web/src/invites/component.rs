@@ -9,7 +9,7 @@ use crate::topbar::Topbar;
 use common::{MutationOutcome, email::Email, invite::InviteTtlHours};
 use leptos::prelude::*;
 
-/// Invites vertical — creates new invitations, emailing each invitation link to its recipient
+/// Invites vertical — creates new invitations, each of which is mailed to its recipient
 /// (#433). The ledger contains metadata only; raw codes never reach the client (#400).
 ///
 /// An unavailable policy or an unauthorized viewer sees the client-side "Page not found."
@@ -19,9 +19,7 @@ pub fn InvitesPage() -> impl IntoView {
     let create_action = ServerAction::<Create>::new();
     let successful_creates = RwSignal::new(0_u32);
     Effect::new(move |_| {
-        if let Some(Ok(MutationOutcome::Confirmed(()) | MutationOutcome::CommitIndeterminate(()))) =
-            create_action.value().get()
-        {
+        if let Some(Ok(_)) = create_action.value().get() {
             successful_creates.update(|version| *version += 1);
         }
     });
@@ -152,9 +150,9 @@ fn InviteCreateForm(action: ServerAction<Create>) -> impl IntoView {
     }
 }
 
-/// The create-invite feedback line: on success a "Invitation emailed to …" note that
-/// echoes the recipient the issuer just submitted (read back from the action's own input, since
-/// the server fn returns nothing), on failure the error.
+/// The create-invite feedback line: on success a note of whom the server will mail, which is
+/// the result rather than the action's input because an action clears its input when it
+/// resolves; on failure the error.
 ///
 /// Split out of [`InvitesPage`] (#306) so that page's `view!` carries only creation feedback.
 #[component]
@@ -164,17 +162,16 @@ fn InviteCreateOutcome(action: ServerAction<Create>) -> impl IntoView {
             action
                 .value()
                 .get()
-                .map(|r: Result<MutationOutcome<()>, WebError>| match r {
-                    Ok(MutationOutcome::Confirmed(())) => {
-                        let to = action
-                            .input()
-                            .get()
-                            .map(|args| args.request.recipient_email.to_string())
-                            .unwrap_or_default();
-                        view! { <p class="success">"Invitation emailed to " {to} "."</p> }
+                .map(|r: Result<MutationOutcome<Email>, WebError>| match r {
+                    Ok(MutationOutcome::Confirmed(to)) => {
+                        view! {
+                            <p class="success">
+                                "The invitation will be emailed to " {to.to_string()} "."
+                            </p>
+                        }
                             .into_any()
                     }
-                    Ok(MutationOutcome::CommitIndeterminate(())) => {
+                    Ok(MutationOutcome::CommitIndeterminate(_)) => {
                         view! {
                             <p class="error">
                                 "The invitation may have been created, but its status could not be confirmed. Refresh to check."
