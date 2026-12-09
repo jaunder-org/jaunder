@@ -888,18 +888,28 @@ after the browser context exists, before the traceparent is applied — is
 structural, and anything that ever lands in it must not be attributed to a test.
 An empty bucket is the correct steady state, not dead code. An fn appearing here
 again means something now issues traffic before the test proper starts; a
-different reason or an unfamiliar parent id means a context lost its traceparent
-or the capture is truncated.
+`no-parent` or `depth-exceeded` reason means a context lost its traceparent. An
+`unknown-parent` is recorded only when it names the run-wide parent, the one
+every `e2e.test.lifecycle` span names; any other missing parent is refused, as
+below.
 
 **Truncation the server reports is refused before extraction (#2029).** The
 server's SDK batch span processor loses spans when its queue fills, an export
-fails, or its shutdown flush times out; a lost `request` span leaves its
-server-fn child an `unknown-parent` orphan. The SDK records each loss in the
-capture's `diag.log` (`BatchSpanProcessor.SpanDroppingStarted`, `SpansDropped`,
-`ExportError`, …), so coverage refuses such a capture — and one with no
-`diag.log` — as incomplete rather than reporting a misleading orphan. The E2E VM
-gives the server a 16384-span queue (`OTEL_BSP_MAX_QUEUE_SIZE`) so ordinary host
-load does not overflow it.
+fails, or its shutdown flush times out; a lost `request` span would leave its
+server-fn child looking like an `unknown-parent` orphan. The SDK records each
+loss in the capture's `diag.log` (`BatchSpanProcessor.SpanDroppingStarted`,
+`SpansDropped`, `ExportError`, …), so coverage refuses such a capture — and one
+with no `diag.log` — as incomplete rather than reporting a misleading orphan.
+The E2E VM gives the server a 16384-span queue (`OTEL_BSP_MAX_QUEUE_SIZE`) so
+ordinary host load does not overflow it.
+
+**Truncation nothing reports is refused at attribution (#2210).** The SDK sees a
+span only when it ends, so a `request` span that never ends — or ends after the
+provider shut down — is lost with no `diag.log` record. A server-fn hit whose
+chain reaches a parent the capture lacks, other than the run-wide parent, is
+therefore refused as an incomplete capture, naming the span and the missing
+parent id: re-run the lane, never regenerate from it. A request span and its
+server-fn child both lost leave no orphan; that case stays undetected.
 
 ## Server-side scoped diagnostic log — look here first (#144)
 

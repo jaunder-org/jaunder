@@ -81,11 +81,30 @@ def test_a_uri_hit_and_an_instrument_span_attribute_to_their_test() -> None:
     assert "tags::list_tags" in coverage.covered
 
 
-def test_an_unattributable_hit_is_an_orphan_with_its_reason() -> None:
+def test_a_hit_under_the_run_wide_parent_is_an_orphan_with_its_reason() -> None:
+    # `zz` is the parent the lifecycle spans name: a hit before any test began.
     coverage = extract(sample_spans(), SAMPLE_INVENTORY)
     assert "registration::register" not in coverage.covered
-    (reason,) = coverage.orphans["registration::register"]
-    assert reason.startswith("unknown-parent:")
+    assert coverage.orphans["registration::register"] == {"unknown-parent:zz"}
+
+
+def test_a_hit_under_a_lost_span_refuses_the_capture() -> None:
+    spans = sample_spans()
+    request = next(span for span in spans if span.span_id == "r1")
+    spans.remove(request)
+    with pytest.raises(EvidenceError) as refused:
+        extract(spans, SAMPLE_INVENTORY)
+    message = str(refused.value)
+    assert "the capture is incomplete" in message
+    assert "__server_create_post (i2) under r1" in message
+    assert "re-run the lane" in message
+    assert "do not regenerate" in message
+
+
+def test_without_lifecycle_spans_no_missing_parent_is_exempt() -> None:
+    spans = [span for span in sample_spans() if span.span_id != "l1"]
+    with pytest.raises(EvidenceError, match=r"request \(r4\) under zz"):
+        extract(spans, SAMPLE_INVENTORY)
 
 
 def test_a_parentless_request_hit_is_a_no_parent_orphan() -> None:
@@ -383,8 +402,19 @@ def test_unusable_captures_are_named_failures(tmp_path: Path) -> None:
         coverage_from_capture(tmp_path / "missing.tar.gz", SAMPLE_INVENTORY)
     trace_only = tmp_path / "trace-only.tar.gz"
     write_capture(trace_only, [(instance_diag_member(0), b"")])
-    with pytest.raises(EvidenceError, match="reading the otel trace from"):
+    with pytest.raises(EvidenceError, match=f"refusing .*`{TRACE_MEMBER}` is missing"):
         coverage_from_capture(trace_only, SAMPLE_INVENTORY)
+
+
+def test_a_capture_with_a_lost_span_is_refused_by_name(tmp_path: Path) -> None:
+    capture = tmp_path / "capture-sqlite.tar.gz"
+    without_r1 = SAMPLE.replace('"spanId":"r1"', '"spanId":"gone"')
+    write_capture(
+        capture,
+        [(TRACE_MEMBER, without_r1.encode()), (instance_diag_member(0), b"")],
+    )
+    with pytest.raises(EvidenceError, match=f"refusing {capture}: .* under r1"):
+        coverage_from_captures([capture], SAMPLE_INVENTORY)
 
 
 @pytest.mark.parametrize(
