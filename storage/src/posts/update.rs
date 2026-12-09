@@ -16,8 +16,8 @@ use crate::posts::search::StoredPostSearchText;
 use crate::posts::store::PostDialect;
 use crate::posts::tags::apply_post_tag_diff;
 use crate::posts::update_decision::{
-    AudienceRow, LockedPost, MediaRefRow, PostUpdateDecision, PublishedAtChange, UpdateRejection,
-    check_editable, decide_post_update,
+    AudienceRow, LockedPost, MediaRefRow, PublishedAtChange, UpdateRejection, check_editable,
+    decide_post_update,
 };
 use crate::posts::visibility::replace_post_audiences;
 use crate::sql::QueryStorageExt;
@@ -118,7 +118,7 @@ where
         media: &media,
     };
     let previous_has_public_audience = locked.has_public_audience();
-    let PostUpdateDecision::Apply(plan) = decide_post_update(&locked, input)? else {
+    let Some(plan) = decide_post_update(&locked, input)? else {
         return Ok(PostMutation {
             record: previous.clone(),
             previous,

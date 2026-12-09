@@ -77,13 +77,6 @@ impl LockedPost<'_> {
     }
 }
 
-/// What an update does once it is allowed.
-pub(crate) enum PostUpdateDecision<'a> {
-    /// The request restates the stored Post; nothing is written.
-    Unchanged,
-    Apply(PostUpdatePlan<'a>),
-}
-
 /// Every value the update writes. A `None` keep means the column is not bound
 /// at all, so its stored bytes survive exactly as they are.
 pub(crate) struct PostUpdatePlan<'a> {
@@ -125,14 +118,15 @@ fn published_at_after(
     }
 }
 
-/// Decides what `input` does to the locked Post.
+/// Decides what `input` does to the locked Post: `None` when the request
+/// restates the stored Post, so nothing is written.
 ///
 /// Bookkeeping expectations are checked first, so a stale or mismatched
 /// request is refused even when it would otherwise be a no-op.
 pub(crate) fn decide_post_update<'a>(
     locked: &LockedPost<'a>,
     input: &'a UpdatePostInput,
-) -> Result<PostUpdateDecision<'a>, UpdateRejection> {
+) -> Result<Option<PostUpdatePlan<'a>>, UpdateRejection> {
     let record = locked.record;
     let published_at = published_at_after(record.published_at, input.publish, input.request_clock);
     let slug = record.published_at.is_none().then_some(&input.slug);
@@ -168,7 +162,7 @@ pub(crate) fn decide_post_update<'a>(
             .is_none_or(|audiences| audiences_are_equal(locked.audiences, audiences))
         && old_media == desired_media;
     if unchanged {
-        return Ok(PostUpdateDecision::Unchanged);
+        return Ok(None);
     }
 
     let mut media_locks = media_lock_set(input.rendered.media());
@@ -181,7 +175,7 @@ pub(crate) fn decide_post_update<'a>(
                 filename,
             }),
     );
-    Ok(PostUpdateDecision::Apply(PostUpdatePlan {
+    Ok(Some(PostUpdatePlan {
         slug,
         published_at: if published_at == record.published_at {
             PublishedAtChange::Keep
@@ -362,7 +356,7 @@ mod tests {
         record: &'a PostRecord,
         media: &'a [MediaRefRow],
         input: &'a UpdatePostInput,
-    ) -> Result<PostUpdateDecision<'a>, UpdateRejection> {
+    ) -> Result<Option<PostUpdatePlan<'a>>, UpdateRejection> {
         decide_post_update(
             &LockedPost {
                 record,
@@ -378,18 +372,13 @@ mod tests {
         media: &'a [MediaRefRow],
         input: &'a UpdatePostInput,
     ) -> PostUpdatePlan<'a> {
-        match decide(record, media, input) {
-            Ok(PostUpdateDecision::Apply(plan)) => plan,
-            Ok(PostUpdateDecision::Unchanged) => panic!("expected a write"),
-            Err(rejection) => panic!("expected a write, got {rejection:?}"),
-        }
+        decide(record, media, input)
+            .expect("an allowed update")
+            .expect("a plan that writes")
     }
 
     fn is_unchanged(record: &PostRecord, media: &[MediaRefRow], input: &UpdatePostInput) -> bool {
-        matches!(
-            decide(record, media, input),
-            Ok(PostUpdateDecision::Unchanged)
-        )
+        matches!(decide(record, media, input), Ok(None))
     }
 
     #[test]
