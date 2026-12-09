@@ -47,7 +47,7 @@
 //!
 //! # Where the job queue lives
 //!
-//! The decision is `docs/adr/drafts/durable-job-queue-in-the-application-database.md`.
+//! The decision is `docs/adr/0286-durable-job-queue-in-the-application-database.md`.
 //!
 //! In `storage`:
 //!
