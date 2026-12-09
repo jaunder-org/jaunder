@@ -8,7 +8,7 @@
 use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
-use common::media::{MediaRef, path};
+use common::media::MediaRef;
 use storage::{
     MediaManager, MediaReclaimError, MediaReclaimOutcome,
     job_queue::{Failure, FailureClass, JobAttempts},
@@ -67,11 +67,14 @@ fn attempt_result(
         Ok(MediaReclaimOutcome::Unresolved) => {
             Err(FailureClass::Transient.diagnosed(format_args!(
                 "cannot resolve the ownership of a reference to media {}",
-                path(&media.source, &media.sha256, &media.filename)
+                media.path()
             )))
         }
+        // The error names the file's full path.
         Err(error @ MediaReclaimError::Io { .. }) => Err(FailureClass::Internal.diagnosed(error)),
-        Err(error @ MediaReclaimError::Storage(_)) => Err(FailureClass::Storage.diagnosed(error)),
+        Err(error @ MediaReclaimError::Storage(_)) => Err(FailureClass::Storage.diagnosed(
+            format_args!("cannot reclaim media {}: {error}", media.path()),
+        )),
     }
 }
 
@@ -79,12 +82,17 @@ fn attempt_result(
 mod tests {
     use std::{io, path::PathBuf};
 
+    use sqlx::Error::PoolClosed;
+
     use common::{
         media::MediaSource,
         test_support::{parse_content_hash, parse_filename},
     };
 
     use super::*;
+
+    const MEDIA_PATH: &str =
+        "upload/e3/b0/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/photo.jpg";
 
     #[test]
     fn each_reclaim_result_ends_its_job_as_agreed() {
@@ -111,31 +119,30 @@ mod tests {
                 .diagnostic
                 .expect("diagnosed")
                 .as_str()
-                .contains("upload/e3/b0/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/photo.jpg")
+                .contains(MEDIA_PATH)
         );
 
         let blocked = MediaReclaimError::Io {
-            path: PathBuf::from("/srv/media/upload/ab/cd/abcd/photo.jpg"),
+            path: PathBuf::from("/srv/media").join(MEDIA_PATH),
             source: io::Error::from(io::ErrorKind::IsADirectory),
         };
         let failure = attempt_result(Err(blocked)).expect_err("retried");
         assert_eq!(failure.class, FailureClass::Internal);
         assert!(!failure.is_terminal());
         let diagnostic = failure.diagnostic.expect("diagnosed");
-        assert!(
-            diagnostic
-                .as_str()
-                .contains("/srv/media/upload/ab/cd/abcd/photo.jpg")
-        );
+        assert!(diagnostic.as_str().contains(MEDIA_PATH));
         assert!(
             diagnostic
                 .as_str()
                 .contains(&io::Error::from(io::ErrorKind::IsADirectory).to_string())
         );
 
-        let failure = attempt_result(Err(MediaReclaimError::Storage(sqlx::Error::PoolClosed)))
-            .expect_err("retried");
+        let failure =
+            attempt_result(Err(MediaReclaimError::Storage(PoolClosed))).expect_err("retried");
         assert_eq!(failure.class, FailureClass::Storage);
-        assert!(failure.diagnostic.is_some());
+        assert!(!failure.is_terminal());
+        let diagnostic = failure.diagnostic.expect("diagnosed");
+        assert!(diagnostic.as_str().contains(MEDIA_PATH));
+        assert!(diagnostic.as_str().contains(&PoolClosed.to_string()));
     }
 }

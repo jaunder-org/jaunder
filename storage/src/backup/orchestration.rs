@@ -637,11 +637,7 @@ mod tests {
             "backup-theme-header.png",
         )
         .await;
-        let media_file = source_media_path.join(common::media::path(
-            &media.source,
-            &media.sha256,
-            &media.filename,
-        ));
+        let media_file = source_media_path.join(media.path());
         fs::create_dir_all(media_file.parent().expect("media file parent"))
             .expect("create media file parent");
         fs::write(&media_file, b"theme header").expect("write media fixture");

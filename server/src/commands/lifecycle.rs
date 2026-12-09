@@ -1,4 +1,5 @@
 use std::{
+    env::current_exe,
     fs, io,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -15,6 +16,7 @@ use common::{
 };
 use host::{
     error,
+    image_privacy::UploadPreparer,
     metrics::{SaturationObservableGuard, SaturationSnapshot},
     telemetry::TelemetryConfig,
     theme_operations::ThemeOperationCoordinator,
@@ -25,6 +27,7 @@ use tokio::{net::TcpListener, sync::oneshot::Receiver, task::JoinHandle};
 use super::support;
 use crate::backup::BackupRunner;
 use crate::cli::StorageArgs;
+use crate::context::with_media_extensions;
 use crate::create_router_with_trusted_proxies;
 use crate::feed::worker::FeedWorker;
 use crate::job_queue::{
@@ -521,7 +524,7 @@ fn compose_media_services(
     storage_path: Arc<PathBuf>,
     instance_id: InstanceId,
 ) -> anyhow::Result<MediaServices> {
-    let preparer = host::image_privacy::UploadPreparer::new(std::env::current_exe()?);
+    let preparer = UploadPreparer::new(current_exe()?);
     let locks = Arc::new(MediaContentLocks::new(storage_path));
     let resolver = Arc::new(crate::media_ownership::LiveMediaReferenceOwnershipResolver::new());
     let ownership =
@@ -755,7 +758,7 @@ fn compose_server_router(
         contexts,
         projector,
     );
-    let app = crate::context::with_media_extensions(app, ownership, manager, locks, storage_path);
+    let app = with_media_extensions(app, ownership, manager, locks, storage_path);
     let app = crate::context::with_post_account_extensions(
         app,
         Arc::clone(&dependencies.posts),
@@ -947,8 +950,7 @@ async fn prepare_server_with_trusted_proxies(
     );
     let websub = default_client(capture.map(|paths| paths.websub.clone()));
     let media = compose_media_services(&factory, Arc::clone(&storage_path), instance_id.clone())?;
-    let upload_manager = Arc::clone(&media.manager);
-    let (mail, reclaims) = (Arc::clone(&mailer), Arc::clone(&upload_manager));
+    let (mail, reclaims) = (Arc::clone(&mailer), Arc::clone(&media.manager));
     let job_runner = job_runner(&dependencies, &publisher, mail, websub, reclaims, UtcInstant::now)?;
     let worker_setup = prepare_background_worker_setup_from_dependencies(
         &dependencies,
@@ -970,6 +972,8 @@ async fn prepare_server_with_trusted_proxies(
         Arc::clone(&dependencies.job_queue),
         dependencies.write_scope.clone(),
     ));
+    // The router takes the media services; shutdown still drains uploads.
+    let upload_manager = Arc::clone(&media.manager);
     let router = compose_server_router(
         &factory,
         system_inventory,
@@ -1325,6 +1329,9 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
     drop(runtime_guard);
     serve_result
 }
+
+#[cfg(test)]
+mod job_world;
 
 #[cfg(test)]
 mod mail_tests;

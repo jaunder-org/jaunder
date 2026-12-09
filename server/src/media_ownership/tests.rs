@@ -1,4 +1,5 @@
 use std::{
+    slice,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
@@ -121,18 +122,14 @@ async fn scheme_relative_reference_inherits_only_the_configured_scheme() {
 
     assert!(
         resolver
-            .resolve(std::slice::from_ref(&reference), &instance_id(), None)
+            .resolve(slice::from_ref(&reference), &instance_id(), None)
             .await
             .references()
             .is_empty()
     );
     assert_eq!(
         resolver
-            .resolve(
-                std::slice::from_ref(&reference),
-                &instance_id(),
-                Some(&base)
-            )
+            .resolve(slice::from_ref(&reference), &instance_id(), Some(&base))
             .await
             .references()
             .len(),
@@ -196,7 +193,7 @@ async fn absent_or_different_uuid_is_foreign() {
 
     assert_eq!(
         resolver
-            .resolve(std::slice::from_ref(&reference), &instance_id(), None)
+            .resolve(slice::from_ref(&reference), &instance_id(), None)
             .await
             .references()
             .len(),
@@ -204,7 +201,7 @@ async fn absent_or_different_uuid_is_foreign() {
     );
     assert_eq!(
         resolver
-            .resolve(std::slice::from_ref(&reference), &instance_id(), None)
+            .resolve(slice::from_ref(&reference), &instance_id(), None)
             .await
             .references()
             .len(),
@@ -229,7 +226,7 @@ async fn malformed_or_ambiguous_uuid_is_unknown() {
 
     for _ in 0..3 {
         let evidence = resolver
-            .resolve(std::slice::from_ref(&reference), &instance_id(), None)
+            .resolve(slice::from_ref(&reference), &instance_id(), None)
             .await;
         assert!(evidence.references().is_empty());
         // An unknown owner is an answer, so resolution is complete.

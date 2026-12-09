@@ -45,11 +45,7 @@ async fn preexisting_image(
         sha256: digest(bytes),
         filename: parse_filename(name),
     };
-    let path = root.join("media").join(common::media::path(
-        &media.source,
-        &media.sha256,
-        &media.filename,
-    ));
+    let path = root.join("media").join(media.path());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
     let record = MediaRecord {

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use common::media::{self, MediaRef};
+use common::media::MediaRef;
 use rstest::*;
 use rstest_reuse::*;
 use storage::{
@@ -13,8 +13,7 @@ use storage::{
     test_support::{Backend, SeedUser, backends, confirmed, job_selection, seed_media},
 };
 
-use super::{mail_tests::World, *};
-use crate::job_queue::mail::fixture::ScriptedMailer;
+use super::{job_world::World, *};
 
 /// A Media Record whose file is stored, deleted by its owner.
 async fn deleted_media(world: &World) -> (MediaRef, PathBuf) {
@@ -41,8 +40,7 @@ async fn deleted_media(world: &World) -> (MediaRef, PathBuf) {
 }
 
 fn file_path(world: &World, media: &MediaRef) -> PathBuf {
-    let path = media::path(&media.source, &media.sha256, &media.filename);
-    world.args.storage_path.join("media").join(path)
+    world.args.storage_path.join("media").join(media.path())
 }
 
 /// Runs one reclaim attempt through the server's runner as of `clock`.
@@ -51,7 +49,7 @@ async fn attempt(world: &World, clock: fn() -> UtcInstant) {
     let manager = world
         .media_manager()
         .with_reclaim_unlink_gate_for_test(Arc::clone(&gate));
-    let guard = world.start_with(ScriptedMailer::sending(), manager, clock);
+    let guard = world.start_without_mail(manager, clock);
     gate.wait_until_unlink().await;
     gate.release();
     guard.shutdown().await;
@@ -74,7 +72,9 @@ fn after_first_backoff() -> UtcInstant {
         .expect("instant")
 }
 
-/// When the last of the runner's seven attempts, made an hour apart, is due.
+/// Seven hours on, when the lease of each of the six attempts that the
+/// dead-letter test claims an hour apart has lapsed, so the runner's attempt is
+/// its seventh and last.
 fn at_last_attempt() -> UtcInstant {
     UtcInstant::now()
         .checked_add(Duration::from_hours(7))
@@ -86,13 +86,20 @@ async fn count(world: &World, query: &'static str) -> i64 {
     pool.scalar_i64(query).await.expect("count jobs")
 }
 
-/// A stopped server leaves the reclaim pending, and the next one performs it.
+/// A stopped server leaves the reclaim pending, and the next one performs it,
+/// whether or not the file is still there.
 #[apply(backends)]
 #[tokio::test]
-async fn a_reclaim_left_by_a_stopped_server_removes_the_file(#[case] backend: Backend) {
+async fn a_reclaim_left_by_a_stopped_server_removes_the_file(
+    #[case] backend: Backend,
+    #[values(false, true)] already_gone: bool,
+) {
     let world = World::new(backend).await;
     let (_, path) = deleted_media(&world).await;
     assert_eq!(world.jobs.stored().await, 1);
+    if already_gone {
+        fs::remove_file(&path).expect("remove file");
+    }
 
     attempt(&world, UtcInstant::now).await;
 
