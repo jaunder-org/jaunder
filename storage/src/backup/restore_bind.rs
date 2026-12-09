@@ -23,7 +23,7 @@ pub(crate) fn comparable_instant_nullability(table: &str, column: &str) -> Optio
         | ("sessions", "created_at" | "last_used_at")
         | ("invites" | "email_verifications" | "password_resets", "created_at" | "expires_at")
         | ("media" | "idempotency_keys" | "passkey_credentials", "created_at")
-        | ("feed_events" | "job_queue", "next_attempt_at" | "created_at")
+        | ("job_queue", "next_attempt_at" | "created_at")
         | ("feed_cache", "representation_modified_at" | "generated_at")
         | ("passkey_registration_ceremonies" | "passkey_authentication_ceremonies", "expires_at") => {
             Some(false)
@@ -31,7 +31,6 @@ pub(crate) fn comparable_instant_nullability(table: &str, column: &str) -> Optio
         ("posts" | "post_revisions", "published_at" | "deleted_at")
         | ("invites" | "email_verifications" | "password_resets", "used_at")
         | ("passkey_credentials", "last_used_at")
-        | ("feed_events", "claimed_at" | "terminal_at" | "regenerated_at" | "pinged_at")
         | ("job_queue", "claimed_at" | "expires_at" | "terminal_at")
         | ("passkey_registration_ceremonies" | "passkey_authentication_ceremonies", "claimed_at") => {
             Some(true)

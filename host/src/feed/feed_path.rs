@@ -10,8 +10,8 @@ use common::{
 };
 
 /// A validated, canonical feed identity path (e.g. `/feed.rss`,
-/// `/~alice/tags/rust/feed.atom`): the dedup/SQL key for `feed_cache` and
-/// `feed_events`. Its *identity* — constructed via [`FromStr`] (untrusted
+/// `/~alice/tags/rust/feed.atom`): the dedup/SQL key for `feed_cache` and the
+/// feed jobs. Its *identity* — constructed via [`FromStr`] (untrusted
 /// strings) or [`canonical`](FeedPath::canonical) (an already-decomposed
 /// surface). The trailer (`Display`, `AsRef`/`Borrow`/`Deref<str>`,
 /// `TryFrom<String>`, `From<Self> for String`, `PartialEq<str>`, and the

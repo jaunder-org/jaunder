@@ -14,7 +14,6 @@ use crate::feed_cache::{
     FeedCacheGeneratedAt, FeedCacheRepresentationModifiedAt, StoredFeedBody,
     StoredFeedSemanticFingerprint,
 };
-use crate::feed_events::FeedEventAttempts;
 use crate::helpers::{SerializedPostTags, SessionCreatedAt, SessionLastUsedAt, StoredSessionLabel};
 use crate::invites::{InviteCreatedAt, InviteExpiresAt};
 use crate::job_queue::{
@@ -48,7 +47,7 @@ use common::email::Email;
 use common::etag::ETag;
 use common::idempotency_key::IdempotencyKey;
 use common::ids::{
-    AudienceId, ChannelId, FeedEventId, JobId, PostId, RevisionId, SubscriptionId, TagId, UserId,
+    AudienceId, ChannelId, JobId, PostId, RevisionId, SubscriptionId, TagId, UserId,
 };
 use common::media::{
     ByteSize, ContentHash, ContentType, Filename, MediaReferenceForm, MediaReferenceKind,
@@ -71,7 +70,7 @@ use common::username::Username;
 use common::visibility::SubscriberRef;
 use common::visibility::{DefaultAudience, TargetKind};
 use host::config_key::{SiteConfigKey, UserConfigKey};
-use host::feed::{FeedEventClaimLimit, FeedEventPhase, FeedEventStatus, FeedMinItems, FeedPath};
+use host::feed::{FeedMinItems, FeedPath};
 use host::invite::InviteCode;
 use host::stored_password_hash::StoredPasswordHash;
 use sqlx::{
@@ -213,7 +212,6 @@ approve_storage_binds!(
     ETag,
     Email,
     FailureClass,
-    FeedEventId,
     Filename,
     JobAttempts,
     JobClaims,
@@ -262,9 +260,6 @@ approve_storage_binds!(
     PublicationTimezone,
     UserId,
     Username,
-    FeedEventClaimLimit,
-    FeedEventStatus,
-    FeedEventPhase,
     FeedMinItems,
     InviteCode,
     OperatorStatus,
@@ -291,7 +286,6 @@ approve_storage_binds!(
     TokenHash,
     FeedCacheGeneratedAt,
     FeedCacheRepresentationModifiedAt,
-    FeedEventAttempts,
     InviteCreatedAt,
     InviteExpiresAt,
     SessionCreatedAt,

@@ -2,7 +2,6 @@ mod account_mutations;
 mod audiences;
 mod database;
 mod email_verification;
-mod feed_events;
 mod fixtures;
 mod fk_constraints;
 mod invites;

@@ -527,7 +527,7 @@ mod tests {
         let CloseablePool::Sqlite(source_pool) = source.base.pool() else {
             unreachable!("sqlite_only supplies a SQLite pool")
         };
-        sqlx::query("INSERT INTO feed_events (feed_url, next_attempt_at, created_at) VALUES ('/feed.atom', '2005-01-02T01:59:00.000000000Z', '2005-01-02T01:59:00.000000000Z')")
+        sqlx::query("INSERT INTO invites (code, created_at, expires_at) VALUES ('fixture', '2005-01-02T01:59:00.000000000Z', '2005-01-02T01:59:00.000000000Z')")
             .execute(source_pool).await.unwrap();
         sqlx::query("INSERT INTO pending_code_migrations (operation) VALUES ('normalize_comparable_instants_v1')")
             .execute(source_pool).await.unwrap();
@@ -552,7 +552,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        sqlx::query("CREATE TRIGGER rewrite_imported_instant AFTER INSERT ON feed_events BEGIN UPDATE feed_events SET created_at = '2005-01-02T01:59:00Z' WHERE id = NEW.id; END")
+        sqlx::query("CREATE TRIGGER rewrite_imported_instant AFTER INSERT ON invites BEGIN UPDATE invites SET created_at = '2005-01-02T01:59:00Z' WHERE code = NEW.code; END")
             .execute(pool).await.unwrap();
         let error = restore_database(pool, backup.path(), &manifest)
             .await
@@ -560,14 +560,13 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("noncanonical comparable instant in feed_events rowid="),
+                .contains("noncanonical comparable instant in invites rowid="),
             "{error}"
         );
-        let (remaining,): (crate::sql::RowCount,) =
-            sqlx::query_as("SELECT COUNT(*) FROM feed_events")
-                .fetch_one(pool)
-                .await
-                .unwrap();
+        let (remaining,): (crate::sql::RowCount,) = sqlx::query_as("SELECT COUNT(*) FROM invites")
+            .fetch_one(pool)
+            .await
+            .unwrap();
         assert_eq!(
             remaining.into_u64(),
             0,
@@ -580,11 +579,10 @@ mod tests {
         restore_database(pool, backup.path(), &manifest)
             .await
             .unwrap();
-        let (remaining,): (crate::sql::RowCount,) =
-            sqlx::query_as("SELECT COUNT(*) FROM feed_events")
-                .fetch_one(pool)
-                .await
-                .unwrap();
+        let (remaining,): (crate::sql::RowCount,) = sqlx::query_as("SELECT COUNT(*) FROM invites")
+            .fetch_one(pool)
+            .await
+            .unwrap();
         assert_eq!(remaining.into_u64(), 1);
     }
 

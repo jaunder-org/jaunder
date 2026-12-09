@@ -496,8 +496,7 @@ mod tests {
     fn an_unturbofished_struct_literal_field_is_a_failure() {
         // "The destination field's declaration polices the decode" only holds for
         // `#[derive(FromRow)]` structs. `Rec` here is a plain struct, so nothing
-        // polices it — the exact shape that hid `FeedEventRecord.attempts` and
-        // `ColumnInfo.name` (#728).
+        // polices it — the exact shape that hid `ColumnInfo.name` (#728).
         let src = r#"fn f() { Rec { id: r.get("id"), attempts: r.get("attempts") }; }"#;
         assert_eq!(field_failures(src).len(), 2);
         // …and it is NOT also recorded as a decode against some enclosing type.

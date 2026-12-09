@@ -20,7 +20,6 @@ mod db;
 mod email;
 mod error;
 mod feed_cache;
-mod feed_events;
 pub mod feed_jobs;
 mod helpers;
 mod instance_identity;
@@ -80,7 +79,6 @@ pub use db::*;
 pub use email::*;
 pub use error::{MissingRow, RequireRow};
 pub use feed_cache::*;
-pub use feed_events::*;
 pub use instance_identity::*;
 pub use invites::*;
 pub use media::*;
@@ -101,11 +99,10 @@ pub use password::*;
 pub use post_service::*;
 pub use postgres::{
     PgBootstrapError, PostgresAudienceStorage, PostgresEmailVerificationStorage,
-    PostgresFeedCacheStorage, PostgresFeedEventStorage, PostgresInviteStorage,
-    PostgresMediaStorage, PostgresPasskeyStorage, PostgresPasswordResetStorage,
-    PostgresPostStorage, PostgresSessionStorage, PostgresSiteConfigStorage,
-    PostgresSubscriptionStorage, PostgresUserConfigStorage, PostgresUserStorage,
-    create_postgres_database_and_role, resolved_postgres_options,
+    PostgresFeedCacheStorage, PostgresInviteStorage, PostgresMediaStorage, PostgresPasskeyStorage,
+    PostgresPasswordResetStorage, PostgresPostStorage, PostgresSessionStorage,
+    PostgresSiteConfigStorage, PostgresSubscriptionStorage, PostgresUserConfigStorage,
+    PostgresUserStorage, create_postgres_database_and_role, resolved_postgres_options,
 };
 pub use posts::*;
 pub use public_theme::*;
@@ -115,9 +112,9 @@ pub use site_config::*;
 pub use smtp::*;
 pub use sqlite::{
     SqliteAudienceStorage, SqliteEmailVerificationStorage, SqliteFeedCacheStorage,
-    SqliteFeedEventStorage, SqliteInviteStorage, SqliteMediaStorage, SqlitePasskeyStorage,
-    SqlitePasswordResetStorage, SqlitePostStorage, SqliteSessionStorage, SqliteSiteConfigStorage,
-    SqliteSubscriptionStorage, SqliteUserConfigStorage, SqliteUserStorage,
+    SqliteInviteStorage, SqliteMediaStorage, SqlitePasskeyStorage, SqlitePasswordResetStorage,
+    SqlitePostStorage, SqliteSessionStorage, SqliteSiteConfigStorage, SqliteSubscriptionStorage,
+    SqliteUserConfigStorage, SqliteUserStorage,
 };
 pub use storage_factory::*;
 pub use subscriptions::*;

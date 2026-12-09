@@ -97,17 +97,6 @@ mod tests {
         ("media", &["created_at"]),
         ("idempotency_keys", &["created_at"]),
         (
-            "feed_events",
-            &[
-                "next_attempt_at",
-                "claimed_at",
-                "terminal_at",
-                "created_at",
-                "regenerated_at",
-                "pinged_at",
-            ],
-        ),
-        (
             "feed_cache",
             &["representation_modified_at", "generated_at"],
         ),
@@ -313,7 +302,7 @@ mod tests {
         let factory = match &db.pool {
             CloseablePool::Sqlite(pool) => {
                 assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM job_queue WHERE kind = 'feed.regenerate' AND length(created_at) = 30 AND length(next_attempt_at) = 30").await.unwrap(), 6);
-                assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'canonical_instants_v1_*'").await.unwrap(), 26);
+                assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'canonical_instants_v1_*'").await.unwrap(), 24);
                 assert_eq!(
                     db.pool
                         .string_quintuples(
@@ -332,7 +321,7 @@ mod tests {
                 crate::StorageFactory::sqlite(pool.clone())
             }
             CloseablePool::Postgres(pool) => {
-                assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM pg_constraint WHERE conname LIKE 'canonical_instants_v1_%'").await.unwrap(), 13);
+                assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM pg_constraint WHERE conname LIKE 'canonical_instants_v1_%'").await.unwrap(), 12);
                 crate::StorageFactory::postgres(pool.clone())
             }
         };
@@ -406,7 +395,7 @@ mod tests {
         if matches!(backend, Backend::Sqlite) {
             assert!(
                 db.pool
-                    .execute("INSERT INTO feed_events (feed_url) VALUES ('/feed.atom')")
+                    .execute("INSERT INTO posts (user_id, slug, body, format, rendered_html) SELECT user_id, 'raw-default', 'body', 'markdown', '<p>body</p>' FROM users WHERE username = 'raw-instants'")
                     .await
                     .is_err(),
                 "incompatible historical defaults must reject raw omission"
@@ -654,7 +643,6 @@ mod tests {
             "password_resets",
             "media",
             "idempotency_keys",
-            "feed_events",
             "feed_cache",
             "passkey_credentials",
             "passkey_registration_ceremonies",
@@ -720,7 +708,7 @@ mod tests {
             Backend::Postgres => postgres_cell,
         };
         let sql = format!(
-            "INSERT INTO feed_events (feed_url, next_attempt_at, created_at) VALUES ('/feed.atom', '2005-01-02T01:59:00Z', {cell})"
+            "INSERT INTO feed_cache (feed_url, body, etag, content_type, representation_modified_at, generated_at, semantic_fingerprint) VALUES ('/feed.atom', 'stale', 'old-etag', 'application/atom+xml', '2005-01-02T01:59:00Z', {cell}, 'old-fingerprint')"
         );
         crate::with_closeable_pool!(&db.pool, pool, {
             sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -735,10 +723,10 @@ mod tests {
             .expect_err("invalid legacy cell must block normalization");
         let diagnostic = error.to_string();
         db.reopen_durability_pool().await;
-        assert!(diagnostic.contains("feed_events"), "{diagnostic}");
+        assert!(diagnostic.contains("feed_cache"), "{diagnostic}");
         if matches!(backend, Backend::Sqlite) {
             assert!(
-                diagnostic.contains("created_at") && diagnostic.contains("rowid=1"),
+                diagnostic.contains("generated_at") && diagnostic.contains("rowid=1"),
                 "{diagnostic}"
             );
             assert_eq!(
@@ -758,7 +746,7 @@ mod tests {
         }
         assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM pending_code_migrations WHERE operation = 'normalize_comparable_instants_v1'").await.unwrap(), 1);
         db.pool
-            .execute("UPDATE feed_events SET created_at = '2005-01-02T01:59:00Z'")
+            .execute("UPDATE feed_cache SET generated_at = '2005-01-02T01:59:00Z'")
             .await
             .unwrap();
         db.drain_pending_code_migrations().await;
@@ -911,10 +899,6 @@ mod tests {
                             "invites" | "email_verifications" | "password_resets",
                             "used_at"
                         )
-                        | (
-                            "feed_events",
-                            "claimed_at" | "terminal_at" | "regenerated_at" | "pinged_at"
-                        )
                         | ("passkey_credentials", "last_used_at")
                         | (
                             "passkey_registration_ceremonies" | "passkey_authentication_ceremonies",
@@ -934,9 +918,7 @@ mod tests {
                     }
                     "media" => ("CAST(user_id AS TEXT)", "1", "2"),
                     "idempotency_keys" => ("key", "population", "population-null"),
-                    "feed_events" | "feed_cache" => {
-                        ("feed_url", "/feed.atom", "/~population-null/feed.atom")
-                    }
+                    "feed_cache" => ("feed_url", "/feed.atom", "/~population-null/feed.atom"),
                     "passkey_credentials" => ("credential_id", "population", "population-null"),
                     "passkey_registration_ceremonies" | "passkey_authentication_ceremonies" => {
                         ("handle_hash", "population", "population-null")
@@ -1728,72 +1710,6 @@ mod tests {
         }
     }
 
-    #[apply(backends)]
-    #[tokio::test]
-    async fn canonical_instants_upgraded_dead_letter_cursors_are_complete(
-        #[case] backend: Backend,
-    ) {
-        use crate::feed_events::FeedEventDeadLetterCursor;
-        use common::{ids::FeedEventId, pagination::PageSize};
-        use host::feed::FeedEventPhase;
-        let db = MigrationDatabase::new(backend).await;
-        db.migrate_to(53).await.unwrap();
-        let mut expected = Vec::new();
-        for phase in ["regeneration", "publication"] {
-            let mut ids = Vec::new();
-            for (index, time) in CURSOR_LEGACY_TIMES.iter().enumerate() {
-                let sql = format!(
-                    "INSERT INTO feed_events (feed_url, status, phase, terminal_at, next_attempt_at, created_at) VALUES ('/~cursor-{phase}-{index}/feed.atom', 'failed', '{phase}', '{time}', '{time}', '{time}') RETURNING id"
-                );
-                let id: FeedEventId = crate::with_closeable_pool!(&db.pool, pool, {
-                    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                        .fetch_one(pool)
-                        .await
-                        .unwrap()
-                });
-                ids.push(id);
-            }
-            ids.reverse();
-            expected.push(ids);
-        }
-        db.migrate_current().await.unwrap();
-        db.drain_pending_code_migrations().await;
-        let factory = match &db.pool {
-            CloseablePool::Sqlite(pool) => crate::StorageFactory::sqlite(pool.clone()),
-            CloseablePool::Postgres(pool) => crate::StorageFactory::postgres(pool.clone()),
-        };
-        for (phase, expected) in [FeedEventPhase::Regeneration, FeedEventPhase::Publication]
-            .into_iter()
-            .zip(expected)
-        {
-            for size in [1, 2] {
-                let mut cursor = None;
-                let mut actual = Vec::new();
-                loop {
-                    let page = factory
-                        .feed_events()
-                        .dead_letters(phase, cursor, PageSize::try_from(size).unwrap())
-                        .await
-                        .unwrap();
-                    if page.events.is_empty() {
-                        break;
-                    }
-                    assert!(
-                        actual.len() < expected.len(),
-                        "dead-letter cursor must terminate"
-                    );
-                    let last = page.events.last().unwrap();
-                    cursor = Some(FeedEventDeadLetterCursor {
-                        terminal_at: last.terminal_at,
-                        id: last.id,
-                    });
-                    actual.extend(page.events.iter().map(|event| event.id));
-                }
-                assert_eq!(actual, expected, "{phase:?}, size {size}");
-            }
-        }
-    }
-
     fn migrator_through(source: &Migrator, version: i64) -> Migrator {
         Migrator {
             migrations: Cow::Owned(
@@ -2228,9 +2144,6 @@ mod tests {
                     "INSERT INTO idempotency_keys (user_id, key, post_id, created_at) SELECT user_id, 'population', post_id, '{t}' FROM posts WHERE slug = 'population'"
                 ),
                 format!(
-                    "INSERT INTO feed_events (feed_url, next_attempt_at, claimed_at, created_at, regenerated_at) VALUES ('/feed.atom', '{t}', '{t}', '{t}', '{t}')"
-                ),
-                format!(
                     "INSERT INTO feed_cache (feed_url, body, etag, content_type, representation_modified_at, generated_at, semantic_fingerprint) VALUES ('/feed.atom', 'body', 'etag', 'application/atom+xml', '{t}', '{t}', 'fingerprint')"
                 ),
                 format!(
@@ -2278,11 +2191,6 @@ mod tests {
                 ("invites", &["used_at"], "code"),
                 ("email_verifications", &["used_at"], "token_hash"),
                 ("password_resets", &["used_at"], "token_hash"),
-                (
-                    "feed_events",
-                    &["claimed_at", "terminal_at", "regenerated_at", "pinged_at"],
-                    "feed_url",
-                ),
                 ("passkey_credentials", &["last_used_at"], "credential_id"),
                 (
                     "passkey_registration_ceremonies",
@@ -2300,15 +2208,6 @@ mod tests {
                     ("population", format!("'{t}'")),
                     ("population-null", "NULL".to_owned()),
                 ] {
-                    let identity = if *table == "feed_events" {
-                        if identity == "population" {
-                            "/feed.atom"
-                        } else {
-                            "/~population-null/feed.atom"
-                        }
-                    } else {
-                        identity
-                    };
                     let assignments = columns
                         .iter()
                         .map(|column| format!("{column} = {value}"))
@@ -5135,15 +5034,9 @@ module Main where
             .await
             .unwrap();
 
-        db.migrate_current().await.unwrap();
+        // The last schema that has the table.
+        db.migrate_to(56).await.unwrap();
 
-        assert_eq!(
-            db.pool
-                .scalar_i64("SELECT MAX(version) FROM _sqlx_migrations")
-                .await
-                .unwrap(),
-            db.latest_migration_version()
-        );
         assert_eq!(
             db.pool
                 .scalar_i64(
@@ -5254,7 +5147,8 @@ module Main where
              ('/regeneration.rss', 'failed', 4, 'regeneration error', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL, CURRENT_TIMESTAMP), \
              ('/publication.rss', 'failed', 5, 'publication error', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
         ).await.unwrap();
-        db.migrate_current().await.unwrap();
+        // The last schema that has the table.
+        db.migrate_to(56).await.unwrap();
 
         assert_eq!(
             db.pool
@@ -5380,6 +5274,81 @@ module Main where
         assert_eq!(
             index_count, 1,
             "admission's live-reference read must avoid scanning retained history"
+        );
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn migration_0057_invalidates_feeds_with_unfinished_events_and_drops_the_queue(
+        #[case] backend: Backend,
+    ) {
+        let db = MigrationDatabase::new(backend).await;
+        db.migrate_to(56).await.unwrap();
+        let at = "2026-12-02T00:00:00.000000000Z";
+        for path in [
+            "/feed.rss",
+            "/~claimed/feed.atom",
+            "/~done/feed.rss",
+            "/~failed/feed.rss",
+            "/~unrelated/feed.json",
+        ] {
+            let sql = format!(
+                "INSERT INTO feed_cache (feed_url, body, etag, content_type, representation_modified_at, generated_at, semantic_fingerprint) VALUES ('{path}', 'cached', 'etag', 'application/rss+xml', '{at}', '{at}', 'fingerprint')"
+            );
+            crate::with_closeable_pool!(&db.pool, pool, {
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            });
+        }
+        for (path, status) in [
+            ("/feed.rss", "pending"),
+            ("/~claimed/feed.atom", "claimed"),
+            ("/~done/feed.rss", "done"),
+            ("/~failed/feed.rss", "failed"),
+        ] {
+            let sql = format!(
+                "INSERT INTO feed_events (feed_url, status, next_attempt_at, created_at) VALUES ('{path}', '{status}', '{at}', '{at}')"
+            );
+            crate::with_closeable_pool!(&db.pool, pool, {
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            });
+        }
+
+        db.migrate_to(57).await.unwrap();
+
+        let kept = db
+            .pool
+            .string_quintuples("SELECT feed_url, '', '', '', '' FROM feed_cache ORDER BY feed_url")
+            .await
+            .unwrap();
+        assert_eq!(
+            kept.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            ["/~done/feed.rss", "/~unrelated/feed.json"],
+            "feeds with pending, claimed or dead-lettered events lose their cache, so they render again on read"
+        );
+        let remaining = match backend {
+            Backend::Sqlite => "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%feed_events%'",
+            Backend::Postgres => {
+                "SELECT (SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'feed_events') + (SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname LIKE '%feed_events%')"
+            }
+        };
+        assert_eq!(
+            db.pool.scalar_i64(remaining).await.unwrap(),
+            0,
+            "the table and its indexes are gone"
+        );
+        assert_eq!(
+            db.pool
+                .scalar_i64("SELECT COUNT(*) FROM job_queue")
+                .await
+                .unwrap(),
+            0,
+            "queued feed events are not converted into jobs"
         );
     }
 }

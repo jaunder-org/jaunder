@@ -19,9 +19,6 @@ pub use email_verifications::PostgresEmailVerificationStorage;
 mod feed_cache;
 pub use feed_cache::PostgresFeedCacheStorage;
 
-mod feed_events;
-pub use feed_events::PostgresFeedEventStorage;
-
 mod job_queue;
 
 mod password_resets;

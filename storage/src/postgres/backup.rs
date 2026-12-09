@@ -577,11 +577,11 @@ mod tests {
         let CloseablePool::Postgres(pool) = env.base.pool() else {
             unreachable!("postgres_only supplies a PostgreSQL pool")
         };
-        sqlx::query("ALTER TABLE feed_events DROP CONSTRAINT canonical_instants_v1_feed_events")
+        sqlx::query("ALTER TABLE invites DROP CONSTRAINT canonical_instants_v1_invites")
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO feed_events (feed_url, next_attempt_at, created_at) VALUES ('/feed.atom', 'infinity', CURRENT_TIMESTAMP)")
+        sqlx::query("INSERT INTO invites (code, created_at, expires_at) VALUES ('fixture', CURRENT_TIMESTAMP, 'infinity')")
             .execute(pool).await.unwrap();
         let backup = tempfile::TempDir::new().unwrap();
         std::fs::create_dir(backup.path().join("db")).unwrap();
@@ -589,11 +589,11 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(error, BackupError::InvalidBackup(ref message) if message == "native timestamp is outside application bounds: feed_events.next_attempt_at"),
+            matches!(error, BackupError::InvalidBackup(ref message) if message == "native timestamp is outside application bounds: invites.expires_at"),
             "{error}"
         );
         let (remaining,): (crate::sql::RowCount,) =
-            sqlx::query_as("SELECT COUNT(*) FROM feed_events WHERE next_attempt_at = 'infinity'")
+            sqlx::query_as("SELECT COUNT(*) FROM invites WHERE expires_at = 'infinity'")
                 .fetch_one(pool)
                 .await
                 .unwrap();

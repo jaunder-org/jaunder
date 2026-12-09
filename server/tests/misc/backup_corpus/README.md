@@ -170,10 +170,27 @@ both backends and from both input forms.
 
 ## Schema-56 index
 
-Migration 0056 adds only an index on `users.email`, which no backup carries. No
-fixture changes: `format-3-schema-55.zip` stays the materializable format-3
-example, and the writer oracle pins schema 56 with the schema-55 table and path
-inventory.
+Migration 0056 adds only an index on `users.email`, which no backup carries. It
+added no fixture: at schema 56, `format-3-schema-55.zip` remained the
+materializable format-3 example, and the writer oracle pinned schema 56 with the
+schema-55 table and path inventory.
+
+## Schema-57 format-3 evidence
+
+`format-3-schema-57.zip` is the schema-55 payload without
+`db/feed_events.ndjson` and without that manifest `tables` entry: migration 0057
+drops `feed_events`, because feed regeneration and publication run on the job
+queue. Its new provenance manifest pins schema 57; every other payload member is
+byte for byte the schema-55 one, and every older ZIP is unchanged. The schema-55
+entry is now historical-schema rejection evidence.
+
+The schema-57 writer oracle removes `db/feed_events.ndjson` from the path
+inventory and keeps the job-queue checks. Every older fixture's
+`db/feed_events.ndjson` is empty, so restore loads no rows from it: the
+materialized `format-2-current.zip`, which still names that table, reaches the
+same canonical-cell rejection as before, and historical-schema entries are
+rejected before mutation. A backup that holds `feed_events` rows is restored
+with the release that wrote it, then upgraded.
 
 ## Retirement
 

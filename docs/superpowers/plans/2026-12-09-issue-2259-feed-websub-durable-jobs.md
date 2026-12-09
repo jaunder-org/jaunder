@@ -159,7 +159,7 @@ The work runs in this order:
     - `dev e2e-local` on the WebSub dead-letter spec: list with the feed path,
       then redrive.
 
-- [ ] **Task 3c: `feed_events` is deleted.**
+- [x] **Task 3c: `feed_events` is deleted.**
   - Contract:
     - These are deleted:
       - the storage trait, its dialect and backends;

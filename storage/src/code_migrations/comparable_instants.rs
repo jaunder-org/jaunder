@@ -143,19 +143,6 @@ pub(super) async fn normalize_sqlite(conn: &mut SqliteConnection) -> sqlx::Resul
     normalize_table(conn, "idempotency_keys", &[("created_at", false)]).await?;
     normalize_table(
         conn,
-        "feed_events",
-        &[
-            ("next_attempt_at", false),
-            ("claimed_at", true),
-            ("terminal_at", true),
-            ("created_at", false),
-            ("regenerated_at", true),
-            ("pinged_at", true),
-        ],
-    )
-    .await?;
-    normalize_table(
-        conn,
         "feed_cache",
         &[
             ("representation_modified_at", false),
@@ -304,7 +291,6 @@ async fn sqlite_enforcement(
     table!("password_resets", "created_at" => false, "expires_at" => false, "used_at" => true);
     table!("media", "created_at" => false);
     table!("idempotency_keys", "created_at" => false);
-    table!("feed_events", "next_attempt_at" => false, "claimed_at" => true, "terminal_at" => true, "created_at" => false, "regenerated_at" => true, "pinged_at" => true);
     table!("feed_cache", "representation_modified_at" => false, "generated_at" => false);
     table!("passkey_credentials", "created_at" => false, "last_used_at" => true);
     table!("passkey_registration_ceremonies", "expires_at" => false, "claimed_at" => true);
@@ -359,15 +345,6 @@ async fn postgres_enforcement(
     table!("password_resets", "created_at", "expires_at", "used_at");
     table!("media", "created_at");
     table!("idempotency_keys", "created_at");
-    table!(
-        "feed_events",
-        "next_attempt_at",
-        "claimed_at",
-        "terminal_at",
-        "created_at",
-        "regenerated_at",
-        "pinged_at"
-    );
     table!("feed_cache", "representation_modified_at", "generated_at");
     table!("passkey_credentials", "created_at", "last_used_at");
     table!(
@@ -445,7 +422,7 @@ pub(crate) async fn check_postgres_enforcement(
 ) -> sqlx::Result<()> {
     let expected = postgres_enforcement(conn, PostgresEnforcement::Check).await?;
     let (actual,): (RowCount,) = sqlx::query_as("SELECT COUNT(*) FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace WHERE n.nspname = 'public' AND left(c.conname,22) = 'canonical_instants_v1_'").fetch_one(conn).await?;
-    if actual.into_u64() != expected || !(expected == 13 || (pending && expected == 0)) {
+    if actual.into_u64() != expected || !(expected == 12 || (pending && expected == 0)) {
         return Err(sqlx::Error::Protocol(
             "incomplete comparable-instant enforcement".into(),
         ));
@@ -473,7 +450,7 @@ pub(crate) async fn check_sqlite_enforcement(
 ) -> sqlx::Result<()> {
     let expected = sqlite_enforcement(conn, SqliteEnforcement::Check).await?;
     let (actual,): (RowCount,) = sqlx::query_as("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'canonical_instants_v1_*'").fetch_one(conn).await?;
-    if actual.into_u64() != expected || !(expected == 26 || (pending && expected == 0)) {
+    if actual.into_u64() != expected || !(expected == 24 || (pending && expected == 0)) {
         return Err(sqlx::Error::Protocol(
             "incomplete comparable-instant enforcement".into(),
         ));
