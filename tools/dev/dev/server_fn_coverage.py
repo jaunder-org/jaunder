@@ -35,10 +35,10 @@ from dev.traces import (
     Filters,
     Span,
     get_attr,
-    injected_parents,
     parse_spans,
     read_instance_diag_logs,
     read_trace_member,
+    run_wide_parents,
 )
 
 SNAPSHOT_PATH = "docs/coverage/server-fns.json"
@@ -146,8 +146,12 @@ def _identify(span: Span, inventory: list[ServerFn]) -> ServerFn | None:
     return next((fn for fn in inventory if fn.endpoint == endpoint), None)
 
 
-def _attribute(start: Span, by_id: dict[str, Span], tests: dict[str, str]) -> str:
-    """The title of the test `start` descends from, or raises its orphan reason."""
+def _attribute(
+    start: Span, by_id: dict[str, Span], tests: dict[str, str], run_wide: set[str]
+) -> str:
+    """The title of the test `start` descends from, or raises its orphan reason,
+    or `_Lost` when its chain reaches a missing parent other than the run-wide
+    one."""
     current = start
     for _ in range(MAX_DEPTH):
         parent = current.parent_span_id
@@ -156,18 +160,24 @@ def _attribute(start: Span, by_id: dict[str, Span], tests: dict[str, str]) -> st
         if parent in tests:
             return tests[parent]
         if parent not in by_id:
-            raise _Orphan(f"unknown-parent:{parent}", parent)
+            if parent in run_wide:
+                raise _Orphan(f"unknown-parent:{parent}")
+            raise _Lost(parent)
         current = by_id[parent]
     raise _Orphan("depth-exceeded")
 
 
 class _Orphan(Exception):
     """Why a hit reached no test: `no-parent`, `unknown-parent:<id>` (the id is
-    the evidence of where the chain came from) or `depth-exceeded`."""
+    the run-wide parent's, the hit preceding any test) or `depth-exceeded`."""
 
-    def __init__(self, reason: str, missing: str = "") -> None:
-        super().__init__(reason)
-        self.missing = missing
+
+class _Lost(Exception):
+    """A hit's chain reached a parent the capture lacks: a lost span."""
+
+    def __init__(self, parent: str) -> None:
+        super().__init__(parent)
+        self.parent = parent
 
 
 def extract(spans: list[Span], inventory: list[ServerFn]) -> Coverage:
@@ -184,7 +194,7 @@ def extract(spans: list[Span], inventory: list[ServerFn]) -> Coverage:
         for span in spans
         if span.name == TEST_SPAN and span.span_id
     }
-    run_parents = injected_parents(spans)
+    run_wide = run_wide_parents(spans)
     coverage = Coverage()
     lost: set[str] = set()
     for span in spans:
@@ -192,18 +202,18 @@ def extract(spans: list[Span], inventory: list[ServerFn]) -> Coverage:
         if fn is None:
             continue
         try:
-            title = _attribute(span, by_id, tests)
+            title = _attribute(span, by_id, tests, run_wide)
         except _Orphan as orphan:
-            if orphan.missing and orphan.missing not in run_parents:
-                lost.add(f"{span.name} ({span.span_id}) under {orphan.missing}")
             coverage.orphans.setdefault(fn.qualified, set()).add(str(orphan))
+        except _Lost as missing:
+            lost.add(f"{span.name} ({span.span_id}) under {missing.parent}")
         else:
             coverage.covered.setdefault(fn.qualified, set()).add(title)
     if lost:
         raise EvidenceError(
             "the capture is incomplete: server-fn span(s) descend from a span it "
             f"lacks — {'; '.join(sorted(lost))} — re-run the lane; do not "
-            f"regenerate the snapshot from this capture"
+            "regenerate the snapshot from this capture"
         )
     return coverage
 
@@ -274,18 +284,13 @@ def coverage_from_capture(capture: Path, inventory: list[ServerFn]) -> Coverage:
             f"no e2e capture at {capture} — run `dev e2e` first (coverage is "
             "derived from the reconciled SQLite/Chromium lanes' traces)"
         )
-    for diag_log in read_instance_diag_logs(capture):
-        try:
-            refuse_span_loss(diag_log)
-        except EvidenceError as error:
-            raise EvidenceError(f"refusing {capture}: {error}") from error
     try:
+        for diag_log in read_instance_diag_logs(capture):
+            refuse_span_loss(diag_log)
         jsonl = read_trace_member(capture)
+        return coverage_from_jsonl(jsonl, inventory)
     except EvidenceError as error:
-        raise EvidenceError(
-            f"reading the otel trace from {capture}: {error}"
-        ) from error
-    return coverage_from_jsonl(jsonl, inventory)
+        raise EvidenceError(f"refusing {capture}: {error}") from error
 
 
 def coverage_from_captures(captures: list[Path], inventory: list[ServerFn]) -> Coverage:

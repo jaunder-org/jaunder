@@ -406,10 +406,10 @@ class Span:
     raw: dict[str, Any]
 
 
-def injected_parents(spans: list[Span]) -> set[str]:
-    """The parent ids every `e2e.test.lifecycle` span names: in a well-formed
-    lane capture, the one span the VM driver injects into Playwright, which
-    the capture never holds."""
+def run_wide_parents(spans: list[Span]) -> set[str]:
+    """The run-wide parent: the set of parent ids the `e2e.test.lifecycle`
+    spans name. A well-formed lane capture yields exactly one, the span the VM
+    driver injects into Playwright, which the capture never holds."""
     return {span.parent_span_id for span in spans if span.name == LIFECYCLE_SPAN}
 
 

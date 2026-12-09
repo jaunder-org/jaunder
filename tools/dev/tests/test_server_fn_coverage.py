@@ -402,8 +402,19 @@ def test_unusable_captures_are_named_failures(tmp_path: Path) -> None:
         coverage_from_capture(tmp_path / "missing.tar.gz", SAMPLE_INVENTORY)
     trace_only = tmp_path / "trace-only.tar.gz"
     write_capture(trace_only, [(instance_diag_member(0), b"")])
-    with pytest.raises(EvidenceError, match="reading the otel trace from"):
+    with pytest.raises(EvidenceError, match=f"refusing .*`{TRACE_MEMBER}` is missing"):
         coverage_from_capture(trace_only, SAMPLE_INVENTORY)
+
+
+def test_a_capture_with_a_lost_span_is_refused_by_name(tmp_path: Path) -> None:
+    capture = tmp_path / "capture-sqlite.tar.gz"
+    without_r1 = SAMPLE.replace('"spanId":"r1"', '"spanId":"gone"')
+    write_capture(
+        capture,
+        [(TRACE_MEMBER, without_r1.encode()), (instance_diag_member(0), b"")],
+    )
+    with pytest.raises(EvidenceError, match=f"refusing {capture}: .* under r1"):
+        coverage_from_captures([capture], SAMPLE_INVENTORY)
 
 
 @pytest.mark.parametrize(

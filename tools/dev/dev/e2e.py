@@ -72,7 +72,7 @@ def capture_tree(spans: list[traces.Span]) -> list[trace.Imported]:
     whose parent was lost, are not in the tree. A capture without exactly one
     such parent, or with a tree span lacking times, is malformed.
     """
-    parents = traces.injected_parents(spans)
+    parents = traces.run_wide_parents(spans)
     known = {span.span_id for span in spans}
     if len(parents) != 1 or "" in parents or parents & known:
         raise EvidenceError(

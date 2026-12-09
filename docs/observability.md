@@ -895,13 +895,13 @@ below.
 
 **Truncation the server reports is refused before extraction (#2029).** The
 server's SDK batch span processor loses spans when its queue fills, an export
-fails, or its shutdown flush times out; a lost `request` span leaves its
-server-fn child an `unknown-parent` orphan. The SDK records each loss in the
-capture's `diag.log` (`BatchSpanProcessor.SpanDroppingStarted`, `SpansDropped`,
-`ExportError`, …), so coverage refuses such a capture — and one with no
-`diag.log` — as incomplete rather than reporting a misleading orphan. The E2E VM
-gives the server a 16384-span queue (`OTEL_BSP_MAX_QUEUE_SIZE`) so ordinary host
-load does not overflow it.
+fails, or its shutdown flush times out; a lost `request` span would leave its
+server-fn child looking like an `unknown-parent` orphan. The SDK records each
+loss in the capture's `diag.log` (`BatchSpanProcessor.SpanDroppingStarted`,
+`SpansDropped`, `ExportError`, …), so coverage refuses such a capture — and one
+with no `diag.log` — as incomplete rather than reporting a misleading orphan.
+The E2E VM gives the server a 16384-span queue (`OTEL_BSP_MAX_QUEUE_SIZE`) so
+ordinary host load does not overflow it.
 
 **Truncation nothing reports is refused at attribution (#2210).** The SDK sees a
 span only when it ends, so a `request` span that never ends — or ends after the
