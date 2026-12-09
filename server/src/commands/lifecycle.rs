@@ -29,6 +29,7 @@ use crate::create_router_with_trusted_proxies;
 use crate::feed::worker::FeedWorker;
 use crate::job_queue::{
     self, JobRunner, JobRunnerGuard, Registration,
+    feed::{PublicationHandler, RegenerationHandler},
     mail::{Courier, InvitationHandler, TokenMailHandler},
 };
 use crate::maintenance::{self, DatabaseMaintenance};
@@ -37,6 +38,7 @@ use crate::password_reset::PasswordResetAdmissions;
 use crate::publisher::PublisherService;
 use crate::runtime_file::{self, RuntimeGuard, StartupCheck, StartupLockGuard};
 use crate::scheduled_worker::ScheduledWorkerGuard;
+use crate::websub::{WebSubClient, default_client};
 #[cfg(test)]
 use host::config_key::SiteConfigKey;
 use storage::{
@@ -559,7 +561,9 @@ fn feed_worker(
 /// Registers every kind of job this server runs.
 fn job_runner(
     dependencies: &ServeStorage,
+    publisher: &Arc<PublisherService>,
     mailer: Arc<dyn MailSender>,
+    websub: Arc<dyn WebSubClient>,
     clock: fn() -> UtcInstant,
 ) -> anyhow::Result<JobRunner> {
     let courier = Courier::new(Arc::clone(&dependencies.site_config), mailer);
@@ -578,6 +582,21 @@ fn job_runner(
         clock,
     );
     let invitations = InvitationHandler::new(courier, Arc::clone(&dependencies.invites));
+    let regenerations = RegenerationHandler::new(
+        Arc::clone(&dependencies.posts),
+        Arc::clone(publisher),
+        Arc::clone(&dependencies.job_queue),
+        dependencies.write_scope.clone(),
+        clock,
+    );
+    let publications = PublicationHandler::new(
+        Arc::clone(publisher),
+        Arc::clone(&dependencies.feed_cache),
+        websub,
+        Arc::clone(&dependencies.job_queue),
+        dependencies.write_scope.clone(),
+        clock,
+    );
     JobRunner::new(
         Arc::clone(&dependencies.runner_queue),
         dependencies.write_scope.clone(),
@@ -586,6 +605,8 @@ fn job_runner(
             Registration::new(Arc::new(password_resets)),
             Registration::new(Arc::new(verifications)),
             Registration::new(Arc::new(invitations)),
+            Registration::new(Arc::new(regenerations)),
+            Registration::new(Arc::new(publications)),
         ],
     )
 }
@@ -948,7 +969,17 @@ async fn prepare_server_with_trusted_proxies(
         capture.map(|paths| paths.mail.clone()),
     )
     .await?;
-    let job_runner = job_runner(&dependencies, Arc::clone(&mailer), UtcInstant::now)?;
+    let job_runner = job_runner(
+        &dependencies,
+        &publisher_service(
+            storage.storage_path.clone(),
+            Arc::clone(&dependencies.publisher),
+            dependencies.write_scope.clone(),
+        ),
+        Arc::clone(&mailer),
+        default_client(capture.map(|paths| paths.websub.clone())),
+        UtcInstant::now,
+    )?;
     let worker_setup = prepare_background_worker_setup_from_dependencies(
         &dependencies,
         storage,

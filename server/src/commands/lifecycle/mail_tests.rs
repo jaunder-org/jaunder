@@ -25,6 +25,7 @@ use crate::{
     commands::job_queue as commands,
     job_queue::mail::fixture::{ScriptedMailer, token},
     test_support::{trace_capture_at, trace_text},
+    websub::NoopWebSubClient,
 };
 
 /// A database that the server composes its runner over, and a queue fixture over
@@ -65,7 +66,14 @@ impl World {
     }
 
     fn start(&self, mailer: Arc<dyn MailSender>, clock: fn() -> UtcInstant) -> JobRunnerGuard {
-        job_runner(&ServeStorage::from_factory(&self.factory), mailer, clock)
+        let publisher = publisher_service(
+            self.args.storage_path.clone(),
+            self.factory.publisher(),
+            self.factory.write_scope(),
+        );
+        let hubless = Arc::new(NoopWebSubClient);
+        let dependencies = ServeStorage::from_factory(&self.factory);
+        job_runner(&dependencies, &publisher, mailer, hubless, clock)
             .expect("job runner")
             .start(Duration::from_millis(1))
             .expect("start")

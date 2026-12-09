@@ -21,6 +21,7 @@ mod email;
 mod error;
 mod feed_cache;
 mod feed_events;
+pub mod feed_jobs;
 mod helpers;
 mod instance_identity;
 mod invites;

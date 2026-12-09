@@ -1,3 +1,8 @@
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
 use common::{
     feed::{FeedFormat, FeedSurface},
     tagged_url::{self, BaseUrl, CanonicalUrl, FeedUrl, Permalink},
@@ -8,8 +13,12 @@ use host::etag;
 use host::feed::{
     self, FeedDescription, FeedItem, FeedMetadata, FeedPath, FeedTitle, HybridWindow,
 };
-use storage::{FeedCacheRow, PostStorage, PublisherSnapshot, SyndicationPostRecord};
+use storage::{
+    CacheCommitOutcome, FeedCacheRow, PostStorage, PublisherSnapshot, SyndicationPostRecord,
+};
 use thiserror::Error;
+
+use crate::publisher::{PublisherFinalizationGuard, PublisherService};
 
 #[derive(Debug, Error)]
 pub enum RegenerateError {
@@ -99,6 +108,71 @@ pub async fn render(
         fingerprint,
     )
     .map_err(|error| RegenerateError::BadUrl(error.to_string()))
+}
+
+/// Which step of [`regenerate_current`] failed. A commit step's failure is its
+/// own.
+#[derive(Debug)]
+pub enum RegenerationFailed<E> {
+    Snapshot(anyhow::Error),
+    Render(RegenerateError),
+    Gate(anyhow::Error),
+    Commit(E),
+}
+
+/// A feed that [`regenerate_current`] committed.
+#[derive(Debug)]
+pub struct Regenerated {
+    /// The row that took effect.
+    pub row: FeedCacheRow,
+    /// How long the render that committed took, without any gate wait or commit.
+    pub render_time: Duration,
+}
+
+/// Renders the feed at `feed_path` from a publisher snapshot, then has `commit`
+/// write it under the gate, fenced by that snapshot's generation.
+///
+/// The render runs with neither the gate nor a transaction held, and the gate is
+/// taken before `commit` opens any transaction (ADR-0173). A publisher that
+/// changed since the snapshot leaves the render stale, so it is rendered again
+/// from a fresh one. `commit` owns the guard it is given, so none is held across
+/// that retry.
+///
+/// # Errors
+///
+/// Returns the step that failed.
+pub async fn regenerate_current<E, Commit, Committing>(
+    publisher: &PublisherService,
+    posts: &dyn PostStorage,
+    feed_path: &FeedPath,
+    mut commit: Commit,
+) -> Result<Regenerated, RegenerationFailed<E>>
+where
+    Commit: FnMut(Arc<PublisherFinalizationGuard>, PublisherSnapshot, FeedCacheRow) -> Committing,
+    Committing: Future<Output = Result<CacheCommitOutcome, E>>,
+{
+    loop {
+        let snapshot = publisher
+            .snapshot()
+            .await
+            .map_err(RegenerationFailed::Snapshot)?;
+        let started = Instant::now();
+        let row = render(&snapshot, posts, feed_path.clone())
+            .await
+            .map_err(RegenerationFailed::Render)?;
+        let render_time = started.elapsed();
+        let guard = publisher
+            .finalization_guard()
+            .await
+            .map_err(RegenerationFailed::Gate)?;
+        match commit(Arc::new(guard), snapshot, row)
+            .await
+            .map_err(RegenerationFailed::Commit)?
+        {
+            CacheCommitOutcome::Committed(row) => return Ok(Regenerated { row, render_time }),
+            CacheCommitOutcome::StaleGeneration => {}
+        }
+    }
 }
 
 fn storage_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> RegenerateError {

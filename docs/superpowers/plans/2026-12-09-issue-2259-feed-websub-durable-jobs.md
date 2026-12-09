@@ -47,7 +47,7 @@ The work runs in this order:
     - A requested delay sets `next_attempt_at`.
     - The existing mail tests are unchanged.
 
-- [ ] **Task 2: the feed handlers regenerate and publish under the gate (tracer
+- [x] **Task 2: the feed handlers regenerate and publish under the gate (tracer
       bullet, no producers yet).**
   - Contract:
     - `storage::feed_jobs::{FeedRegeneration, FeedPublication}`: the `Job` kinds

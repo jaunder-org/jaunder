@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use common::MutationOutcome;
-use common::tagged_url::HubUrl;
+use common::tagged_url::{FeedUrl, HubUrl};
 use common::{
     site::{SiteIdentity, SiteTagline, SiteTitle},
     tagged_url::BaseUrl,
@@ -18,9 +18,16 @@ use storage::{
     BaseUrlMutationError, CacheCommitOutcome, FeedCacheRow, FeedWindowMutation,
     FeedWindowMutationOutcome, HubMutationOutcome, PasskeyStorage, PublisherGeneration,
     PublisherSnapshot, PublisherStorage, PublisherStorageError, SiteConfigStorage, WriteScope,
-    WriteScopeError, clear_base_url_with_passkey_guard, set_base_url_with_passkey_guard,
+    WriteScopeError, WriteTransaction, clear_base_url_with_passkey_guard,
+    set_base_url_with_passkey_guard,
 };
 use web::websub::{WebsubPublisher, WebsubPublisherError};
+
+use crate::websub::{WebSubClient, WebSubError};
+
+/// The file, in the storage path, whose advisory lock is the publisher gate.
+const GATE_FILE: &str = "publisher.lock";
+
 ///
 /// The lock file may remain after a process exits; the kernel releases its advisory
 /// lock on close, cancellation unwinding, panic, and process death.
@@ -36,7 +43,7 @@ impl PublisherGateGuard {
                 storage_path.display()
             )
         })?;
-        let path = storage_path.join("publisher.lock");
+        let path = storage_path.join(GATE_FILE);
         loop {
             let file = OpenOptions::new()
                 .create(true)
@@ -336,6 +343,19 @@ impl PublisherService {
         }
     }
 }
+#[cfg(test)]
+impl PublisherService {
+    /// Whether some guard holds the gate at this moment, asked without waiting.
+    pub(crate) fn gate_is_held(&self) -> bool {
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.storage_path.join(GATE_FILE))
+            .expect("publisher gate file");
+        matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+    }
+}
+
 /// Server-side adapter for the web site's aggregate identity capability.
 #[derive(Clone)]
 pub struct SiteIdentityPublisherOperation {
@@ -427,6 +447,89 @@ impl PublisherFinalizationGuard {
         generation: PublisherGeneration,
     ) -> Result<bool, PublisherStorageError> {
         self.publisher.is_current_generation(generation).await
+    }
+
+    /// Writes the cache, fenced by `generation`, in the caller's transaction. The
+    /// caller keeps the guard until that transaction has committed, so the gate
+    /// covers the commit.
+    ///
+    /// Only the guard writes the cache this way:
+    ///
+    /// ```
+    /// # use jaunder::publisher::{PublisherFinalizationGuard, PublisherService};
+    /// # use storage::{FeedCacheRow, PublisherGeneration, WriteTransaction};
+    /// # async fn commit(service: &PublisherService, guard: &PublisherFinalizationGuard, transaction: &mut WriteTransaction, generation: PublisherGeneration, row: FeedCacheRow) {
+    /// let _ = guard.commit_cache_in(transaction, generation, row).await;
+    /// # }
+    /// ```
+    ///
+    /// The service, which holds no gate, does not:
+    ///
+    /// ```compile_fail
+    /// # use jaunder::publisher::{PublisherFinalizationGuard, PublisherService};
+    /// # use storage::{FeedCacheRow, PublisherGeneration, WriteTransaction};
+    /// # async fn commit(service: &PublisherService, guard: &PublisherFinalizationGuard, transaction: &mut WriteTransaction, generation: PublisherGeneration, row: FeedCacheRow) {
+    /// let _ = service.commit_cache_in(transaction, generation, row).await;
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the database's error, on which the caller must roll back.
+    pub async fn commit_cache_in(
+        &self,
+        transaction: &mut WriteTransaction,
+        generation: PublisherGeneration,
+        row: FeedCacheRow,
+    ) -> Result<CacheCommitOutcome, PublisherStorageError> {
+        self.publisher
+            .commit_cache(transaction, generation, row)
+            .await
+    }
+
+    /// Announces `feed` to `hub` while the gate is held, so that the hub cannot
+    /// change during the ping.
+    ///
+    /// Only the guard pings:
+    ///
+    /// ```
+    /// # use common::tagged_url::{FeedUrl, HubUrl};
+    /// # use jaunder::{publisher::{PublisherFinalizationGuard, PublisherService}, websub::WebSubClient};
+    /// # async fn announce(service: &PublisherService, guard: &PublisherFinalizationGuard, client: &dyn WebSubClient, hub: &HubUrl, feed: &FeedUrl) {
+    /// let _ = guard.ping(client, hub, feed).await;
+    /// # }
+    /// ```
+    ///
+    /// The service, which holds no gate, does not:
+    ///
+    /// ```compile_fail
+    /// # use common::tagged_url::{FeedUrl, HubUrl};
+    /// # use jaunder::{publisher::{PublisherFinalizationGuard, PublisherService}, websub::WebSubClient};
+    /// # async fn announce(service: &PublisherService, guard: &PublisherFinalizationGuard, client: &dyn WebSubClient, hub: &HubUrl, feed: &FeedUrl) {
+    /// let _ = service.ping(client, hub, feed).await;
+    /// # }
+    /// ```
+    ///
+    /// And the hub and feed cannot trade places (#875):
+    ///
+    /// ```compile_fail
+    /// # use common::tagged_url::{FeedUrl, HubUrl};
+    /// # use jaunder::{publisher::{PublisherFinalizationGuard, PublisherService}, websub::WebSubClient};
+    /// # async fn announce(service: &PublisherService, guard: &PublisherFinalizationGuard, client: &dyn WebSubClient, hub: &HubUrl, feed: &FeedUrl) {
+    /// let _ = guard.ping(client, feed, hub).await;
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the client's disposition of a ping that did not succeed.
+    pub async fn ping(
+        &self,
+        client: &dyn WebSubClient,
+        hub: &HubUrl,
+        feed: &FeedUrl,
+    ) -> Result<(), WebSubError> {
+        client.send_publish(hub, feed).await
     }
 
     /// Performs the brief transaction containing the generation fence and cache write.

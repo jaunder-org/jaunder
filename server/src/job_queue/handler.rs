@@ -40,6 +40,12 @@ impl Backoffs {
         JobAttempts::saturating(2 + self.rest.len())
     }
 
+    /// Whether `attempt` is the last this schedule allows.
+    #[must_use]
+    pub fn is_last(self, attempt: JobAttempts) -> bool {
+        attempt >= self.attempt_budget()
+    }
+
     /// The wait after `attempt` failed. The queue gives up on the last attempt,
     /// whose wait therefore does not matter.
     #[must_use]

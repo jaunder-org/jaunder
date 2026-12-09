@@ -13,13 +13,13 @@ use common::{
 };
 use host::feed::FeedPath;
 use host::metrics;
-use storage::{CacheCommitOutcome, FeedCacheError, FeedCacheRow, FeedCacheStorage, PostStorage};
+use storage::{FeedCacheError, FeedCacheRow, FeedCacheStorage, PostStorage, PublisherSnapshot};
 
 use super::{
     conditional,
-    regenerate::{self, RegenerateError},
+    regenerate::{self, RegenerateError, RegenerationFailed},
 };
-use crate::publisher::PublisherService;
+use crate::publisher::{PublisherFinalizationGuard, PublisherService};
 use crate::soft_path::SoftPath;
 use web::error::InternalError;
 
@@ -37,27 +37,26 @@ pub fn map_regeneration_failure(error: RegenerateError) -> InternalError {
     InternalError::storage(error).with_context("boundary", "server.feed.regenerate")
 }
 
+/// Renders a missing feed and caches it in a write scope of the guard's own. A
+/// read announces nothing, and counts no regeneration.
 async fn regenerate_cache_miss(
     publisher: &PublisherService,
     posts: &dyn PostStorage,
     feed_path: FeedPath,
 ) -> Result<FeedCacheRow, RegenerateError> {
-    loop {
-        let snapshot = publisher
-            .snapshot()
-            .await
-            .map_err(RegenerateError::Publisher)?;
-        let row = regenerate::render(&snapshot, posts, feed_path.clone()).await?;
-        let guard = publisher
-            .finalization_guard()
-            .await
-            .map_err(RegenerateError::Publisher)?;
-        match guard.commit_cache(snapshot.generation, row).await {
-            Ok(CacheCommitOutcome::Committed(effective_row)) => return Ok(effective_row),
-            Ok(CacheCommitOutcome::StaleGeneration) => {}
-            Err(error) => return Err(RegenerateError::Storage(Box::new(error))),
-        }
-    }
+    let commit = |guard: Arc<PublisherFinalizationGuard>, snapshot: PublisherSnapshot, row| async move {
+        guard.commit_cache(snapshot.generation, row).await
+    };
+    regenerate::regenerate_current(publisher, posts, &feed_path, commit)
+        .await
+        .map(|regenerated| regenerated.row)
+        .map_err(|failed| match failed {
+            RegenerationFailed::Snapshot(error) | RegenerationFailed::Gate(error) => {
+                RegenerateError::Publisher(error)
+            }
+            RegenerationFailed::Render(error) => error,
+            RegenerationFailed::Commit(error) => RegenerateError::Storage(Box::new(error)),
+        })
 }
 
 async fn serve(
@@ -332,6 +331,35 @@ mod tests {
         .expect_err("cache commit failure");
 
         assert!(matches!(error, RegenerateError::Storage(_)));
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn regenerate_cache_miss_returns_a_render_error_as_it_is(#[case] backend: Backend) {
+        let env = backend.setup().await;
+        let directory = tempfile::tempdir().expect("temporary storage directory");
+        let service = PublisherService::new(
+            directory.path().to_owned(),
+            env.publisher(),
+            env.write_scope(),
+        );
+        let mut posts = MockPostStorage::new();
+        posts
+            .expect_list_published_in_window()
+            .returning(|_, _, _, _| Err(Error::PoolClosed));
+
+        let error = regenerate_cache_miss(
+            &service,
+            &posts,
+            FeedPath::canonical(&FeedSurface::Site, FeedFormat::Rss),
+        )
+        .await
+        .expect_err("render failure");
+
+        let RegenerateError::Storage(source) = error else {
+            unreachable!("a failed listing is a storage error: {error:?}");
+        };
+        assert!(source.downcast_ref::<Error>().is_some(), "{source:?}");
     }
 
     // guard:no-backend — mock store
