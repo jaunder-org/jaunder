@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::sql::QueryStorageExt;
-use sqlx::{Database, Decode, Encode, Executor, Result, Row, Type};
+use sqlx::{ColumnIndex, Database, Decode, Encode, Executor, Result, Row, Type};
 
 use common::ids::{PostId, TagId};
 use common::tag::{Tag, TagLabel};
@@ -18,7 +18,7 @@ pub struct TagRecord {
 impl<'r, R> sqlx::FromRow<'r, R> for TagRecord
 where
     R: Row,
-    &'r str: sqlx::ColumnIndex<R>,
+    &'r str: ColumnIndex<R>,
     TagId: Decode<'r, R::Database> + Type<R::Database>,
     Tag: Decode<'r, R::Database> + Type<R::Database>,
 {
@@ -43,7 +43,7 @@ pub struct PostTag {
 impl<'r, R> sqlx::FromRow<'r, R> for PostTag
 where
     R: Row,
-    &'r str: sqlx::ColumnIndex<R>,
+    &'r str: ColumnIndex<R>,
     PostId: Decode<'r, R::Database> + Type<R::Database>,
     TagId: Decode<'r, R::Database> + Type<R::Database>,
     Tag: Decode<'r, R::Database> + Type<R::Database>,
@@ -202,7 +202,7 @@ where
     for<'q> &'q TagLabel: Encode<'q, DB> + Type<DB>,
     for<'q> TagId: Decode<'q, DB> + Encode<'q, DB> + Type<DB>,
     for<'q> i64: Decode<'q, DB> + Encode<'q, DB> + Type<DB>,
-    usize: sqlx::ColumnIndex<DB::Row>,
+    usize: ColumnIndex<DB::Row>,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
     DB::Arguments: sqlx::IntoArguments<DB>,
 {
@@ -245,7 +245,7 @@ where
     for<'q> TagLabel: Encode<'q, DB> + Type<DB>,
     for<'q> TagId: Decode<'q, DB> + Type<DB>,
     for<'q> i64: Decode<'q, DB> + Encode<'q, DB> + Type<DB>,
-    usize: sqlx::ColumnIndex<DB::Row>,
+    usize: ColumnIndex<DB::Row>,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
     DB::Arguments: sqlx::IntoArguments<DB>,
 {
