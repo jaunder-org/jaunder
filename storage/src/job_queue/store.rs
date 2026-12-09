@@ -20,6 +20,7 @@ use super::{
 use crate::{
     WriteTransaction,
     backend::Backend,
+    feed_jobs::{self, FeedDeadLetter},
     helpers,
     sql::{Exists, QueryBuilderStorageExt, SET_OPERATION_BIND_BATCH},
 };
@@ -65,6 +66,7 @@ pub(crate) struct ClaimedRow {
 pub(crate) struct DeadLetterRow {
     id: JobId,
     kind: JobKind,
+    job_key: Option<StoredJobKey>,
     attempts: JobAttempts,
     terminal_at: UtcInstant,
     failure: Option<StoredFailureClass>,
@@ -81,6 +83,17 @@ impl From<DeadLetterRow> for DeadLetter {
             // One unreadable diagnostic must not hide the rest (ADR-0122).
             failure: row.failure.and_then(|class| class.0.parse().ok()),
             diagnostic: row.diagnostic,
+        }
+    }
+}
+
+impl From<DeadLetterRow> for FeedDeadLetter {
+    fn from(mut row: DeadLetterRow) -> Self {
+        // A key that is not a feed path must not hide the rest (ADR-0122).
+        let feed_path = row.job_key.take().and_then(|key| key.0.parse().ok());
+        Self {
+            letter: row.into(),
+            feed_path,
         }
     }
 }
@@ -703,6 +716,7 @@ where
     DB::Arguments: sqlx::IntoArguments<DB>,
     DeadLetterRow: for<'r> FromRow<'r, DB::Row>,
     (JobId,): for<'r> FromRow<'r, DB::Row>,
+    (i64,): for<'r> FromRow<'r, DB::Row>,
     (Exists,): for<'r> FromRow<'r, DB::Row>,
 {
     #[tracing::instrument(
@@ -710,10 +724,11 @@ where
         skip_all,
         fields(db.system = DB::DB_SYSTEM, count = ids.len())
     )]
-    async fn redrive(
+    async fn redrive<'kinds>(
         &self,
         transaction: &mut WriteTransaction,
         ids: &[JobId],
+        kinds: Option<&'kinds [JobKind]>,
         now: UtcInstant,
     ) -> Result<(), JobRedriveError> {
         if ids.is_empty() {
@@ -733,8 +748,15 @@ where
             .push_storage_bind(now)
             .push(" FROM job_queue WHERE status = 'dead' AND id IN (");
         push_ids(&mut query, ids);
+        query.push(")");
+        // A dead letter of another kind takes no pending place, so the count
+        // below refuses the whole selection.
+        if let Some(kinds) = kinds {
+            query.push(" AND ");
+            push_kinds(&mut query, kinds);
+        }
         query
-            .push(") ORDER BY ")
+            .push(" ORDER BY ")
             .push(DB::KEY_ORDER)
             .push(GIVE_WAY_TO_PENDING);
         let pending: Vec<JobId> = query
@@ -808,13 +830,70 @@ where
         cursor: Option<DeadLetterCursor>,
         page_size: PageSize,
     ) -> Result<DeadLetterPage, JobError> {
+        let kinds = kind.as_ref().map(std::slice::from_ref);
+        let page = self.dead_letter_page(kinds, cursor, page_size).await?;
+        Ok(page.into_page())
+    }
+
+    #[tracing::instrument(
+        name = "storage.job_queue.feed_dead_letters",
+        skip_all,
+        fields(db.system = DB::DB_SYSTEM)
+    )]
+    async fn feed_dead_letters(
+        &self,
+        cursor: Option<DeadLetterCursor>,
+        page_size: PageSize,
+    ) -> Result<DeadLetterPage<FeedDeadLetter>, JobError> {
+        let kinds = feed_jobs::kinds();
+        let page = self
+            .dead_letter_page(Some(&kinds), cursor, page_size)
+            .await?;
+        Ok(page.into_page())
+    }
+
+    #[tracing::instrument(
+        name = "storage.job_queue.due_count",
+        skip_all,
+        fields(db.system = DB::DB_SYSTEM)
+    )]
+    async fn due_count(&self, kinds: &[JobKind], now: UtcInstant) -> Result<u64, JobError> {
+        let mut query = QueryBuilder::<DB>::new(
+            "SELECT COUNT(*) FROM job_queue WHERE status = 'pending' AND next_attempt_at <= ",
+        );
+        query.push_storage_bind(now).push(" AND ");
+        push_kinds(&mut query, kinds);
+        let count: i64 = query.build_query_scalar().fetch_one(&self.pool).await?;
+        Ok(count.unsigned_abs())
+    }
+}
+
+impl<DB> JobStore<DB>
+where
+    DB: JobDialect,
+    for<'q> String: Encode<'q, DB> + Type<DB>,
+    for<'q> i64: Encode<'q, DB> + Type<DB>,
+    for<'q> UtcInstant: Encode<'q, DB> + Type<DB>,
+    for<'c> &'c Pool<DB>: Executor<'c, Database = DB>,
+    DB::Arguments: sqlx::IntoArguments<DB>,
+    DeadLetterRow: for<'r> FromRow<'r, DB::Row>,
+{
+    /// Reads a page of the dead letters of `kinds`, or of every kind, newest
+    /// first.
+    async fn dead_letter_page(
+        &self,
+        kinds: Option<&[JobKind]>,
+        cursor: Option<DeadLetterCursor>,
+        page_size: PageSize,
+    ) -> Result<DeadLetterPage<DeadLetterRow>, JobError> {
         let mut query =
-            QueryBuilder::<DB>::new("SELECT id, kind, terminal_at, failure, diagnostic, ");
+            QueryBuilder::<DB>::new("SELECT id, kind, job_key, terminal_at, failure, diagnostic, ");
         query
             .push(ATTEMPTS)
             .push(" FROM job_queue WHERE status = 'dead'");
-        if let Some(kind) = kind {
-            query.push(" AND kind = ").push_storage_bind(kind);
+        if let Some(kinds) = kinds {
+            query.push(" AND ");
+            push_kinds(&mut query, kinds);
         }
         if let Some(DeadLetterCursor { terminal_at, id }) = cursor {
             query
@@ -839,9 +918,30 @@ where
                 terminal_at: job.terminal_at,
                 id: job.id,
             });
-        let jobs = jobs.into_iter().map(DeadLetter::from).collect();
         Ok(DeadLetterPage { jobs, next_cursor })
     }
+}
+
+impl<T> DeadLetterPage<T> {
+    fn into_page<U: From<T>>(self) -> DeadLetterPage<U> {
+        DeadLetterPage {
+            jobs: self.jobs.into_iter().map(U::from).collect(),
+            next_cursor: self.next_cursor,
+        }
+    }
+}
+
+/// Its kind is one of `kinds`; with none, no row is.
+fn push_kinds<DB>(query: &mut QueryBuilder<DB>, kinds: &[JobKind])
+where
+    DB: Database,
+    for<'q> String: Encode<'q, DB> + Type<DB>,
+{
+    query.push("(FALSE");
+    for kind in kinds {
+        query.push(" OR kind = ").push_storage_bind(kind.clone());
+    }
+    query.push(")");
 }
 
 fn push_ids<DB>(query: &mut QueryBuilder<DB>, ids: &[JobId])
@@ -858,6 +958,8 @@ where
 /// The queue's rules, one operation at a time, on both backends.
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use rstest::*;
     use rstest_reuse::*;
     use serde::Deserialize;
@@ -867,10 +969,10 @@ mod tests {
     use crate::{
         WriteScopeError,
         test_support::{
-            Backend, backends, backends_matrix,
+            Backend, backends, backends_matrix, bury,
             job_queue::{
                 DIAGNOSTIC, Fixture, LEASE, Letter, Parcel, assert_lost, assert_refused, at,
-                lapsed, letter, recipient,
+                lapsed, letter, recipient, transient,
             },
             job_selection,
         },
@@ -945,7 +1047,7 @@ mod tests {
         assert_eq!(dead, buried);
 
         jobs.run(Box::new(move |transaction| {
-            Box::pin(async move { operator.redrive(transaction, &buried, at(1)).await })
+            Box::pin(async move { operator.redrive(transaction, &buried, None, at(1)).await })
         }))
         .await
         .unwrap();
@@ -1516,6 +1618,59 @@ mod tests {
         assert!(parcels.jobs.is_empty());
     }
 
+    #[apply(backends)]
+    #[tokio::test]
+    async fn only_due_pending_jobs_of_the_given_kinds_are_counted(#[case] backend: Backend) {
+        let jobs = Fixture::new(backend).await;
+        let parcel = NewJob::new(&Parcel {}).unwrap();
+        jobs.enqueue(vec![letter("waiting"), parcel], at(0)).await;
+        let waiting = jobs.claim_letter(at(0)).await;
+        jobs.retry(&waiting, at(100), at(0)).await.unwrap();
+        jobs.bury("dead", "dead", 1).await;
+        jobs.enqueue(vec![letter("claimed")], at(2)).await;
+        jobs.claim_letter(at(2)).await;
+        jobs.enqueue(vec![letter("due")], at(3)).await;
+        jobs.enqueue(vec![letter("later")], at(50)).await;
+
+        let count = async |kinds: &[JobKind], now| jobs.queue.due_count(kinds, now).await.unwrap();
+        let (letters, parcels) = (JobKind::of::<Letter>(), JobKind::of::<Parcel>());
+        assert_eq!(count(std::slice::from_ref(&letters), at(3)).await, 1);
+        assert_eq!(count(&[letters.clone(), parcels.clone()], at(3)).await, 2);
+        assert_eq!(count(std::slice::from_ref(&parcels), at(3)).await, 1);
+        assert_eq!(count(std::slice::from_ref(&letters), at(100)).await, 3);
+        assert_eq!(count(&[], at(100)).await, 0);
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn redrive_refuses_the_whole_selection_when_any_job_is_of_another_kind(
+        #[case] backend: Backend,
+    ) {
+        let jobs = Fixture::new(backend).await;
+        let letter_id = jobs.bury("letter", "letter", 10).await;
+        let (queue, scope) = (Arc::clone(&jobs.queue), jobs.env.write_scope());
+        let parcel = NewJob::new(&Parcel {}).unwrap().keyed("parcel");
+        let failure = transient();
+        let parcel_id = bury::<Parcel>(queue, &scope, vec![parcel], failure, at(10)).await[0];
+        let redrive = |ids: Vec<JobId>| {
+            let queue = Arc::clone(&jobs.queue);
+            jobs.run(Box::new(move |transaction| {
+                Box::pin(async move {
+                    let letters = [JobKind::of::<Letter>()];
+                    queue
+                        .redrive(transaction, &ids, Some(&letters), at(11))
+                        .await
+                })
+            }))
+        };
+
+        assert_refused(&redrive(vec![letter_id, parcel_id]).await);
+        assert_refused(&redrive(vec![parcel_id]).await);
+        assert_eq!(jobs.dead().await.len(), 2);
+        redrive(vec![letter_id]).await.unwrap();
+        assert_eq!(jobs.dead().await.len(), 1);
+    }
+
     fn assert_db<T: fmt::Debug>(result: &Result<T, WriteScopeError<JobError>>) {
         assert!(
             matches!(result, Err(WriteScopeError::Operation(JobError::Db(_)))),
@@ -1541,6 +1696,11 @@ mod tests {
         let read = jobs
             .queue
             .dead_letters(None, None, PageSize::default())
+            .await;
+        assert!(matches!(read, Err(JobError::Db(_))));
+        let read = jobs
+            .queue
+            .due_count(&[JobKind::of::<Letter>()], at(0))
             .await;
         assert!(matches!(read, Err(JobError::Db(_))));
         assert_db(&jobs.run(jobs.enqueuing(vec![letter("b")], at(0))).await);

@@ -9,8 +9,6 @@ use common::time::UtcInstant;
 use host::{
     error::{self, ErrorClass, ErrorKind, SwallowedSource},
     feed::{FeedEventClaimLimit, FeedEventPhase, FeedEventStatus, FeedPath},
-    metrics,
-    retention::Domain,
 };
 use sqlx::{Database, Pool, QueryBuilder};
 use std::str::FromStr;
@@ -879,9 +877,6 @@ where
             let batch =
                 DB::prune_terminal_events(&self.pool, now, failed_cutoff, TERMINAL_PRUNE_LIMIT)
                     .await?;
-            if batch > 0 {
-                metrics::retention_pruned(Domain::FeedEvents, batch);
-            }
             deleted += batch;
             if batch < TERMINAL_PRUNE_LIMIT.value().unsigned_abs() {
                 return Ok(deleted);

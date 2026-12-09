@@ -11,14 +11,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use common::time::UtcInstant;
 use host::{error, metrics::SaturationSnapshot};
-use storage::{DbPoolObserver, DbPoolSnapshot, FeedEventStorage, MediaStorage};
+use storage::{
+    DbPoolObserver, DbPoolSnapshot, MediaStorage, feed_jobs, job_queue::DeadLetterQueue,
+};
 use tokio::time::Instant;
 
 use crate::backup;
 use crate::scheduled_worker::{self, ScheduledWorkerGuard};
 
-const FEED_CLAIM_LEASE_TIMEOUT: Duration = Duration::from_mins(5);
 const SATURATION_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 
 fn measure_media_filesystem_bytes(root: &Path) -> io::Result<u64> {
@@ -125,7 +127,7 @@ enum SaturationSourcesInner {
 
 #[derive(Clone)]
 struct RealSaturationSources {
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn DeadLetterQueue>,
     media: Arc<dyn MediaStorage>,
     media_filesystem: MediaFilesystemSource,
     backup_destination_root: Option<PathBuf>,
@@ -170,7 +172,7 @@ enum FakeSaturationFailure {
 impl SaturationSources {
     #[must_use]
     pub fn real(
-        feed_events: Arc<dyn FeedEventStorage>,
+        jobs: Arc<dyn DeadLetterQueue>,
         media: Arc<dyn MediaStorage>,
         media_root: PathBuf,
         backup_destination_root: Option<PathBuf>,
@@ -178,7 +180,7 @@ impl SaturationSources {
     ) -> Self {
         Self {
             inner: SaturationSourcesInner::Real(RealSaturationSources {
-                feed_events,
+                jobs,
                 media,
                 media_filesystem: MediaFilesystemSource::new(media_root),
                 backup_destination_root,
@@ -187,11 +189,12 @@ impl SaturationSources {
         }
     }
 
+    /// The feed jobs a runner could claim now.
     async fn feed_queue_depth(&self) -> anyhow::Result<u64> {
         match &self.inner {
             SaturationSourcesInner::Real(real) => real
-                .feed_events
-                .claimable_count(FEED_CLAIM_LEASE_TIMEOUT)
+                .jobs
+                .due_count(&feed_jobs::kinds(), UtcInstant::now())
                 .await
                 .map_err(Into::into),
             #[cfg(test)]
@@ -1028,20 +1031,23 @@ mod tests {
         )
         .await
         .expect("open database");
-        let feed_events = factory.feed_events();
         let media = factory.media();
         let write_scope = factory.write_scope();
         let feed_path = storage::test_support::fp("/feed.rss");
-        let queued_feed_events = Arc::clone(&feed_events);
+        let jobs = factory.job_queue();
         let outcome = write_scope
             .run(move |transaction| {
-                Box::pin(async move { queued_feed_events.enqueue(transaction, &feed_path).await })
+                Box::pin(async move {
+                    let paths = [feed_path];
+                    let now = UtcInstant::now();
+                    feed_jobs::enqueue_regenerations(jobs.as_ref(), transaction, &paths, now).await
+                })
             })
             .await
-            .expect("enqueue feed event");
+            .expect("enqueue feed regeneration");
         assert!(matches!(
             outcome,
-            common::mutation::MutationOutcome::Confirmed(_)
+            common::mutation::MutationOutcome::Confirmed(())
         ));
         let media_root = base.path().join("media");
         std::fs::create_dir_all(media_root.join("cached")).expect("cached media directory");
@@ -1064,7 +1070,7 @@ mod tests {
         )
         .expect("write manifest");
         let sources = SaturationSources::real(
-            feed_events,
+            factory.dead_letter_queue(),
             media,
             media_root,
             Some(backup_root),
@@ -1108,11 +1114,11 @@ mod tests {
         )
         .await
         .expect("open database");
-        let feed_events = factory.feed_events();
         let media = factory.media();
         let media_root = base.path().join("media");
         std::fs::create_dir(&media_root).expect("media directory");
-        let sources = SaturationSources::real(feed_events, media, media_root, None, pool_observer);
+        let jobs = factory.dead_letter_queue();
+        let sources = SaturationSources::real(jobs, media, media_root, None, pool_observer);
         let snapshot = seeded_snapshot();
 
         sample_saturation_once(&sources, &snapshot).await;

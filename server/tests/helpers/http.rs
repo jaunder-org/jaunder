@@ -157,7 +157,6 @@ macro_rules! make_app {
             user_config = ($env).user_config(),
             themes = ($env).themes(),
             feed_cache = ($env).feed_cache(),
-            feed_events = ($env).feed_events(),
             publisher = ($env).publisher(),
             backup_runner = $backup_runner,
         )
@@ -187,7 +186,6 @@ macro_rules! make_app {
             user_config = ($env).user_config(),
             themes = ($env).themes(),
             feed_cache = ($env).feed_cache(),
-            feed_events = ($env).feed_events(),
             publisher = ($env).publisher(),
         )
     };
@@ -216,7 +214,6 @@ macro_rules! make_app {
             user_config = ($env).user_config(),
             themes = ($env).themes(),
             feed_cache = ($env).feed_cache(),
-            feed_events = ($env).feed_events(),
             publisher = ($env).publisher(),
         )
     };
@@ -255,7 +252,6 @@ macro_rules! make_app {
             user_config = ($env).user_config(),
             themes = ($env).themes(),
             feed_cache = ($env).feed_cache(),
-            feed_events = ($env).feed_events(),
             publisher = ($env).publisher(),
             $(preparer = $preparer,)?
         )
@@ -267,8 +263,7 @@ macro_rules! make_app {
             password_resets = ($env).password_resets(), jobs = ($env).job_queue(), posts = ($env).posts(),
             write_scope = $write_scope, subscriptions = ($env).subscriptions(),
             audiences = ($env).audiences(), media = ($env).media(), user_config = ($env).user_config(),
-            themes = ($env).themes(), feed_cache = ($env).feed_cache(),
-            feed_events = ($env).feed_events(), publisher = ($env).publisher(),
+            themes = ($env).themes(), feed_cache = ($env).feed_cache(), publisher = ($env).publisher(),
             $(auth_write_scope = $auth_write_scope,)?
         )
     };
@@ -279,8 +274,7 @@ macro_rules! make_app {
             password_resets = ($env).password_resets(), jobs = ($env).job_queue(), posts = ($env).posts(),
             write_scope = ($env).write_scope(), subscriptions = ($env).subscriptions(),
             audiences = ($env).audiences(), media = ($env).media(), user_config = ($env).user_config(),
-            themes = ($env).themes(), feed_cache = ($env).feed_cache(),
-            feed_events = ($env).feed_events(), publisher = ($env).publisher(),
+            themes = ($env).themes(), feed_cache = ($env).feed_cache(), publisher = ($env).publisher(),
         )
     };
     ($env:expr, $storage:expr; override_site_config = $site_config:expr) => {
@@ -290,8 +284,7 @@ macro_rules! make_app {
             password_resets = ($env).password_resets(), jobs = ($env).job_queue(), posts = ($env).posts(),
             write_scope = ($env).write_scope(), subscriptions = ($env).subscriptions(),
             audiences = ($env).audiences(), media = ($env).media(), user_config = ($env).user_config(),
-            themes = ($env).themes(), feed_cache = ($env).feed_cache(),
-            feed_events = ($env).feed_events(), publisher = ($env).publisher(),
+            themes = ($env).themes(), feed_cache = ($env).feed_cache(), publisher = ($env).publisher(),
         )
     };
     ($env:expr, $storage:expr; override_feed_cache = $feed_cache:expr) => {
@@ -301,8 +294,7 @@ macro_rules! make_app {
             password_resets = ($env).password_resets(), jobs = ($env).job_queue(), posts = ($env).posts(),
             write_scope = ($env).write_scope(), subscriptions = ($env).subscriptions(),
             audiences = ($env).audiences(), media = ($env).media(), user_config = ($env).user_config(),
-            themes = ($env).themes(), feed_cache = $feed_cache,
-            feed_events = ($env).feed_events(), publisher = ($env).publisher(),
+            themes = ($env).themes(), feed_cache = $feed_cache, publisher = ($env).publisher(),
         )
     };
     ($env:expr, $storage:expr; override_posts_and_publisher = $posts:expr, $publisher:expr) => {
@@ -312,8 +304,7 @@ macro_rules! make_app {
             password_resets = ($env).password_resets(), jobs = ($env).job_queue(), posts = $posts,
             write_scope = ($env).write_scope(), subscriptions = ($env).subscriptions(),
             audiences = ($env).audiences(), media = ($env).media(), user_config = ($env).user_config(),
-            themes = ($env).themes(), feed_cache = ($env).feed_cache(),
-            feed_events = ($env).feed_events(), publisher = $publisher,
+            themes = ($env).themes(), feed_cache = ($env).feed_cache(), publisher = $publisher,
         )
     };
     (
@@ -335,7 +326,6 @@ macro_rules! make_app {
         user_config = $user_config:expr,
         themes = $themes:expr,
         feed_cache = $feed_cache:expr,
-        feed_events = $feed_events:expr,
         publisher = $publisher:expr,
         $(auth_write_scope = $auth_write_scope:expr,)?
         $(preparer = $preparer:expr,)?
@@ -357,7 +347,9 @@ macro_rules! make_app {
             > = $email_verifications;
             let password_resets: std::sync::Arc<dyn storage::PasswordResetStorage> =
                 $password_resets;
-            let jobs: std::sync::Arc<dyn storage::job_queue::JobQueue> = $jobs;
+            let queue: std::sync::Arc<dyn storage::test_support::WholeJobQueue> = $jobs;
+            let jobs: std::sync::Arc<dyn storage::job_queue::JobQueue> = queue.clone();
+            let dead_letters: std::sync::Arc<dyn storage::job_queue::DeadLetterQueue> = queue;
             let posts: std::sync::Arc<dyn storage::PostStorage> = $posts;
             let write_scope = $write_scope;
             // Mutation fault injection can leave the independent authentication
@@ -370,7 +362,6 @@ macro_rules! make_app {
             let user_config: std::sync::Arc<dyn storage::UserConfigStorage> = $user_config;
             let themes = themes;
             let feed_cache: std::sync::Arc<dyn storage::FeedCacheStorage> = $feed_cache;
-            let feed_events: std::sync::Arc<dyn storage::FeedEventStorage> = $feed_events;
             let publisher: std::sync::Arc<dyn storage::PublisherStorage> = $publisher;
             let instance_id = $instance_id;
             let resolver: std::sync::Arc<dyn storage::MediaReferenceOwnershipResolver> =
@@ -435,7 +426,7 @@ macro_rules! make_app {
                 let user_config = user_config.clone();
                 let site_config = site_config.clone();
                 let themes = themes.clone();
-                let feed_events = feed_events.clone();
+                let dead_letters = dead_letters.clone();
                 let publisher_service = publisher_service.clone();
                 let content_locks = content_locks.clone();
                 let media_manager = media_manager.clone();
@@ -462,7 +453,7 @@ macro_rules! make_app {
                     leptos::prelude::provide_context::<std::sync::Arc<dyn storage::SiteConfigStorage>>(site_config.clone());
                     leptos::prelude::provide_context::<std::sync::Arc<dyn storage::ThemeStorage>>(themes.clone());
                     leptos::prelude::provide_context(system_inventory.clone());
-                    leptos::prelude::provide_context::<std::sync::Arc<dyn storage::FeedEventStorage>>(feed_events.clone());
+                    leptos::prelude::provide_context::<std::sync::Arc<dyn storage::job_queue::DeadLetterQueue>>(dead_letters.clone());
                     leptos::prelude::provide_context(publisher_service.clone());
                     leptos::prelude::provide_context::<std::sync::Arc<dyn web::websub::WebsubPublisher>>(publisher_service.clone());
                     let identity_publisher = std::sync::Arc::new(

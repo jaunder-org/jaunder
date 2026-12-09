@@ -130,7 +130,7 @@ The work runs in this order:
     - `dev test-local -p storage`.
     - `dev test-local -p jaunder -E 'test(/feed|atompub|posts|profile|media/)'`.
 
-- [ ] **Task 3b: operators use the job queue for feed dead letters.**
+- [x] **Task 3b: operators use the job queue for feed dead letters.**
   - Contract:
     - `DeadLetterQueue` gains two operator reads:
       - `feed_dead_letters(cursor, size)`, which decodes the key only for the

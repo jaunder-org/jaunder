@@ -43,10 +43,10 @@ use crate::websub::{WebSubClient, default_client};
 use host::config_key::SiteConfigKey;
 use storage::{
     AudienceStorage, DatabaseLockGuard, DbPoolObserver, EmailVerificationStorage, FeedCacheStorage,
-    FeedEventStorage, InstanceId, InviteStorage, MediaContentLocks, MediaManager, MediaStorage,
-    PasswordResetStorage, PostMediaOwnership, PostStorage, PublisherStorage, SessionStorage,
-    SiteConfigStorage, StorageRuntimeConfig, SubscriptionStorage, ThemeAssetManager, ThemeManager,
-    ThemeStorage, UserConfigStorage, UserStorage, WriteScope,
+    InstanceId, InviteStorage, MediaContentLocks, MediaManager, MediaStorage, PasswordResetStorage,
+    PostMediaOwnership, PostStorage, PublisherStorage, SessionStorage, SiteConfigStorage,
+    StorageRuntimeConfig, SubscriptionStorage, ThemeAssetManager, ThemeManager, ThemeStorage,
+    UserConfigStorage, UserStorage, WriteScope,
     job_queue::{DeadLetterQueue, JobQueue, RunnerQueue},
     mail_jobs::{PasswordResetMail, VerificationMail},
 };
@@ -69,7 +69,6 @@ struct ServeStorage {
     media: Arc<dyn MediaStorage>,
     user_config: Arc<dyn UserConfigStorage>,
     feed_cache: Arc<dyn FeedCacheStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
     job_queue: Arc<dyn JobQueue>,
     runner_queue: Arc<dyn RunnerQueue>,
     dead_letter_queue: Arc<dyn DeadLetterQueue>,
@@ -94,7 +93,6 @@ impl ServeStorage {
             media: factory.media(),
             user_config: factory.user_config(),
             feed_cache: factory.feed_cache(),
-            feed_events: factory.feed_events(),
             job_queue: factory.job_queue(),
             runner_queue: factory.runner_queue(),
             dead_letter_queue: factory.dead_letter_queue(),
@@ -398,7 +396,7 @@ impl PreparedSaturationMetrics {
 
 async fn prepare_saturation_metrics(
     site_config: Arc<dyn SiteConfigStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    dead_letters: Arc<dyn DeadLetterQueue>,
     media: Arc<dyn MediaStorage>,
     pool_observer: DbPoolObserver,
     media_root: PathBuf,
@@ -415,7 +413,7 @@ async fn prepare_saturation_metrics(
     let snapshot = Arc::new(RwLock::new(SaturationSnapshot::default()));
     let observables = host::metrics::register_saturation_observables(snapshot.clone());
     let sources = SaturationSources::real(
-        feed_events,
+        dead_letters,
         media,
         media_root,
         backup_destination_root,
@@ -532,11 +530,10 @@ fn database_maintenance(
     invites: Arc<dyn storage::InviteStorage>,
     email_verifications: Arc<dyn storage::EmailVerificationStorage>,
     password_resets: Arc<dyn storage::PasswordResetStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
     passkeys: Arc<dyn storage::PasskeyStorage>,
     write_scope: WriteScope,
 ) -> DatabaseMaintenance {
-    DatabaseMaintenance::new(invites, email_verifications, password_resets, feed_events)
+    DatabaseMaintenance::new(invites, email_verifications, password_resets)
         .with_passkeys(passkeys, write_scope)
 }
 
@@ -721,7 +718,7 @@ fn compose_server_router(
             dependencies.write_scope.clone(),
             Arc::clone(&dependencies.subscriptions),
             Arc::clone(&dependencies.audiences),
-            Arc::clone(&dependencies.feed_events),
+            Arc::clone(&dependencies.dead_letter_queue),
         ),
         crate::context::media_configuration_context_provider(
             Arc::clone(&dependencies.media),
@@ -836,7 +833,6 @@ fn prepare_background_worker_setup_from_dependencies(
         Arc::clone(&dependencies.invites),
         Arc::clone(&dependencies.email_verifications),
         Arc::clone(&dependencies.password_resets),
-        Arc::clone(&dependencies.feed_events),
         Arc::clone(&dependencies.passkeys),
         dependencies.write_scope.clone(),
     )
@@ -961,7 +957,7 @@ async fn prepare_server_with_trusted_proxies(
     );
     let saturation_metrics = prepare_saturation_metrics(
         Arc::clone(&dependencies.site_config),
-        Arc::clone(&dependencies.feed_events),
+        Arc::clone(&dependencies.dead_letter_queue),
         Arc::clone(&dependencies.media),
         pool_observer,
         storage.storage_path.join("media"),
@@ -1683,15 +1679,9 @@ mod tests {
         let invites = factory.invites();
         let email_verifications = factory.email_verifications();
         let password_resets = factory.password_resets();
-        let feed_events = factory.feed_events();
         let write_scope = factory.write_scope();
         BackgroundWorkerSetup {
-            maintenance: DatabaseMaintenance::new(
-                invites,
-                email_verifications,
-                password_resets,
-                feed_events,
-            ),
+            maintenance: DatabaseMaintenance::new(invites, email_verifications, password_resets),
             backup: BackupRunner::new(
                 backup_site_config,
                 storage.db.clone(),

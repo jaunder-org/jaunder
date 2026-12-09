@@ -350,7 +350,10 @@ export async function seedThemeViaTool(authorUsername: string): Promise<void> {
   });
 }
 
-/** Seed terminal WebSub events through the real feed-event lifecycle. */
+/**
+ * Seed dead WebSub feed jobs through the job queue's own lifecycle, returning
+ * their ids oldest first.
+ */
 export async function seedDeadLettersViaTool(
   phase: "regeneration" | "publication",
   count: number,
@@ -365,16 +368,24 @@ export async function seedDeadLettersViaTool(
   });
 }
 
-/** Requeue exact terminal WebSub events through the operator recovery CLI. */
+/** Requeue exact dead jobs through the operator recovery CLI. */
 export async function redriveDeadLettersViaCli(
   ids: readonly string[],
 ): Promise<void> {
-  await withTimedAction(null, "cli.websub.dead_letters.redrive", async () => {
-    execFileSync("jaunder", ["websub", "dead-letters", "redrive", ...ids], {
-      stdio: "pipe",
-      env: process.env,
-    });
-  });
+  await withTimedAction(
+    null,
+    "cli.job_queue.dead_letters.redrive",
+    async () => {
+      execFileSync(
+        "jaunder",
+        ["job-queue", "dead-letters", "redrive", ...ids],
+        {
+          stdio: "pipe",
+          env: process.env,
+        },
+      );
+    },
+  );
 }
 
 /**

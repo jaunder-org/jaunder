@@ -2,7 +2,7 @@
 
 use crate::error::WebResult;
 use common::MutationOutcome;
-use common::ids::FeedEventId;
+use common::ids::JobId;
 use common::pagination::PageSize;
 use common::tagged_url::HubUrl;
 use common::time::UtcInstant;
@@ -19,29 +19,23 @@ pub struct WebsubSettings {
     pub hub_url: Option<HubUrl>,
 }
 
-/// Failed stage selected by an operator. The two states deliberately mirror the
-/// worker's durable phase names without exposing the storage enum on the wire.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WebsubPhase {
-    Regeneration,
-    Publication,
-}
-
 /// Opaque stable newest-first keyset position.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DeadLetterCursor {
     pub terminal_at: UtcInstant,
-    pub id: FeedEventId,
+    pub id: JobId,
 }
 
-/// Operator-safe terminal-event projection. Diagnostics cross this boundary only
-/// after operator authorization has succeeded.
+/// Operator-safe projection of a dead feed job. Diagnostics cross this boundary
+/// only after operator authorization has succeeded.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DeadLetterRow {
-    pub id: FeedEventId,
-    pub feed_path: String,
-    pub phase: WebsubPhase,
+    pub id: JobId,
+    /// The job's stored kind, `feed.regenerate` or `feed.publish`, as
+    /// `jaunder job-queue` prints it.
+    pub kind: String,
+    /// Absent when the job's stored key is not a feed path.
+    pub feed_path: Option<String>,
     pub attempts: i32,
     pub terminal_at: UtcInstant,
     pub diagnostic: Option<String>,
@@ -50,7 +44,7 @@ pub struct DeadLetterRow {
 /// One bounded dead-letter page and its successor cursor.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DeadLetterPage {
-    pub events: Vec<DeadLetterRow>,
+    pub jobs: Vec<DeadLetterRow>,
     pub next_cursor: Option<DeadLetterCursor>,
 }
 
@@ -66,14 +60,13 @@ pub async fn update_websub_hub(hub_url: Option<HubUrl>) -> WebResult<MutationOut
 
 #[macros::server(skip_all)]
 pub async fn list_dead_letters(
-    phase: WebsubPhase,
     cursor: Option<DeadLetterCursor>,
     page_size: PageSize,
 ) -> WebResult<DeadLetterPage> {
-    list_dead_letters_impl(phase, cursor, page_size).await
+    list_dead_letters_impl(cursor, page_size).await
 }
 
 #[macros::server(skip_all)]
-pub async fn redrive_dead_letters(ids: Vec<FeedEventId>) -> WebResult<MutationOutcome<()>> {
+pub async fn redrive_dead_letters(ids: Vec<JobId>) -> WebResult<MutationOutcome<()>> {
     redrive_dead_letters_impl(ids).await
 }

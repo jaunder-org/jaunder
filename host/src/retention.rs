@@ -8,7 +8,6 @@ pub enum Domain {
     PasswordResets,
     PasskeyCeremonies,
     BrowserSessions,
-    FeedEvents,
     JobQueue,
 }
 
@@ -21,7 +20,6 @@ impl Domain {
             Self::EmailVerifications => "email_verifications",
             Self::PasswordResets => "password_resets",
             Self::PasskeyCeremonies => "passkey_ceremonies",
-            Self::FeedEvents => "feed_events",
             Self::BrowserSessions => "browser_sessions",
             Self::JobQueue => "job_queue",
         }
@@ -56,7 +54,6 @@ mod tests {
         assert_eq!(Domain::BrowserSessions.label(), "browser_sessions");
         assert_eq!(Domain::EmailVerifications.label(), "email_verifications");
         assert_eq!(Domain::PasswordResets.label(), "password_resets");
-        assert_eq!(Domain::FeedEvents.label(), "feed_events");
         assert_eq!(Domain::PasskeyCeremonies.label(), "passkey_ceremonies");
         assert_eq!(Domain::JobQueue.label(), "job_queue");
         assert_eq!(CleanupResult::Success.label(), "success");

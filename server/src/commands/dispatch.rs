@@ -10,8 +10,8 @@ use storage::{BackupRestoreOutcome, DatabaseLockGuard, FeedWindowMutation, Stora
 
 use crate::{
     cli::{
-        Commands, DeadLetterAction, JobDeadLetterAction, JobQueueAction, SiteConfigAction,
-        StorageArgs, ThemeAction, TrustedProxyEntry, WebsubAction,
+        Commands, JobDeadLetterAction, JobQueueAction, SiteConfigAction, StorageArgs, ThemeAction,
+        TrustedProxyEntry,
     },
     publisher::SiteIdentityMutation,
 };
@@ -19,7 +19,7 @@ use crate::{
 use super::{
     account, backup, job_queue,
     lifecycle::{self, ServeCapturePaths},
-    shut_down, site_config, storage_bootstrap, support, websub,
+    shut_down, site_config, storage_bootstrap, support,
 };
 
 pub enum CommandOutput {
@@ -324,7 +324,6 @@ impl Commands {
             // low-CRAP one-arm-per-command dispatch shape.
             Commands::SiteConfig { action } => action.execute().await.map(|()| CommandOutput::None),
             Commands::Theme { action } => action.execute().await.map(|()| CommandOutput::None),
-            Commands::Websub { action } => action.execute().await.map(|()| CommandOutput::None),
             Commands::JobQueue { action } => action.execute().await.map(|()| CommandOutput::None),
         }
     }
@@ -375,55 +374,6 @@ impl ThemeAction {
                 browser,
                 output,
             } => super::cmd_theme_thumbnail(&repository, &browser, &output).await,
-        }
-    }
-}
-
-impl WebsubAction {
-    /// Dispatch a `websub` leaf group.
-    ///
-    /// # Errors
-    ///
-    /// Propagates the selected leaf's failure.
-    pub async fn execute(self) -> anyhow::Result<()> {
-        match self {
-            WebsubAction::DeadLetters { action } => action.execute().await,
-        }
-    }
-}
-
-impl DeadLetterAction {
-    /// Dispatch a `websub dead-letters` leaf.
-    ///
-    /// # Errors
-    ///
-    /// Propagates the selected leaf's failure.
-    pub async fn execute(self) -> anyhow::Result<()> {
-        match self {
-            DeadLetterAction::List {
-                storage,
-                phase,
-                cursor,
-                page_size,
-            } => {
-                let factory = open_existing_storage(&storage).await?;
-                websub::cmd_dead_letters_list(
-                    factory.feed_events().as_ref(),
-                    phase,
-                    cursor.map(Into::into),
-                    page_size,
-                )
-                .await
-            }
-            DeadLetterAction::Redrive { storage, ids } => {
-                let factory = open_existing_storage(&storage).await?;
-                websub::cmd_dead_letters_redrive(
-                    factory.feed_events(),
-                    &factory.write_scope(),
-                    &ids,
-                )
-                .await
-            }
         }
     }
 }

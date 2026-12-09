@@ -372,7 +372,7 @@ pub mod queue {
             ) -> Operation<(), JobRedriveError> {
                 let queue = Arc::clone(&self.queue);
                 Box::new(move |transaction| {
-                    Box::pin(async move { queue.redrive(transaction, &ids, now).await })
+                    Box::pin(async move { queue.redrive(transaction, &ids, None, now).await })
                 })
             }
 

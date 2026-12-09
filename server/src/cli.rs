@@ -15,7 +15,7 @@ use sqlx::{Error, postgres::PgConnectOptions};
 use common::backup::BackupMode;
 use common::display_name::DisplayName;
 use common::email::Email;
-use common::ids::{FeedEventId, JobId};
+use common::ids::JobId;
 use common::invite::InviteTtlHours;
 use common::pagination::PageSize;
 use common::pg_identifier::{InvalidPgDatabaseName, InvalidPgRoleName, PgDatabaseName, PgRoleName};
@@ -23,9 +23,8 @@ use common::session_label::SessionLabel;
 use common::time::{InvalidInstant, UtcInstant};
 use common::username::Username;
 use host::config_key::SiteConfigKey;
-use host::feed::FeedEventPhase;
 use host::password::Password;
-use storage::{DbConnectOptions, FeedEventDeadLetterCursor, job_queue::JobKind};
+use storage::{DbConnectOptions, job_queue::JobKind};
 
 #[derive(Parser, Clone)]
 #[command(name = "jaunder", version, about = "A self-hosted social reader")]
@@ -486,13 +485,6 @@ pub enum Commands {
         action: SiteConfigAction,
     },
 
-    /// Inspect and redrive terminal `WebSub` feed work.
-    ///
-    /// The storage directory must already be initialized via `jaunder init`.
-    Websub {
-        #[command(subcommand)]
-        action: WebsubAction,
-    },
     /// Inspect and redrive background jobs that failed for good.
     ///
     /// The storage directory must already be initialized via `jaunder init`.
@@ -597,47 +589,6 @@ pub enum ThemeAction {
     },
 }
 
-/// `websub` actions for operator dead-letter recovery.
-#[derive(Subcommand, Clone)]
-pub enum WebsubAction {
-    /// List or redrive terminal feed events.
-    DeadLetters {
-        #[command(subcommand)]
-        action: DeadLetterAction,
-    },
-}
-
-/// One bounded dead-letter operation.
-#[derive(Subcommand, Clone)]
-pub enum DeadLetterAction {
-    /// Print one JSON page of terminal events for the selected failed phase.
-    List {
-        #[command(flatten)]
-        storage: StorageArgs,
-
-        /// Failed phase to inspect.
-        phase: FeedEventPhase,
-
-        /// Resume from the `next_cursor` emitted by the preceding page.
-        #[arg(long)]
-        cursor: Option<DeadLetterCursor<FeedEventId>>,
-
-        /// Number of events to return (1 through 50; defaults to 50).
-        #[arg(long, default_value_t = PageSize::default())]
-        page_size: PageSize,
-    },
-
-    /// Atomically requeue the exact terminal event ids.
-    Redrive {
-        #[command(flatten)]
-        storage: StorageArgs,
-
-        /// One or more terminal feed-event ids. Any stale or invalid id rejects all.
-        #[arg(required = true)]
-        ids: Vec<FeedEventId>,
-    },
-}
-
 /// `job-queue` actions for operator dead-letter recovery.
 #[derive(Subcommand, Clone)]
 pub enum JobQueueAction {
@@ -664,7 +615,7 @@ pub enum JobDeadLetterAction {
 
         /// Resume from the `next_cursor` emitted by the preceding page.
         #[arg(long)]
-        cursor: Option<DeadLetterCursor<JobId>>,
+        cursor: Option<DeadLetterCursor>,
 
         /// Number of jobs to return (1 through 50; defaults to 50).
         #[arg(long, default_value_t = PageSize::default())]
@@ -686,20 +637,14 @@ pub enum JobDeadLetterAction {
     },
 }
 
-/// The textual keyset cursor exchanged by the `dead-letters list` commands.
+/// The textual keyset cursor exchanged by `job-queue dead-letters list`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DeadLetterCursor<I> {
+pub struct DeadLetterCursor {
     pub terminal_at: UtcInstant,
-    pub id: I,
+    pub id: JobId,
 }
 
-impl From<DeadLetterCursor<FeedEventId>> for FeedEventDeadLetterCursor {
-    fn from(DeadLetterCursor { terminal_at, id }: DeadLetterCursor<FeedEventId>) -> Self {
-        Self { terminal_at, id }
-    }
-}
-
-impl<I: fmt::Display> fmt::Display for DeadLetterCursor<I> {
+impl fmt::Display for DeadLetterCursor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{},{}", self.terminal_at, self.id)
     }
@@ -719,7 +664,7 @@ pub enum InvalidDeadLetterCursor {
     Id(#[source] ParseIntError),
 }
 
-impl<I: FromStr<Err = ParseIntError>> FromStr for DeadLetterCursor<I> {
+impl FromStr for DeadLetterCursor {
     type Err = InvalidDeadLetterCursor;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -1584,119 +1529,6 @@ mod tests {
 
     // --- site-config ---
 
-    // --- websub dead-letters ---
-
-    #[test]
-    fn websub_dead_letters_list_parses_both_phases_and_a_stable_cursor() {
-        for (phase_arg, expected_phase) in [
-            ("regeneration", FeedEventPhase::Regeneration),
-            ("publication", FeedEventPhase::Publication),
-        ] {
-            let cli = parse(&[
-                "websub",
-                "dead-letters",
-                "list",
-                phase_arg,
-                "--cursor",
-                "2026-09-03T12:00:00Z,42",
-                "--page-size",
-                "2",
-            ]);
-            let Commands::Websub {
-                action:
-                    WebsubAction::DeadLetters {
-                        action:
-                            DeadLetterAction::List {
-                                phase,
-                                cursor,
-                                page_size,
-                                ..
-                            },
-                    },
-            } = cli.command.expect("subcommand")
-            else {
-                unreachable!("parse yields websub dead-letter list")
-            };
-            assert_eq!(phase, expected_phase);
-            assert_eq!(page_size, PageSize::try_from(2).unwrap());
-            assert_eq!(
-                FeedEventDeadLetterCursor::from(cursor.expect("cursor")),
-                FeedEventDeadLetterCursor {
-                    terminal_at: "2026-09-03T12:00:00Z".parse().unwrap(),
-                    id: FeedEventId::from(42),
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn websub_dead_letters_list_rejects_invalid_page_size_and_cursor() {
-        for args in [
-            vec![
-                "jaunder",
-                "websub",
-                "dead-letters",
-                "list",
-                "regeneration",
-                "--page-size",
-                "51",
-            ],
-            vec![
-                "jaunder",
-                "websub",
-                "dead-letters",
-                "list",
-                "publication",
-                "--cursor",
-                "not-a-cursor",
-            ],
-            vec![
-                "jaunder",
-                "websub",
-                "dead-letters",
-                "list",
-                "publication",
-                "--cursor",
-                ",42",
-            ],
-            vec![
-                "jaunder",
-                "websub",
-                "dead-letters",
-                "list",
-                "publication",
-                "--cursor",
-                "2026-09-03T12:00:00Z,",
-            ],
-            vec![
-                "jaunder",
-                "websub",
-                "dead-letters",
-                "list",
-                "publication",
-                "--cursor",
-                "2026-09-03T12:00:00Z,42,43",
-            ],
-        ] {
-            assert!(Cli::try_parse_from(args).is_err());
-        }
-    }
-
-    #[test]
-    fn websub_dead_letters_redrive_parses_exact_ids() {
-        let cli = parse(&["websub", "dead-letters", "redrive", "42", "43"]);
-        let Commands::Websub {
-            action:
-                WebsubAction::DeadLetters {
-                    action: DeadLetterAction::Redrive { ids, .. },
-                },
-        } = cli.command.expect("subcommand")
-        else {
-            unreachable!("parse yields websub dead-letter redrive")
-        };
-        assert_eq!(ids, vec![FeedEventId::from(42), FeedEventId::from(43)]);
-    }
-
     // --- job-queue dead-letters ---
 
     fn job_dead_letters(args: &[&str]) -> Result<JobDeadLetterAction, clap::Error> {
@@ -1743,6 +1575,10 @@ mod tests {
         for args in [
             &["list", "--kind", " "][..],
             &["list", "--cursor", "2026-11-30T12:00:00Z,one"],
+            &["list", "--cursor", "not-a-cursor"],
+            &["list", "--cursor", ",42"],
+            &["list", "--cursor", "2026-11-30T12:00:00Z,"],
+            &["list", "--cursor", "2026-11-30T12:00:00Z,42,43"],
             &["list", "--page-size", "51"],
             &["redrive"],
             &["redrive", "one"],

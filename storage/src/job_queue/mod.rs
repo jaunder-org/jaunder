@@ -78,7 +78,7 @@ use common::{ids::JobId, pagination::PageSize, time::UtcInstant};
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
-use crate::WriteTransaction;
+use crate::{WriteTransaction, feed_jobs::FeedDeadLetter};
 
 pub(crate) use store::{JobDialect, JobStore, insert_jobs};
 
@@ -500,8 +500,8 @@ pub struct DeadLetter {
 
 /// A bounded dead-letter page and the cursor for its successor.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeadLetterPage {
-    pub jobs: Vec<DeadLetter>,
+pub struct DeadLetterPage<T = DeadLetter> {
+    pub jobs: Vec<T>,
     pub next_cursor: Option<DeadLetterCursor>,
 }
 
@@ -591,11 +591,12 @@ pub trait RunnerQueue: Send + Sync {
 pub trait DeadLetterQueue: Send + Sync {
     /// Replaces exact dead letters by new jobs, pending and due at `now`, or none
     /// of them. Each must be a retained, unexpired dead letter whose key has no
-    /// pending or claimed job.
-    async fn redrive(
+    /// pending or claimed job, and, when `kinds` is given, of one of `kinds`.
+    async fn redrive<'kinds>(
         &self,
         transaction: &mut WriteTransaction,
         ids: &[JobId],
+        kinds: Option<&'kinds [JobKind]>,
         now: UtcInstant,
     ) -> Result<(), JobRedriveError>;
 
@@ -614,4 +615,16 @@ pub trait DeadLetterQueue: Send + Sync {
         cursor: Option<DeadLetterCursor>,
         page_size: PageSize,
     ) -> Result<DeadLetterPage, JobError>;
+
+    /// Lists the dead letters of feed regeneration and publication, newest
+    /// first, each with the feed path it is keyed by. A feed path is public,
+    /// unlike the key of any other kind, so only these kinds' keys are shown.
+    async fn feed_dead_letters(
+        &self,
+        cursor: Option<DeadLetterCursor>,
+        page_size: PageSize,
+    ) -> Result<DeadLetterPage<FeedDeadLetter>, JobError>;
+
+    /// How many pending jobs of `kinds` are due at `now`.
+    async fn due_count(&self, kinds: &[JobKind], now: UtcInstant) -> Result<u64, JobError>;
 }
