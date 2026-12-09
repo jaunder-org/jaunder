@@ -31,6 +31,7 @@ use crate::job_queue::{
     self, JobRunner, JobRunnerGuard, Registration,
     feed::{PublicationHandler, RegenerationHandler},
     mail::{Courier, InvitationHandler, TokenMailHandler},
+    media::MediaReclaimHandler,
 };
 use crate::maintenance::{self, DatabaseMaintenance};
 use crate::metrics::{self, SaturationSources};
@@ -507,23 +508,31 @@ fn publisher_service(
 ) -> Arc<PublisherService> {
     Arc::new(PublisherService::new(storage_path, publisher, write_scope))
 }
+/// The media services that the router and the job runner share. Like
+/// `ServeStorage`, it never leaves the composition root (ADR-0016).
+struct MediaServices {
+    locks: Arc<MediaContentLocks>,
+    ownership: PostMediaOwnership,
+    manager: Arc<MediaManager>,
+}
+
 fn compose_media_services(
     factory: &storage::StorageFactory,
     storage_path: Arc<PathBuf>,
     instance_id: InstanceId,
-    preparer: Arc<host::image_privacy::UploadPreparer>,
-) -> (
-    Arc<MediaContentLocks>,
-    PostMediaOwnership,
-    Arc<MediaManager>,
-) {
+) -> anyhow::Result<MediaServices> {
+    let preparer = host::image_privacy::UploadPreparer::new(std::env::current_exe()?);
     let locks = Arc::new(MediaContentLocks::new(storage_path));
     let resolver = Arc::new(crate::media_ownership::LiveMediaReferenceOwnershipResolver::new());
     let ownership =
         PostMediaOwnership::new(resolver.clone(), instance_id.clone(), factory.site_config());
     let manager =
         Arc::new(factory.media_manager(Arc::clone(&locks), instance_id, resolver, preparer));
-    (locks, ownership, manager)
+    Ok(MediaServices {
+        locks,
+        ownership,
+        manager,
+    })
 }
 
 fn database_maintenance(
@@ -543,6 +552,7 @@ fn job_runner(
     publisher: &Arc<PublisherService>,
     mailer: Arc<dyn MailSender>,
     websub: Arc<dyn WebSubClient>,
+    media_manager: Arc<MediaManager>,
     clock: fn() -> UtcInstant,
 ) -> anyhow::Result<JobRunner> {
     let courier = Courier::new(Arc::clone(&dependencies.site_config), mailer);
@@ -586,6 +596,7 @@ fn job_runner(
             Registration::new(Arc::new(invitations)),
             Registration::new(Arc::new(regenerations)),
             Registration::new(Arc::new(publications)),
+            Registration::new(Arc::new(MediaReclaimHandler::new(media_manager))),
         ],
     )
 }
@@ -677,20 +688,17 @@ fn request_service_context(
 fn compose_server_router(
     factory: &storage::StorageFactory,
     system_inventory: Arc<host::system_theme::SystemArtifactInventory>,
-    storage_path: PathBuf,
+    storage_path: Arc<PathBuf>,
     instance_id: &InstanceId,
     services: ServeRequestServices,
     http_policy: ServeHttpPolicy,
-    preparer: Arc<host::image_privacy::UploadPreparer>,
-) -> (Router, Arc<MediaManager>) {
+    MediaServices {
+        locks,
+        ownership,
+        manager,
+    }: MediaServices,
+) -> Router {
     let dependencies = &ServeStorage::from_factory(factory);
-    let storage_path = Arc::new(storage_path);
-    let (locks, ownership, manager) = compose_media_services(
-        factory,
-        Arc::clone(&storage_path),
-        instance_id.clone(),
-        preparer,
-    );
     let publisher = publisher_service(
         (*storage_path).clone(),
         Arc::clone(&dependencies.publisher),
@@ -747,13 +755,7 @@ fn compose_server_router(
         contexts,
         projector,
     );
-    let app = crate::context::with_media_extensions(
-        app,
-        ownership,
-        Arc::clone(&manager),
-        locks,
-        storage_path,
-    );
+    let app = crate::context::with_media_extensions(app, ownership, manager, locks, storage_path);
     let app = crate::context::with_post_account_extensions(
         app,
         Arc::clone(&dependencies.posts),
@@ -775,14 +777,13 @@ fn compose_server_router(
         Arc::clone(&dependencies.sessions),
         dependencies.write_scope.clone(),
     );
-    let router = create_router_with_trusted_proxies(
+    create_router_with_trusted_proxies(
         app,
         instance_id,
         http_policy.prod,
         http_policy.trace_parent_enabled,
         http_policy.trusted_proxies,
-    );
-    (router, manager)
+    )
 }
 
 async fn install_and_reconcile_system_artifact_inventory(
@@ -921,10 +922,11 @@ async fn prepare_server_with_trusted_proxies(
         .await
         .context("current Post projection refresh failed")?;
     let dependencies = ServeStorage::from_factory(&factory);
+    let storage_path = Arc::new(storage.storage_path.clone());
     let system_inventory = install_and_reconcile_system_artifacts(
         Arc::clone(&dependencies.themes),
         dependencies.write_scope.clone(),
-        Arc::new(storage.storage_path.clone()),
+        Arc::clone(&storage_path),
     )
     .await?;
     let backup = BackupRunner::new(
@@ -944,8 +946,10 @@ async fn prepare_server_with_trusted_proxies(
         dependencies.write_scope.clone(),
     );
     let websub = default_client(capture.map(|paths| paths.websub.clone()));
-    let mail = Arc::clone(&mailer);
-    let job_runner = job_runner(&dependencies, &publisher, mail, websub, UtcInstant::now)?;
+    let media = compose_media_services(&factory, Arc::clone(&storage_path), instance_id.clone())?;
+    let upload_manager = Arc::clone(&media.manager);
+    let (mail, reclaims) = (Arc::clone(&mailer), Arc::clone(&upload_manager));
+    let job_runner = job_runner(&dependencies, &publisher, mail, websub, reclaims, UtcInstant::now)?;
     let worker_setup = prepare_background_worker_setup_from_dependencies(
         &dependencies,
         backup.clone(),
@@ -966,11 +970,10 @@ async fn prepare_server_with_trusted_proxies(
         Arc::clone(&dependencies.job_queue),
         dependencies.write_scope.clone(),
     ));
-    let upload_preparer = host::image_privacy::UploadPreparer::new(std::env::current_exe()?);
-    let (router, upload_manager) = compose_server_router(
+    let router = compose_server_router(
         &factory,
         system_inventory,
-        storage.storage_path.clone(),
+        storage_path,
         &instance_id,
         ServeRequestServices {
             mail_availability: mailer.availability(),
@@ -982,7 +985,7 @@ async fn prepare_server_with_trusted_proxies(
             trace_parent_enabled: otel_tracing_enabled,
             trusted_proxies,
         },
-        Arc::clone(&upload_preparer),
+        media,
     );
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
@@ -1325,6 +1328,9 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
 
 #[cfg(test)]
 mod mail_tests;
+
+#[cfg(test)]
+mod media_tests;
 
 #[cfg(test)]
 mod tests {

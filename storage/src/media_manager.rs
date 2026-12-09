@@ -26,6 +26,8 @@ use common::media::{
 use common::time::UtcInstant;
 use host::metrics::{self, UploadOutcome};
 
+use crate::job_queue::JobQueue;
+use crate::media_jobs::MediaReclaim;
 use crate::media_ownership::resolve_media_reference_ownership;
 use crate::{
     CreateMediaError, MediaContentLocks, MediaDeleteMode, MediaRecord,
@@ -145,6 +147,34 @@ impl MediaDeletionResult {
     }
 }
 
+/// What one reclaim attempt decided about a deleted Media Record's file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaReclaimOutcome {
+    /// Nothing named the file, and it was removed.
+    Unlinked,
+    /// Nothing named the file, and it was already gone.
+    AlreadyGone,
+    /// A Media Record or a proven live reference still names the file.
+    Kept,
+    /// The file was kept because some reference's ownership could not be
+    /// resolved, so it may be only unproven rather than live.
+    Unresolved,
+}
+
+/// A reclaim attempt that failed before it could decide.
+#[derive(Debug, Error)]
+pub enum MediaReclaimError {
+    /// The file could not be locked or removed.
+    #[error("cannot reclaim media file {}: {source}", path.display())]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("database error while reclaiming media: {0}")]
+    Storage(#[from] sqlx::Error),
+}
+
 /// Per-manager coordination point that pauses reclamation immediately before the
 /// manager removes the canonical file.
 ///
@@ -203,6 +233,7 @@ struct MediaManagerArgs {
     posts: Arc<dyn PostStorage>,
     site_config: Arc<dyn SiteConfigStorage>,
     write_scope: WriteScope,
+    jobs: Arc<dyn JobQueue>,
     content_locks: Arc<MediaContentLocks>,
     instance_id: InstanceId,
     ownership_resolver: Arc<dyn MediaReferenceOwnershipResolver>,
@@ -225,6 +256,7 @@ impl crate::StorageFactory {
             posts: self.posts(),
             site_config: self.site_config(),
             write_scope: self.write_scope(),
+            jobs: self.job_queue(),
             content_locks,
             instance_id,
             ownership_resolver,
@@ -240,6 +272,7 @@ pub struct TestMediaManagerParts {
     pub posts: Arc<dyn PostStorage>,
     pub site_config: Arc<dyn SiteConfigStorage>,
     pub write_scope: WriteScope,
+    pub jobs: Arc<dyn JobQueue>,
     pub content_locks: Arc<MediaContentLocks>,
     pub instance_id: InstanceId,
     pub ownership_resolver: Arc<dyn MediaReferenceOwnershipResolver>,
@@ -255,6 +288,7 @@ pub fn media_manager_for_test(parts: TestMediaManagerParts) -> MediaManager {
         posts,
         site_config,
         write_scope,
+        jobs,
         content_locks,
         instance_id,
         ownership_resolver,
@@ -265,6 +299,7 @@ pub fn media_manager_for_test(parts: TestMediaManagerParts) -> MediaManager {
         posts,
         site_config,
         write_scope,
+        jobs,
         content_locks,
         instance_id,
         ownership_resolver,
@@ -278,6 +313,7 @@ pub struct MediaManager {
     posts: Arc<dyn PostStorage>,
     site_config: Arc<dyn SiteConfigStorage>,
     write_scope: WriteScope,
+    jobs: Arc<dyn JobQueue>,
     storage_path: Arc<PathBuf>,
     content_locks: Arc<MediaContentLocks>,
     instance_id: InstanceId,
@@ -338,6 +374,7 @@ impl MediaManager {
             posts,
             site_config,
             write_scope,
+            jobs,
             content_locks,
             instance_id,
             ownership_resolver,
@@ -348,6 +385,7 @@ impl MediaManager {
             posts,
             site_config,
             write_scope,
+            jobs,
             storage_path: Arc::clone(content_locks.storage_path()),
             content_locks,
             instance_id,
@@ -1046,14 +1084,14 @@ impl MediaManager {
         .await
     }
 
-    /// Deletes a media row and, under a storage-issued reclaim lease, unlinks its
-    /// content-addressed file only after no row or live reference can name it.
+    /// Deletes a media row. A delete that removes the row enqueues, in its own
+    /// transaction, the [`MediaReclaim`] job that removes the file once nothing
+    /// names it, so the file goes even if this process stops first.
     ///
     /// # Errors
     ///
     /// Returns an error when identity/reference loading, media locking, or the
-    /// guarded storage transaction fails. A filesystem unlink failure is
-    /// reported while preserving the already-committed deletion outcome.
+    /// guarded storage transaction fails.
     pub async fn delete_media(
         &self,
         user_id: UserId,
@@ -1074,26 +1112,31 @@ impl MediaManager {
         } else {
             MediaDeleteMode::GUARDED
         };
+        let reclaim = MediaReclaim::from(media).new_job()?;
+        let now = UtcInstant::now();
         let _content_lock = self.content_locks.acquire_one(&media.sha256).await?;
         let storage = Arc::clone(&self.media);
+        let jobs = Arc::clone(&self.jobs);
         let media_for_write = media.clone();
         let instance_for_write = self.instance_id.clone();
-        let evidence_for_write = evidence.clone();
         let outcome = self
             .write_scope
             .run(move |transaction| {
                 Box::pin(async move {
-                    storage
+                    let outcome = storage
                         .try_delete_media(
                             transaction,
                             user_id,
                             &media_for_write,
                             &instance_for_write,
-                            &evidence_for_write,
+                            &evidence,
                             mode,
                         )
-                        .await
-                        .map_err(anyhow::Error::from)
+                        .await?;
+                    if matches!(outcome, TryDeleteOutcome::Deleted) {
+                        jobs.enqueue_many(transaction, vec![reclaim], now).await?;
+                    }
+                    Ok::<_, anyhow::Error>(outcome)
                 })
             })
             .await
@@ -1104,67 +1147,95 @@ impl MediaManager {
             }
             TryDeleteOutcome::Deleted | TryDeleteOutcome::Missing => 0,
         };
-
-        if matches!(
-            outcome,
-            MutationOutcome::Confirmed(TryDeleteOutcome::Deleted)
-        ) {
-            let storage = Arc::clone(&self.media);
-            let media_for_reclaim = media.clone();
-            let instance_for_reclaim = self.instance_id.clone();
-            let evidence_for_reclaim = evidence.clone();
-            let storage_path = Arc::clone(&self.storage_path);
-            #[cfg(any(test, feature = "test-utils"))]
-            let reclaim_unlink_gate = self.reclaim_unlink_gate.clone();
-            let reclaim = self
-                .write_scope
-                .run(move |transaction| {
-                    Box::pin(async move {
-                        if let Some(guard) = storage
-                            .reclaim_guard(
-                                transaction,
-                                &media_for_reclaim,
-                                &instance_for_reclaim,
-                                &evidence_for_reclaim,
-                            )
-                            .await?
-                        {
-                            #[cfg(any(test, feature = "test-utils"))]
-                            if let Some(gate) = reclaim_unlink_gate {
-                                gate.pause().await;
-                            }
-                            let unlink =
-                                Self::remove_media_file(&storage_path, &media_for_reclaim).await;
-                            guard.finalize();
-                            if let Err(error) = unlink {
-                                host::error::report_swallowed(
-                                    host::error::ErrorKind::Internal,
-                                    host::error::ErrorClass::Transient,
-                                    "storage.media.reclaim_failure",
-                                    host::error::SwallowedSource::Error(error.as_ref()),
-                                );
-                            }
-                        }
-                        Ok::<(), anyhow::Error>(())
-                    })
-                })
-                .await;
-            reclaim.map_err(Self::scope_error)?;
-        }
         Ok(MediaDeletionResult::new(outcome, theme_reference_count))
     }
 
-    /// Removes a reclaimed canonical media file while its storage guard remains live.
-    async fn remove_media_file(storage_path: &Path, media: &MediaRef) -> anyhow::Result<()> {
-        let file_path = storage_path.join("media").join(media::path(
+    /// Removes `media`'s file when no Media Record or live reference names it.
+    ///
+    /// The references' ownership is resolved afresh, before any lock is taken.
+    /// The file is unlinked while the storage-issued [`crate::ReclaimGuard`]
+    /// holds the content and database media locks, so no upload or Post write of
+    /// the same content interleaves.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaReclaimError::Io`] when the file cannot be locked or
+    /// removed, and [`MediaReclaimError::Storage`] when the database fails.
+    pub async fn reclaim(
+        &self,
+        media: &MediaRef,
+    ) -> Result<MediaReclaimOutcome, MediaReclaimError> {
+        let identity = self.site_config.get_identity().await?;
+        let references = self.posts.list_media_references(media).await?;
+        let evidence = resolve_media_reference_ownership(
+            self.ownership_resolver.as_ref(),
+            references.references(),
+            &self.instance_id,
+            identity.base_url.as_ref(),
+        )
+        .await;
+        let file_path = self.storage_path.join("media").join(media::path(
             &media.source,
             &media.sha256,
             &media.filename,
         ));
-        match fs::remove_file(&file_path).await {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(MediaError::Internal(Box::new(error)).into()),
+        let _content_lock = self
+            .content_locks
+            .acquire_one(&media.sha256)
+            .await
+            .map_err(|source| MediaReclaimError::Io {
+                path: file_path.clone(),
+                source,
+            })?;
+        let storage = Arc::clone(&self.media);
+        let media = media.clone();
+        let instance_id = self.instance_id.clone();
+        #[cfg(any(test, feature = "test-utils"))]
+        let reclaim_unlink_gate = self.reclaim_unlink_gate.clone();
+        let reclaimed = self
+            .write_scope
+            .run(move |transaction| {
+                Box::pin(async move {
+                    let Some(guard) = storage
+                        .reclaim_guard(transaction, &media, &instance_id, &evidence)
+                        .await?
+                    else {
+                        return Ok(if evidence.is_incomplete() {
+                            MediaReclaimOutcome::Unresolved
+                        } else {
+                            MediaReclaimOutcome::Kept
+                        });
+                    };
+                    #[cfg(any(test, feature = "test-utils"))]
+                    if let Some(gate) = reclaim_unlink_gate {
+                        gate.pause().await;
+                    }
+                    let unlinked = Self::remove_media_file(&file_path).await;
+                    guard.finalize();
+                    unlinked
+                })
+            })
+            .await;
+        // The scope writes nothing; it only holds the locks. What it decided
+        // stands whether or not its commit was acknowledged.
+        match reclaimed {
+            Ok(outcome) => Ok(*outcome.value()),
+            Err(WriteScopeError::Operation(error)) => Err(error),
+            Err(WriteScopeError::Begin(error)) => Err(error.into()),
+        }
+    }
+
+    /// Removes a reclaimed canonical media file while its storage guard remains live.
+    async fn remove_media_file(file_path: &Path) -> Result<MediaReclaimOutcome, MediaReclaimError> {
+        match fs::remove_file(file_path).await {
+            Ok(()) => Ok(MediaReclaimOutcome::Unlinked),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(MediaReclaimOutcome::AlreadyGone)
+            }
+            Err(source) => Err(MediaReclaimError::Io {
+                path: file_path.to_path_buf(),
+                source,
+            }),
         }
     }
 
@@ -1208,12 +1279,14 @@ mod tests {
     use super::*;
     use futures_util::StreamExt;
 
+    use crate::job_queue::MockJobQueue;
     use crate::posts::media::{
         MediaReferenceEvidence, MediaReferenceSnapshot, PersistedMediaReference,
     };
     use crate::test_support::{
-        Backend, SeedUser, backends, backends_matrix, compiled_theme_fixture, confirmed,
-        create_post_via_service, create_site_theme, media_row_exists, media_url_for, seed_media,
+        Backend, SeedUser, TestEnv, backends, backends_matrix, compiled_theme_fixture, confirmed,
+        create_post_via_service, create_site_theme, job_selection, media_ref_for, media_row_exists,
+        media_url_for, run_confirmed, seed_media,
     };
     use crate::{
         ForeignEvidenceSink, MediaReferenceOwnershipResolver, ThemeManager, ThemeOwner,
@@ -1340,6 +1413,90 @@ mod tests {
 
     fn no_foreign_resolver() -> Arc<dyn MediaReferenceOwnershipResolver> {
         Arc::new(NoForeignResolver)
+    }
+
+    /// A manager over `env`, as the composition root builds one.
+    fn manager_resolving_with(
+        env: &TestEnv,
+        resolver: Arc<dyn MediaReferenceOwnershipResolver>,
+    ) -> MediaManager {
+        env.media_manager(
+            Arc::new(env.media_content_locks()),
+            env.base.instance_id().clone(),
+            resolver,
+            test_preparer(),
+        )
+    }
+
+    async fn upload_clean_jpeg_as(
+        manager: &MediaManager,
+        user_id: UserId,
+        name: &str,
+    ) -> MutationOutcome<UploadedMedia> {
+        manager
+            .upload_bytes(
+                user_id,
+                &parse_filename(name),
+                parse_content_type("image/jpeg"),
+                CLEAN_JPEG,
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Claims the due `media.reclaim` jobs and returns the files they name.
+    async fn claim_reclaims(env: &TestEnv) -> Vec<MediaRef> {
+        let queue = env.job_queue();
+        let claimed = run_confirmed(&env.write_scope(), "claim reclaims", move |transaction| {
+            Box::pin(async move {
+                let selection = [job_selection::<MediaReclaim>()];
+                let lease = std::time::Duration::from_mins(5);
+                queue
+                    .claim(transaction, &selection, 10, lease, UtcInstant::now())
+                    .await
+            })
+        })
+        .await;
+        claimed
+            .iter()
+            .map(|job| job.decode::<MediaReclaim>().unwrap().media())
+            .collect()
+    }
+
+    /// Proves every reference foreign, unless its probes are failing.
+    #[derive(Default)]
+    struct TogglingForeignResolver {
+        probes_fail: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl MediaReferenceOwnershipResolver for TogglingForeignResolver {
+        async fn resolve(
+            &self,
+            references: &[PersistedMediaReference],
+            _instance_id: &InstanceId,
+            _base_url: Option<&common::tagged_url::BaseUrl>,
+            mut foreign: ForeignEvidenceSink,
+        ) -> MediaReferenceEvidence {
+            if self.probes_fail.load(Ordering::Relaxed) {
+                foreign.mark_incomplete();
+            } else {
+                for reference in references {
+                    foreign.prove_foreign(reference.clone());
+                }
+            }
+            foreign.finish()
+        }
+
+        async fn resolve_local(
+            &self,
+            _references: &[common::media::MediaReference],
+            _instance_id: &InstanceId,
+            _base_url: Option<&common::tagged_url::BaseUrl>,
+            local: crate::LocalMediaSink,
+        ) -> crate::ProvenLocalMediaRefs {
+            local.finish()
+        }
     }
 
     fn polling_empty_stream(
@@ -1491,6 +1648,7 @@ mod tests {
             posts,
             site_config: env.site_config().clone(),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: Arc::clone(&content_locks),
             instance_id: env.base.instance_id().clone(),
             ownership_resolver: resolver,
@@ -1535,7 +1693,7 @@ mod tests {
 
     // guard:no-backend — mock storages expose snapshot and evidence forwarding at the manager seam
     #[tokio::test]
-    async fn delete_media_reuses_one_snapshot_and_evidence_for_guard_and_reclaim() {
+    async fn delete_media_guards_with_one_snapshot_and_enqueues_its_reclaim() {
         let parsed =
             common::media::parse_media_url(&media_url_for("evidence.jpg")).expect("media parses");
         let media_ref = parsed.media().clone();
@@ -1571,10 +1729,7 @@ mod tests {
         let instance_id = test_instance_id();
         let expected_guard_media = media_ref.clone();
         let expected_guard_instance = instance_id.clone();
-        let expected_guard_reference = reference.clone();
-        let expected_reclaim_media = media_ref.clone();
-        let expected_reclaim_instance = instance_id.clone();
-        let expected_reclaim_reference = reference;
+        let expected_guard_reference = reference;
         let mut media = crate::MockMediaStorage::new();
         media.expect_try_delete_media().times(1).returning(
             move |_, actual_user, actual_media, actual_instance, evidence, mode| {
@@ -1586,14 +1741,14 @@ mod tests {
                 Ok(TryDeleteOutcome::Deleted)
             },
         );
-        media.expect_reclaim_guard().times(1).returning(
-            move |_, actual_media, actual_instance, evidence| {
-                assert_eq!(actual_media, &expected_reclaim_media);
-                assert_eq!(actual_instance, &expected_reclaim_instance);
-                assert!(evidence.proves_foreign(&expected_reclaim_reference));
-                Ok(None)
-            },
-        );
+        let expected_key = media::path(&media_ref.source, &media_ref.sha256, &media_ref.filename);
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many()
+            .times(1)
+            .withf(move |_, jobs, _| {
+                jobs.len() == 1 && jobs[0].key_and_expiry() == (Some(expected_key.clone()), None)
+            })
+            .returning(|_, _, _| Ok(()));
 
         let temp = TempDir::new().unwrap();
         let manager = MediaManager::new(MediaManagerArgs {
@@ -1601,6 +1756,7 @@ mod tests {
             posts: Arc::new(posts),
             site_config: Arc::new(site_config),
             write_scope: WriteScope::mock(),
+            jobs: Arc::new(jobs),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(temp.path().to_path_buf()))),
             instance_id,
             ownership_resolver: Arc::new(FirstForeignResolver),
@@ -1856,6 +2012,7 @@ mod tests {
             posts: no_posts(),
             site_config: Arc::new(site_config),
             write_scope: WriteScope::mock(),
+            jobs: Arc::new(MockJobQueue::new()),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(temp.path().to_path_buf()))),
             instance_id: test_instance_id(),
             ownership_resolver: no_foreign_resolver(),
@@ -1896,6 +2053,7 @@ mod tests {
             posts: no_posts(),
             site_config: Arc::new(site_config),
             write_scope: WriteScope::mock(),
+            jobs: Arc::new(MockJobQueue::new()),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(temp.path().to_path_buf()))),
             instance_id: test_instance_id(),
             ownership_resolver: no_foreign_resolver(),
@@ -1936,6 +2094,7 @@ mod tests {
             posts: no_posts(),
             site_config: Arc::new(site_config),
             write_scope: WriteScope::mock(),
+            jobs: Arc::new(MockJobQueue::new()),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(temp.path().to_path_buf()))),
             instance_id: test_instance_id(),
             ownership_resolver: no_foreign_resolver(),
@@ -1980,6 +2139,7 @@ mod tests {
             posts: env.posts().clone(),
             site_config: env.site_config().clone(),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                 env.base.path().to_path_buf(),
             ))),
@@ -2111,6 +2271,7 @@ mod tests {
             posts: env.posts().clone(),
             site_config: Arc::new(site_config),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                 env.base.path().to_path_buf(),
             ))),
@@ -2202,6 +2363,7 @@ mod tests {
             posts: no_posts(),
             site_config: Arc::new(crate::MockSiteConfigStorage::new()),
             write_scope: WriteScope::mock(),
+            jobs: Arc::new(MockJobQueue::new()),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(temp.path().to_path_buf()))),
             instance_id: test_instance_id(),
             ownership_resolver: no_foreign_resolver(),
@@ -2265,6 +2427,7 @@ mod tests {
             posts: no_posts(),
             site_config: Arc::new(crate::MockSiteConfigStorage::new()),
             write_scope,
+            jobs: Arc::new(MockJobQueue::new()),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(temp.path().to_path_buf()))),
             instance_id: test_instance_id(),
             ownership_resolver: no_foreign_resolver(),
@@ -2318,6 +2481,7 @@ mod tests {
             posts: no_posts(),
             site_config: Arc::new(crate::MockSiteConfigStorage::new()),
             write_scope: WriteScope::mock(),
+            jobs: Arc::new(MockJobQueue::new()),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(temp.path().to_path_buf()))),
             instance_id: test_instance_id(),
             ownership_resolver: no_foreign_resolver(),
@@ -2372,6 +2536,7 @@ mod tests {
             posts: no_posts(),
             site_config: Arc::new(crate::MockSiteConfigStorage::new()),
             write_scope,
+            jobs: Arc::new(MockJobQueue::new()),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(temp.path().to_path_buf()))),
             instance_id: test_instance_id(),
             ownership_resolver: no_foreign_resolver(),
@@ -2421,6 +2586,7 @@ mod tests {
             posts: no_posts(),
             site_config: Arc::new(crate::MockSiteConfigStorage::new()),
             write_scope: WriteScope::mock(),
+            jobs: Arc::new(MockJobQueue::new()),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(temp.path().to_path_buf()))),
             instance_id: test_instance_id(),
             ownership_resolver: no_foreign_resolver(),
@@ -2477,6 +2643,7 @@ mod tests {
             posts: no_posts(),
             site_config: Arc::new(crate::MockSiteConfigStorage::new()),
             write_scope: WriteScope::mock(),
+            jobs: Arc::new(MockJobQueue::new()),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(temp.path().to_path_buf()))),
             instance_id: test_instance_id(),
             ownership_resolver: no_foreign_resolver(),
@@ -2532,6 +2699,7 @@ mod tests {
             posts: no_posts(),
             site_config: Arc::new(crate::MockSiteConfigStorage::new()),
             write_scope: WriteScope::mock(),
+            jobs: Arc::new(MockJobQueue::new()),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(temp.path().to_path_buf()))),
             instance_id: test_instance_id(),
             ownership_resolver: no_foreign_resolver(),
@@ -2778,6 +2946,7 @@ mod tests {
             posts: env.posts().clone(),
             site_config: env.site_config().clone(),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                 env.base.path().to_path_buf(),
             ))),
@@ -2850,6 +3019,7 @@ mod tests {
                 posts: env.posts(),
                 site_config: env.site_config(),
                 write_scope: scope,
+                jobs: env.job_queue(),
                 content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                     env.base.path().to_path_buf(),
                 ))),
@@ -2923,6 +3093,7 @@ mod tests {
                 posts: env.posts(),
                 site_config: env.site_config(),
                 write_scope: env.write_scope(),
+                jobs: env.job_queue(),
                 content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                     env.base.path().to_path_buf(),
                 ))),
@@ -2976,6 +3147,7 @@ mod tests {
                 posts: env.posts(),
                 site_config: env.site_config(),
                 write_scope: env.write_scope(),
+                jobs: env.job_queue(),
                 content_locks: Arc::new(MediaContentLocks::new(Arc::new(root.clone()))),
                 instance_id: env.base.instance_id().clone(),
                 ownership_resolver: no_foreign_resolver(),
@@ -3049,6 +3221,7 @@ mod tests {
             write_scope: env
                 .write_scope()
                 .with_commit_acknowledgement_loss_after_commit_for_test(),
+            jobs: env.job_queue(),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                 env.base.path().to_path_buf(),
             ))),
@@ -3149,6 +3322,7 @@ mod tests {
             write_scope: env
                 .write_scope()
                 .with_commit_acknowledgement_loss_after_commit_for_test(),
+            jobs: env.job_queue(),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                 env.base.path().to_path_buf(),
             ))),
@@ -3194,6 +3368,7 @@ mod tests {
             posts: env.posts().clone(),
             site_config: env.site_config().clone(),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                 env.base.path().to_path_buf(),
             ))),
@@ -3234,6 +3409,7 @@ mod tests {
             posts: env.posts().clone(),
             site_config: env.site_config().clone(),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                 env.base.path().to_path_buf(),
             ))),
@@ -3274,40 +3450,17 @@ mod tests {
 
     #[apply(backends)]
     #[tokio::test]
-    async fn delete_media_reclaims_unreferenced_file_and_quota(#[case] backend: Backend) {
+    async fn delete_media_enqueues_one_reclaim_that_removes_the_unreferenced_file(
+        #[case] backend: Backend,
+    ) {
         let env = backend.setup().await;
         let user_id = SeedUser::new()
-            .seed(
-                std::sync::Arc::clone(&env.users()),
-                env.write_scope().clone(),
-            )
+            .seed(env.users(), env.write_scope())
             .await
             .user_id;
-        let manager = MediaManager::new(MediaManagerArgs {
-            media: env.media().clone(),
-            posts: env.posts().clone(),
-            site_config: env.site_config().clone(),
-            write_scope: env.write_scope().clone(),
-            content_locks: Arc::new(MediaContentLocks::new(Arc::new(
-                env.base.path().to_path_buf(),
-            ))),
-            instance_id: env.base.instance_id().clone(),
-            ownership_resolver: no_foreign_resolver(),
-            preparer: test_preparer(),
-        });
-
-        let uploaded = manager
-            .upload_bytes(
-                user_id,
-                &parse_filename("photo.jpg"),
-                "image/jpeg".parse().unwrap(),
-                CLEAN_JPEG,
-            )
-            .await
-            .unwrap();
-        let media = upload_ref(&uploaded);
+        let manager = manager_resolving_with(&env, no_foreign_resolver());
+        let media = upload_ref(&upload_clean_jpeg_as(&manager, user_id, "photo.jpg").await);
         let file_path = stored_path(env.base.path(), &media);
-        assert!(file_path.exists(), "upload stores the file before deletion");
 
         assert_eq!(
             manager
@@ -3323,103 +3476,99 @@ mod tests {
             env.media().get_user_upload_usage(user_id).await.unwrap(),
             parse_byte_size("0")
         );
-        assert!(!file_path.exists(), "unreferenced delete reclaims the path");
+        assert!(
+            file_path.exists(),
+            "the delete leaves the unlink to its job"
+        );
+        let reclaims = claim_reclaims(&env).await;
+        assert_eq!(reclaims.len(), 1);
+        assert_eq!(reclaims[0], media);
+        assert_eq!(
+            manager.reclaim(&media).await.unwrap(),
+            MediaReclaimOutcome::Unlinked
+        );
+        assert!(
+            !file_path.exists(),
+            "the reclaim removes the unreferenced file"
+        );
     }
 
     #[apply(backends)]
     #[tokio::test]
-    async fn reclaim_guard_stays_live_until_manager_finishes_unlink(#[case] backend: Backend) {
+    async fn reclaim_holds_the_content_lock_until_it_has_unlinked(#[case] backend: Backend) {
         let env = backend.setup().await;
-        let user_id = SeedUser::new()
-            .seed(
-                std::sync::Arc::clone(&env.users()),
-                env.write_scope().clone(),
-            )
+        let owner = SeedUser::new()
+            .seed(env.users(), env.write_scope())
+            .await
+            .user_id;
+        let uploader = SeedUser::new()
+            .seed(env.users(), env.write_scope())
             .await
             .user_id;
         let gate = Arc::new(ReclaimUnlinkGate::new());
         let manager = Arc::new(
-            MediaManager::new(MediaManagerArgs {
-                media: env.media().clone(),
-                posts: env.posts().clone(),
-                site_config: env.site_config().clone(),
-                write_scope: env.write_scope().clone(),
-                content_locks: Arc::new(MediaContentLocks::new(Arc::new(
-                    env.base.path().to_path_buf(),
-                ))),
-                instance_id: env.base.instance_id().clone(),
-                ownership_resolver: no_foreign_resolver(),
-                preparer: test_preparer(),
-            })
-            .with_reclaim_unlink_gate_for_test(Arc::clone(&gate)),
+            manager_resolving_with(&env, no_foreign_resolver())
+                .with_reclaim_unlink_gate_for_test(Arc::clone(&gate)),
         );
-        let uploaded = manager
-            .upload_bytes(
-                user_id,
-                &parse_filename("guarded-unlink.jpg"),
-                "image/jpeg".parse().unwrap(),
-                CLEAN_JPEG,
-            )
-            .await
-            .unwrap();
-        let media = upload_ref(&uploaded);
+        let media = upload_ref(&upload_clean_jpeg_as(&manager, owner, "guarded-unlink.jpg").await);
         let file_path = stored_path(env.base.path(), &media);
-        let deletion = tokio::spawn({
+        manager.delete_media(owner, &media, false).await.unwrap();
+        let reclaim = tokio::spawn({
             let manager = Arc::clone(&manager);
             let media = media.clone();
-            async move { manager.delete_media(user_id, &media, false).await }
+            async move { manager.reclaim(&media).await }
         });
 
         gate.wait_until_unlink().await;
         assert!(
             file_path.exists(),
-            "the manager has reached, but not yet performed, the guarded unlink"
+            "the reclaim has reached, but not yet performed, the guarded unlink"
         );
+        let lock_path = env
+            .base
+            .path()
+            .join("media")
+            .join(".locks")
+            .join(format!("{}.lock", media.sha256));
+        assert!(
+            matches!(
+                std_fs::File::open(lock_path).unwrap().try_lock(),
+                Err(std_fs::TryLockError::WouldBlock)
+            ),
+            "an upload of the same content cannot take the lock the guard holds"
+        );
+        let upload = tokio::spawn({
+            let manager = Arc::clone(&manager);
+            async move { upload_clean_jpeg_as(&manager, uploader, "guarded-unlink.jpg").await }
+        });
         gate.release();
 
         assert_eq!(
-            deletion.await.unwrap().unwrap().into_outcome(),
-            MutationOutcome::Confirmed(TryDeleteOutcome::Deleted)
+            reclaim.await.unwrap().unwrap(),
+            MediaReclaimOutcome::Unlinked
         );
+        assert_eq!(upload_ref(&upload.await.unwrap()), media);
         assert!(
-            !file_path.exists(),
-            "release permits the actual filesystem unlink"
+            file_path.exists(),
+            "the waiting upload places a fresh copy after the unlink"
         );
+        assert!(media_row_exists(env.media().clone(), uploader, &media).await);
     }
 
     #[apply(backends)]
     #[tokio::test]
-    async fn delete_media_retains_file_when_commit_is_indeterminate(#[case] backend: Backend) {
+    async fn an_indeterminate_delete_that_committed_is_reclaimed_by_its_job(
+        #[case] backend: Backend,
+    ) {
         let env = backend.setup().await;
         let user_id = SeedUser::new()
-            .seed(
-                std::sync::Arc::clone(&env.users()),
-                env.write_scope().clone(),
-            )
+            .seed(env.users(), env.write_scope())
             .await
             .user_id;
-        let confirmed_manager = MediaManager::new(MediaManagerArgs {
-            media: env.media().clone(),
-            posts: env.posts().clone(),
-            site_config: env.site_config().clone(),
-            write_scope: env.write_scope().clone(),
-            content_locks: Arc::new(MediaContentLocks::new(Arc::new(
-                env.base.path().to_path_buf(),
-            ))),
-            instance_id: env.base.instance_id().clone(),
-            ownership_resolver: no_foreign_resolver(),
-            preparer: test_preparer(),
-        });
-        let uploaded = confirmed_manager
-            .upload_bytes(
-                user_id,
-                &parse_filename("indeterminate.jpg"),
-                "image/jpeg".parse().unwrap(),
-                CLEAN_JPEG,
-            )
-            .await
-            .unwrap();
-        let media = upload_ref(&uploaded);
+        let confirmed_manager = manager_resolving_with(&env, no_foreign_resolver());
+        let media = upload_ref(
+            &upload_clean_jpeg_as(&confirmed_manager, user_id, "indeterminate.jpg").await,
+        );
         let file_path = stored_path(env.base.path(), &media);
         let manager = MediaManager::new(MediaManagerArgs {
             media: env.media().clone(),
@@ -3428,9 +3577,8 @@ mod tests {
             write_scope: env
                 .write_scope()
                 .with_commit_acknowledgement_loss_after_commit_for_test(),
-            content_locks: Arc::new(MediaContentLocks::new(Arc::new(
-                env.base.path().to_path_buf(),
-            ))),
+            jobs: env.job_queue(),
+            content_locks: Arc::new(env.media_content_locks()),
             instance_id: env.base.instance_id().clone(),
             ownership_resolver: no_foreign_resolver(),
             preparer: test_preparer(),
@@ -3447,8 +3595,18 @@ mod tests {
         );
         assert!(
             file_path.exists(),
-            "an indeterminate delete must not reclaim bytes"
+            "the delete leaves the unlink to its job"
         );
+        let reclaims = claim_reclaims(&env).await;
+        assert_eq!(reclaims.len(), 1);
+        assert_eq!(reclaims[0], media);
+        // The reclaim scope writes nothing, so a lost acknowledgement leaves its
+        // decision standing.
+        assert_eq!(
+            manager.reclaim(&media).await.unwrap(),
+            MediaReclaimOutcome::Unlinked
+        );
+        assert!(!file_path.exists());
     }
 
     #[apply(backends)]
@@ -3474,6 +3632,7 @@ mod tests {
             posts: env.posts().clone(),
             site_config: env.site_config().clone(),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                 env.base.path().to_path_buf(),
             ))),
@@ -3510,51 +3669,183 @@ mod tests {
 
     #[apply(backends)]
     #[tokio::test]
-    async fn delete_media_reclaim_failure_preserves_confirmed_outcome(#[case] backend: Backend) {
+    async fn reclaim_names_a_file_it_cannot_lock_or_remove(#[case] backend: Backend) {
         let env = backend.setup().await;
         let user_id = SeedUser::new()
-            .seed(
-                std::sync::Arc::clone(&env.users()),
-                env.write_scope().clone(),
-            )
+            .seed(env.users(), env.write_scope())
             .await
             .user_id;
+        let manager = manager_resolving_with(&env, no_foreign_resolver());
+        let media = upload_ref(&upload_clean_jpeg_as(&manager, user_id, "blocked.jpg").await);
+        let file_path = stored_path(env.base.path(), &media);
+        manager.delete_media(user_id, &media, false).await.unwrap();
+        let locks = env.base.path().join("media").join(".locks");
+        std_fs::remove_dir_all(&locks).unwrap();
+        std_fs::write(&locks, b"not a directory").unwrap();
+
+        let unlockable = manager.reclaim(&media).await.unwrap_err();
+        assert!(
+            matches!(&unlockable, MediaReclaimError::Io { path, .. } if *path == file_path),
+            "{unlockable:?}"
+        );
+
+        std_fs::remove_file(&locks).unwrap();
+        std_fs::remove_file(&file_path).unwrap();
+        std_fs::create_dir(&file_path).unwrap();
+        let blocked = manager.reclaim(&media).await.unwrap_err();
+        let diagnostic = blocked.to_string();
+        assert!(
+            diagnostic.contains(&file_path.display().to_string()),
+            "{diagnostic}"
+        );
+        let MediaReclaimError::Io { source, .. } = &blocked else {
+            panic!("{blocked:?}");
+        };
+        assert_eq!(source.kind(), io::ErrorKind::IsADirectory);
+        assert!(diagnostic.contains(&source.to_string()), "{diagnostic}");
+        assert!(file_path.is_dir(), "a failed attempt changes nothing");
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn reclaim_reports_a_database_that_cannot_open_its_scope(#[case] backend: Backend) {
+        let env = backend.setup().await;
+        let mut site_config = crate::MockSiteConfigStorage::new();
+        site_config.expect_get_identity().returning(|| {
+            Ok(common::site::SiteIdentity {
+                title: common::site::SiteTitle::default(),
+                tagline: None,
+                base_url: None,
+            })
+        });
+        let mut posts = crate::MockPostStorage::new();
+        posts
+            .expect_list_media_references()
+            .returning(|_| Ok(MediaReferenceSnapshot::new(Vec::new(), false)));
         let manager = MediaManager::new(MediaManagerArgs {
-            media: env.media().clone(),
-            posts: env.posts().clone(),
-            site_config: env.site_config().clone(),
-            write_scope: env.write_scope().clone(),
-            content_locks: Arc::new(MediaContentLocks::new(Arc::new(
-                env.base.path().to_path_buf(),
-            ))),
+            media: env.media(),
+            posts: Arc::new(posts),
+            site_config: Arc::new(site_config),
+            write_scope: env.write_scope(),
+            jobs: env.job_queue(),
+            content_locks: Arc::new(env.media_content_locks()),
             instance_id: env.base.instance_id().clone(),
             ownership_resolver: no_foreign_resolver(),
             preparer: test_preparer(),
         });
+        env.base.close_pool().await;
 
-        let uploaded = manager
-            .upload_bytes(
-                user_id,
-                &parse_filename("blocked.jpg"),
-                "image/jpeg".parse().unwrap(),
-                CLEAN_JPEG,
-            )
+        let failure = manager
+            .reclaim(&media_ref_for("closed.jpg"))
             .await
-            .unwrap();
+            .unwrap_err();
+        assert!(
+            matches!(failure, MediaReclaimError::Storage(_)),
+            "{failure:?}"
+        );
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn reclaim_keeps_a_file_that_is_uploaded_again_or_referenced_after_its_delete(
+        #[case] backend: Backend,
+        #[values(true, false)] uploaded_again: bool,
+    ) {
+        let env = backend.setup().await;
+        let user_id = SeedUser::new()
+            .seed(env.users(), env.write_scope())
+            .await
+            .user_id;
+        let manager = manager_resolving_with(&env, no_foreign_resolver());
+        let uploaded = upload_clean_jpeg_as(&manager, user_id, "kept.jpg").await;
         let media = upload_ref(&uploaded);
         let file_path = stored_path(env.base.path(), &media);
-        std_fs::remove_file(&file_path).unwrap();
-        std_fs::create_dir(&file_path).unwrap();
-
-        let outcome = manager
-            .delete_media(user_id, &media, false)
-            .await
-            .unwrap()
-            .into_outcome();
+        manager.delete_media(user_id, &media, false).await.unwrap();
+        if uploaded_again {
+            upload_clean_jpeg_as(&manager, user_id, "kept.jpg").await;
+        } else {
+            create_post_via_service(
+                env.posts(),
+                env.feed_events(),
+                env.write_scope(),
+                user_id,
+                parse_post_body(&format!("<img src=\"{}\">", uploaded.value().url)),
+            )
+            .await;
+        }
 
         assert_eq!(
-            outcome,
-            MutationOutcome::Confirmed(TryDeleteOutcome::Deleted)
+            manager.reclaim(&media).await.unwrap(),
+            MediaReclaimOutcome::Kept
+        );
+        assert!(file_path.exists());
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn reclaim_is_unresolved_until_a_foreign_proof_can_be_renewed(#[case] backend: Backend) {
+        let env = backend.setup().await;
+        let user_id = SeedUser::new()
+            .seed(env.users(), env.write_scope())
+            .await
+            .user_id;
+        let resolver = Arc::new(TogglingForeignResolver::default());
+        let manager = manager_resolving_with(&env, resolver.clone());
+        let uploaded = upload_clean_jpeg_as(&manager, user_id, "foreign.jpg").await;
+        let media = upload_ref(&uploaded);
+        let file_path = stored_path(env.base.path(), &media);
+        create_post_via_service(
+            env.posts(),
+            env.feed_events(),
+            env.write_scope(),
+            user_id,
+            parse_post_body(&format!(
+                "<img src=\"https://elsewhere.example{}\">",
+                uploaded.value().url
+            )),
+        )
+        .await;
+        assert_eq!(
+            manager
+                .delete_media(user_id, &media, false)
+                .await
+                .unwrap()
+                .into_outcome(),
+            MutationOutcome::Confirmed(TryDeleteOutcome::Deleted),
+            "the reference is proved foreign at delete time"
+        );
+
+        resolver.probes_fail.store(true, Ordering::Relaxed);
+        assert_eq!(
+            manager.reclaim(&media).await.unwrap(),
+            MediaReclaimOutcome::Unresolved
+        );
+        assert!(file_path.exists());
+
+        resolver.probes_fail.store(false, Ordering::Relaxed);
+        assert_eq!(
+            manager.reclaim(&media).await.unwrap(),
+            MediaReclaimOutcome::Unlinked
+        );
+        assert!(!file_path.exists());
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn reclaim_of_a_file_already_gone_is_already_gone(#[case] backend: Backend) {
+        let env = backend.setup().await;
+        let user_id = SeedUser::new()
+            .seed(env.users(), env.write_scope())
+            .await
+            .user_id;
+        let manager = manager_resolving_with(&env, no_foreign_resolver());
+        let media = upload_ref(&upload_clean_jpeg_as(&manager, user_id, "gone.jpg").await);
+        manager.delete_media(user_id, &media, false).await.unwrap();
+        std_fs::remove_file(stored_path(env.base.path(), &media)).unwrap();
+
+        assert_eq!(
+            manager.reclaim(&media).await.unwrap(),
+            MediaReclaimOutcome::AlreadyGone
         );
     }
 
@@ -3574,6 +3865,7 @@ mod tests {
             posts: env.posts().clone(),
             site_config: env.site_config().clone(),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                 env.base.path().to_path_buf(),
             ))),
@@ -3611,6 +3903,10 @@ mod tests {
             MutationOutcome::Confirmed(TryDeleteOutcome::Deleted)
         );
         assert!(!media_row_exists(env.media().clone(), user_id, &media).await);
+        assert_eq!(
+            manager.reclaim(&media).await.unwrap(),
+            MediaReclaimOutcome::Kept
+        );
         assert!(
             file_path.exists(),
             "reclamation remains conservative while retained history names the bytes"
@@ -3640,6 +3936,7 @@ mod tests {
             posts: env.posts().clone(),
             site_config: env.site_config().clone(),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                 env.base.path().to_path_buf(),
             ))),
@@ -3677,6 +3974,10 @@ mod tests {
 
         assert!(!media_row_exists(env.media().clone(), first_user, &media).await);
         assert!(media_row_exists(env.media().clone(), second_user, &media).await);
+        assert_eq!(
+            manager.reclaim(&media).await.unwrap(),
+            MediaReclaimOutcome::Kept
+        );
         assert!(file_path.exists(), "remaining media row retains the file");
 
         manager
@@ -3684,6 +3985,10 @@ mod tests {
             .await
             .unwrap();
 
+        assert_eq!(
+            manager.reclaim(&media).await.unwrap(),
+            MediaReclaimOutcome::Unlinked
+        );
         assert!(!file_path.exists(), "last row deletion reclaims the file");
     }
 
@@ -3705,6 +4010,7 @@ mod tests {
             posts: env.posts().clone(),
             site_config: env.site_config().clone(),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: Arc::new(MediaContentLocks::new(Arc::new(
                 env.base.path().to_path_buf(),
             ))),
@@ -3740,6 +4046,10 @@ mod tests {
             .delete_media(user_id, &first_media, false)
             .await
             .unwrap();
+        assert_eq!(
+            manager.reclaim(&first_media).await.unwrap(),
+            MediaReclaimOutcome::Unlinked
+        );
 
         assert!(!first_path.exists(), "deleted filename path is reclaimed");
         assert!(
@@ -3798,6 +4108,7 @@ mod tests {
             posts: Arc::clone(&env.posts()),
             site_config: Arc::clone(&env.site_config()),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: locks,
             instance_id: env.base.instance_id().clone(),
             ownership_resolver: no_foreign_resolver(),
@@ -3893,6 +4204,7 @@ mod tests {
             posts: Arc::clone(&env.posts()),
             site_config: Arc::clone(&env.site_config()),
             write_scope: env.write_scope().clone(),
+            jobs: env.job_queue(),
             content_locks: locks,
             instance_id: env.base.instance_id().clone(),
             ownership_resolver: no_foreign_resolver(),

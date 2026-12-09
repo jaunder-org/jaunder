@@ -105,6 +105,7 @@ async fn foreign_response_creates_evidence_for_every_exactly_deduplicated_target
     let evidence = resolver.resolve(&references, &instance_id(), None).await;
 
     assert_eq!(evidence.references().len(), 2);
+    assert!(!evidence.is_incomplete());
     assert_eq!(resolver.transport().heads.load(Ordering::Relaxed), 1);
 }
 
@@ -227,28 +228,24 @@ async fn malformed_or_ambiguous_uuid_is_unknown() {
     let reference = reference(1, &format!("https://example.test{}", media_path()));
 
     for _ in 0..3 {
-        assert!(
-            resolver
-                .resolve(std::slice::from_ref(&reference), &instance_id(), None)
-                .await
-                .references()
-                .is_empty()
-        );
+        let evidence = resolver
+            .resolve(std::slice::from_ref(&reference), &instance_id(), None)
+            .await;
+        assert!(evidence.references().is_empty());
+        // An unknown owner is an answer, so resolution is complete.
+        assert!(!evidence.is_incomplete());
     }
 }
 
 #[tokio::test]
-async fn request_failure_leaves_reference_unknown() {
+async fn request_failure_leaves_reference_unknown_and_resolution_incomplete() {
     let resolver = LiveMediaReferenceOwnershipResolver::with_transport(FailingTransport);
     let reference = reference(1, &format!("https://example.test{}", media_path()));
 
-    assert!(
-        resolver
-            .resolve(&[reference], &instance_id(), None)
-            .await
-            .references()
-            .is_empty()
-    );
+    let evidence = resolver.resolve(&[reference], &instance_id(), None).await;
+
+    assert!(evidence.references().is_empty());
+    assert!(evidence.is_incomplete());
 }
 
 #[tokio::test]
@@ -278,7 +275,7 @@ async fn probes_no_more_than_eight_targets_concurrently() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn operation_timeout_leaves_unfinished_probe_waves_unknown() {
+async fn operation_timeout_leaves_unfinished_probe_waves_unknown_and_resolution_incomplete() {
     let resolver = std::sync::Arc::new(LiveMediaReferenceOwnershipResolver::with_transport(
         FakeTransport::with_delayed_responses(
             vec![foreign(); MAX_FOREIGN_EVIDENCE],
@@ -305,6 +302,7 @@ async fn operation_timeout_leaves_unfinished_probe_waves_unknown() {
 
     assert!(evidence.references().len() < MAX_FOREIGN_EVIDENCE);
     assert!(!evidence.proves_foreign(&final_reference));
+    assert!(evidence.is_incomplete());
 }
 
 #[tokio::test]

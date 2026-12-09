@@ -1,10 +1,13 @@
 //! Mail from its producer to its recipient, through the job runner that the server
 //! composes, with only the mailer and the clock replaced.
 
+use std::env::var_os;
+
 use common::{
     ids::JobId, mailer::EmailMessage, pagination::PageSize,
     password_reset::PasswordResetIdentifier, test_support::parse_email,
 };
+use host::image_privacy::UploadPreparer;
 use rstest::*;
 use rstest_reuse::*;
 use storage::{
@@ -24,20 +27,21 @@ use super::{
 use crate::{
     commands::job_queue as commands,
     job_queue::mail::fixture::{ScriptedMailer, token},
+    media_ownership::LiveMediaReferenceOwnershipResolver,
     test_support::{trace_capture_at, trace_text},
     websub::NoopWebSubClient,
 };
 
 /// A database that the server composes its runner over, and a queue fixture over
 /// the same database.
-struct World {
-    jobs: Fixture,
-    args: StorageArgs,
+pub(super) struct World {
+    pub(super) jobs: Fixture,
+    pub(super) args: StorageArgs,
     factory: StorageFactory,
 }
 
 impl World {
-    async fn new(backend: Backend) -> Self {
+    pub(super) async fn new(backend: Backend) -> Self {
         let jobs = Fixture::new(backend).await;
         let base = &jobs.env.base;
         let args = StorageArgs {
@@ -66,6 +70,17 @@ impl World {
     }
 
     fn start(&self, mailer: Arc<dyn MailSender>, clock: fn() -> UtcInstant) -> JobRunnerGuard {
+        self.start_with(mailer, self.media_manager(), clock)
+    }
+
+    /// Starts the runner that the server composes, with `media` as its media
+    /// manager.
+    pub(super) fn start_with(
+        &self,
+        mailer: Arc<dyn MailSender>,
+        media: MediaManager,
+        clock: fn() -> UtcInstant,
+    ) -> JobRunnerGuard {
         let publisher = publisher_service(
             self.args.storage_path.clone(),
             self.factory.publisher(),
@@ -73,10 +88,24 @@ impl World {
         );
         let hubless = Arc::new(NoopWebSubClient);
         let dependencies = ServeStorage::from_factory(&self.factory);
-        job_runner(&dependencies, &publisher, mailer, hubless, clock)
+        job_runner(&dependencies, &publisher, mailer, hubless, Arc::new(media), clock)
             .expect("job runner")
             .start(Duration::from_millis(1))
             .expect("start")
+    }
+
+    /// A media manager over this database and storage path, as the server
+    /// composes one.
+    pub(super) fn media_manager(&self) -> MediaManager {
+        let storage_path = Arc::new(self.args.storage_path.clone());
+        let preparer = var_os("JAUNDER_TEST_EXECUTABLE")
+            .expect("test launcher supplies the Jaunder executable");
+        self.factory.media_manager(
+            Arc::new(MediaContentLocks::new(storage_path)),
+            self.jobs.env.base.instance_id().clone(),
+            Arc::new(LiveMediaReferenceOwnershipResolver::new()),
+            UploadPreparer::new(preparer.into()),
+        )
     }
 
     async fn admit(&self, identifier: PasswordResetIdentifier) {
@@ -97,7 +126,7 @@ impl World {
             .expect("list")
     }
 
-    async fn redrive(&self, ids: &[JobId]) -> anyhow::Result<()> {
+    pub(super) async fn redrive(&self, ids: &[JobId]) -> anyhow::Result<()> {
         let scope = self.factory.write_scope();
         commands::cmd_dead_letters_redrive(self.factory.dead_letter_queue(), &scope, ids).await
     }

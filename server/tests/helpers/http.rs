@@ -388,6 +388,7 @@ macro_rules! make_app {
                 posts: posts.clone(),
                 site_config: site_config.clone(),
                 write_scope: write_scope.clone(),
+                jobs: jobs.clone(),
                 content_locks: std::sync::Arc::clone(&content_locks),
                 instance_id: instance_id.clone(),
                 ownership_resolver: resolver,

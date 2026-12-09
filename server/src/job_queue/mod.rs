@@ -7,6 +7,7 @@
 
 pub mod feed;
 pub mod mail;
+pub mod media;
 
 mod handler;
 pub use handler::{Backoffs, Handler};

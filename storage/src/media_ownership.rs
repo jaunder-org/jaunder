@@ -49,6 +49,12 @@ impl ForeignEvidenceSink {
         self.evidence.insert(proof);
     }
 
+    /// Records that some reference's ownership could not be resolved, so the
+    /// evidence leaves it live without having proved it so.
+    pub fn mark_incomplete(&mut self) {
+        self.evidence.mark_incomplete();
+    }
+
     #[must_use]
     pub fn finish(self) -> MediaReferenceEvidence {
         self.evidence
