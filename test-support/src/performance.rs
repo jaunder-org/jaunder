@@ -38,8 +38,8 @@ use performance::{
 use sha2::Digest as _;
 use storage::{
     AudienceStorage, MediaRecord, MediaStorage, OperatorStatus, PostBookkeepingExpectation,
-    PostFormat, PostLifecycle, PostRevisionCursor, PostStorage, PublishedPageRequest,
-    RenderedPostContent, SubscriptionStorage, UserStorage, WriteScope,
+    PostFormat, PostLifecycle, PostRevisionCursor, PostStorage, ProvenLocalMediaRefs,
+    PublishedPageRequest, RenderedPostContent, SubscriptionStorage, UserStorage, WriteScope,
     render_post_inputs_for_create,
 };
 
@@ -694,7 +694,13 @@ async fn apply_post_revisions(
             expectations: PostBookkeepingExpectation::default(),
         };
         posts
-            .update_post(transaction, target.post_id, target.author, &input)
+            .update_post(
+                transaction,
+                target.post_id,
+                target.author,
+                &input,
+                &ProvenLocalMediaRefs::default(),
+            )
             .await?;
         body = input.rendered.body().clone();
     }

@@ -24,21 +24,6 @@ use common::username::Username;
 use common::visibility::AudienceTarget;
 use host::render::PostRenderOutput;
 
-/// The `published_at`-clear flag in an update-post statement.
-///
-/// This is deliberately a persistence role: [`PublishUpdate`] remains the
-/// application-level publication instruction, while the SQL `CASE` needs only
-/// its clear-column fact.
-#[derive(Clone, Copy, Debug, macros::SqlxBridge)]
-pub(crate) struct PostPublicationClear(bool);
-
-impl PostPublicationClear {
-    #[must_use]
-    pub(crate) const fn for_update(update: PublishUpdate) -> Self {
-        Self(matches!(update, PublishUpdate::Unpublish))
-    }
-}
-
 /// ISO calendar text used by the permalink-date SQL comparison.
 #[derive(Debug, macros::SqlxBridge)]
 pub(crate) struct PermalinkDateText(String);
@@ -462,6 +447,7 @@ impl UpdatePostInput {
 #[cfg(test)]
 mod tests {
     use super::{PostRecord, PublishUpdate, validate_rendered_title_presence};
+    use crate::ProvenLocalMediaRefs;
     use crate::test_support::{Backend, SeedRawPost, SeedUser, backends, confirmed};
     use common::ids::{PostId, UserId};
     use common::org::PublicationState;
@@ -526,7 +512,17 @@ mod tests {
             let outcome = env
                 .write_scope()
                 .run(move |tx| {
-                    Box::pin(async move { posts.update_post(tx, post_id, owner, &update).await })
+                    Box::pin(async move {
+                        posts
+                            .update_post(
+                                tx,
+                                post_id,
+                                owner,
+                                &update,
+                                &ProvenLocalMediaRefs::default(),
+                            )
+                            .await
+                    })
                 })
                 .await
                 .unwrap();

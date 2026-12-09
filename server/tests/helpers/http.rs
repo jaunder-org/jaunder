@@ -626,7 +626,13 @@ impl MediaReferenceOwnershipResolver for NarrowingResolver {
                 .run(move |transaction| {
                     Box::pin(async move {
                         posts
-                            .update_post(transaction, post_id, author, &input)
+                            .update_post(
+                                transaction,
+                                post_id,
+                                author,
+                                &input,
+                                &ProvenLocalMediaRefs::default(),
+                            )
                             .await
                     })
                 })

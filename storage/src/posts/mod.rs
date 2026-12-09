@@ -13,6 +13,7 @@ pub(crate) mod search;
 pub(crate) mod store;
 pub(crate) mod syndication;
 pub(crate) mod tags;
+pub(crate) mod update_decision;
 pub(crate) mod visibility;
 
 pub use bulk::BulkPostMutationEvidence;

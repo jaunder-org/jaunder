@@ -55,9 +55,9 @@ no sqlx, I/O or async.
 
 - **Its rejection type is its own small enum.** The shell maps it to
   `UpdatePostError`, so no `sqlx::Error` type appears in the module.
-- **`check_editable(Option<&PostRecord>, editor)`** returns `NotFound` or
-  `Unauthorized`. It sees only the locked Post, so a missing Post or a non-owner
-  triggers no further reads, as today.
+- **`check_editable(Option<(owner, deleted_at)>, editor)`** returns `NotFound`
+  or `Unauthorized`. It sees only the locked owner and deletion columns, so a
+  missing Post or a non-owner triggers no further reads, as today.
 - **`decide_post_update(locked, input)`** returns `Unchanged` or `Apply(plan)`.
   `locked` holds the locked `PostRecord` (it carries tags) and the current
   audience and media rows. `PostBookkeepingRow` is no longer used by update, and
@@ -69,7 +69,8 @@ no sqlx, I/O or async.
     set.
   - `published_at` is kept, set, or cleared, with the request clock used for a
     draft published now.
-  - The timezone is kept or set.
+  - The timezone is kept unless the input names one, which is bound as given
+    (`COALESCE`), as today.
   - The plan also carries the search text from the final slug, the tag diff, the
     audience replacement (`None` keeps the current set), and the media lock set.
 - **`update_scalar_is_noop` and `update_expectation_error` move into the
@@ -85,24 +86,25 @@ today's methods. Tests pass `ProvenLocalMediaRefs::default()`.
 
 `PostStore<DB>` implements it once, in this order:
 
-1. Read the Post under lock, as an optional record.
+1. Read the owner and deletion columns under lock, as an optional row
+   (`LIFECYCLE_STATE_SQL`, shared with publish/unpublish/delete).
 2. `check_editable`.
-3. Read the audience and media rows.
+3. Read the Post record and its audience and media rows.
 4. `decide_post_update`.
 5. On `Apply`:
    1. `DB::lock_media_references(plan.media_lock_set)`;
    2. capture the revision (`capture_complete_post_revision::<DB>`);
-   3. one `UPDATE` that applies keep-or-set binds and decides nothing;
+   3. one `UPDATE` that applies keep-or-set binds and decides nothing, plus a
+      separate `published_at` write only when the plan changes it;
    4. `replace_post_audiences::<DB>`, the existing tag statements, and
       `replace_post_media::<DB>`;
    5. `materialize_proven_local_media`.
 6. Re-read the record.
 
-The lock order and the "only on change" rules are the same as today. The only
-new dialect surface is the locked-select suffix (`FOR UPDATE OF p` on
-PostgreSQL, empty on SQLite), in the style of `BULK_LOCK_SUFFIX`.
-`PostDialect::update_post`, both dialect bodies and their helpers, and
-`PostPublicationClear` are deleted.
+The lock order and the "only on change" rules are the same as today. No new
+dialect surface is added: the shell reuses `LIFECYCLE_STATE_SQL`,
+`fetch_lifecycle_post` and `lock_media_references`. `PostDialect::update_post`,
+both dialect bodies and their helpers, and `PostPublicationClear` are deleted.
 
 ### 3. Feed invalidation stays put
 

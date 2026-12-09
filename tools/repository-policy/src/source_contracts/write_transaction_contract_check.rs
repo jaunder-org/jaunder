@@ -86,7 +86,6 @@ const AUDITED_TRAITS: &[(&str, &[&str])] = &[
             "create_post_with_proven_local_media",
             "create_posts",
             "update_post",
-            "update_post_with_proven_local_media",
             "publish_post",
             "soft_delete_post",
             "unpublish_post",
@@ -602,7 +601,7 @@ mod tests {
                 .iter()
                 .map(|(_, names)| names.len())
                 .sum::<usize>(),
-            110
+            109
         );
         for method in methods {
             assert!(expected.contains(&method));

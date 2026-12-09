@@ -2490,7 +2490,7 @@ mod server_tests {
         let mut posts = MockPostStorage::new();
         posts.expect_get_post_by_id().returning(|_, _| Ok(None));
         posts
-            .expect_update_post_with_proven_local_media()
+            .expect_update_post()
             .withf(|_transaction, _id, _user, input, _local_media| {
                 input.tags.as_ref().is_some_and(|tags| tags.len() == 2)
             })
@@ -2513,7 +2513,7 @@ mod server_tests {
         let mut posts = MockPostStorage::new();
         posts.expect_get_post_by_id().returning(|_, _| Ok(None));
         posts
-            .expect_update_post_with_proven_local_media()
+            .expect_update_post()
             .withf(|_transaction, _id, _user, input, _local_media| input.tags.is_none())
             .returning(|_transaction, _id, _user, _input, _local_media| {
                 Ok(unchanged_mutation(UserId::from(1)))
@@ -2532,7 +2532,7 @@ mod server_tests {
 
         let mut posts = MockPostStorage::new();
         posts
-            .expect_update_post_with_proven_local_media()
+            .expect_update_post()
             .withf(|_transaction, _id, _user, input, _local_media| {
                 input.summary.as_deref() == Some("structured summary")
                     && input.audiences.as_deref() == Some([AudienceTarget::Subscribers].as_slice())
@@ -2569,7 +2569,7 @@ mod server_tests {
     async fn update_projects_stale_org_sync_to_conflict() {
         let mut posts = MockPostStorage::new();
         posts
-            .expect_update_post_with_proven_local_media()
+            .expect_update_post()
             .returning(|_transaction, _id, _user, _input, _local_media| {
                 Err(UpdatePostError::StaleContent)
             });

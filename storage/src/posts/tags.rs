@@ -185,6 +185,47 @@ pub(crate) fn post_tag_diff<'a>(
     PostTagDiff { to_add, to_remove }
 }
 
+/// Applies a reconciled tag diff to an existing Post, adding in the diff's slug
+/// order so concurrent reconciles take `tags` row locks consistently (#876).
+pub(crate) async fn apply_post_tag_diff<DB>(
+    conn: &mut DB::Connection,
+    post_id: PostId,
+    diff: PostTagDiff<'_>,
+) -> Result<()>
+where
+    DB: Database,
+    for<'q> PostId: Encode<'q, DB> + Type<DB>,
+    for<'q> Tag: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q Tag: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q TagLabel: Encode<'q, DB> + Type<DB>,
+    for<'q> TagId: Decode<'q, DB> + Encode<'q, DB> + Type<DB>,
+    for<'q> i64: Decode<'q, DB> + Encode<'q, DB> + Type<DB>,
+    usize: sqlx::ColumnIndex<DB::Row>,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: sqlx::IntoArguments<DB>,
+{
+    for label in diff.to_add {
+        let tag_id = sqlx::query_scalar::<_, TagId>(UPSERT_TAG_RETURNING_ID)
+            .bind_storage(label.slug())
+            .fetch_one(&mut *conn)
+            .await?;
+        sqlx::query(INSERT_POST_TAG)
+            .bind_storage(post_id)
+            .bind_storage(tag_id)
+            .bind_storage(label)
+            .execute(&mut *conn)
+            .await?;
+    }
+    for slug in diff.to_remove {
+        sqlx::query(DELETE_POST_TAG_BY_SLUG)
+            .bind_storage(post_id)
+            .bind_storage(slug)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Attaches the requested tags to a newly-created Post in canonical slug order.
 ///
 /// Creation has no old child state to reconcile, but tag upserts still lock rows

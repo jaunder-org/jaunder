@@ -959,8 +959,13 @@ into that interface. Storage-owned `perform_post_creation_with_media_ownership`,
 `perform_post_update_with_media_ownership`, `publish_post`, `unpublish_post`,
 and `soft_delete_post` then persist the canonical transition and its earned
 public-feed events in one `WriteScope`; module-qualified host free functions
-construct ETags, and SQLite/PostgreSQL check final slug/format/time inside the
-write transaction before commit or revision creation.
+construct ETags, and final slug/format/time are checked inside the write
+transaction before commit or revision creation. For Post update, that check and
+every other in-transaction decision (ownership, no-op, slug freeze, publish
+transition, tag/audience/media changes) is the pure
+`storage/src/posts/update_decision.rs`, called by one backend-generic shell over
+the state it reads under the Post's write lock; the plan names kept columns so
+their stored bytes are never rewritten (#1420).
 
 **`RenderedHtml` contains no author-controlled active markup, through a
 common-owned host-only sanitization boundary and a closed typed provider-embed
@@ -1171,7 +1176,7 @@ combining marks (`base_is_alphanumeric`, `common/src/slug.rs:72`, shared by
 an unusable title falls back to a synthesized slug. The slug is frozen while the
 Post's current `published_at` is non-null; pulling it back to draft makes the
 slug editable on a later update, and scheduling or publishing freezes it again
-(`storage/src/{sqlite,postgres}/posts.rs::update_post`,
+(`storage/src/posts/update_decision.rs::decide_post_update`,
 [scheduled publishing](adr/0027-scheduled-publishing-time-gated-visibility.md),
 [current-state slug freeze](adr/0130-current-publication-state-slug-freeze.md)).
 

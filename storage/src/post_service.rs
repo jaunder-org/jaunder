@@ -568,7 +568,7 @@ impl From<PerformUpdateError> for host::error::InternalError {
     }
 }
 
-/// Raw, front-end-supplied inputs to [`perform_post_update`].
+/// Raw, front-end-supplied inputs to [`perform_post_update_with_media_ownership`].
 ///
 pub struct PostUpdate<'a> {
     /// Omission preserves the locked Post's saved editing zone.
@@ -599,107 +599,6 @@ pub struct PostUpdate<'a> {
     pub request_clock: UtcInstant,
     /// Non-authoritative Org bookkeeping expected to match the locked row.
     pub expectations: PostBookkeepingExpectation,
-}
-
-#[cfg(any(test, feature = "test-utils", feature = "test-support"))]
-/// Validates inputs, computes the slug, renders the body, and atomically
-/// updates the post via storage.
-///
-/// The storage layer freezes the slug if the post is already published.
-/// Ownership and deletion checks are also performed atomically in storage.
-///
-/// # Errors
-///
-/// Returns `Err(PerformUpdateError)` if rendering fails or the storage layer returns an error.
-pub async fn perform_post_update(
-    write_scope: &WriteScope,
-    content_locks: &MediaContentLocks,
-    storage: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
-    input: PostUpdate<'_>,
-) -> Result<MutationOutcome<PostRecord>, PerformUpdateError> {
-    let PostUpdate {
-        timezone,
-        post_id,
-        editor_user_id,
-        body,
-        title,
-        format,
-        slug_override,
-        publish,
-        summary,
-        audiences,
-        tags,
-        request_clock,
-        expectations,
-    } = input;
-    let (title, derived_slug) = common::render::derive_post_naming(title, &body, &format)?;
-
-    // Derive the naming from the *original* body above, then canonicalize what gets
-    // stored. Web and AtomPub thus converge on one stored body. A title-only Org post
-    // canonicalizes to nothing, which names no body (#811): there is nothing left to
-    // store, so it earns the same rejection as an empty post.
-    let body = common::render::canonicalize_body(&body, &format)
-        .map_err(|_| PerformUpdateError::EmptyPost)?;
-
-    let slug = match slug_override {
-        // Pre-validated at the boundary (wire/CLI); updates keep the slug as-is,
-        // no collision dedup.
-        Some(slug) => slug.clone(),
-        None => derived_slug,
-    };
-
-    let rendered = host::render::render_post_scoped(post_id, title, body, format)
-        .map_err(PerformUpdateError::Render)?;
-    let input = UpdatePostInput {
-        timezone,
-        slug,
-        rendered,
-        publish,
-        summary,
-        audiences,
-        tags,
-        request_clock,
-        expectations,
-    };
-    let _media_locks = content_locks
-        .acquire(
-            input
-                .rendered
-                .media()
-                .iter()
-                .map(common::media::MediaReference::media),
-        )
-        .await
-        .map_err(|error| PerformUpdateError::Storage(sqlx::Error::Io(error)))?;
-    write_scope
-        .run(move |transaction| {
-            let storage = Arc::clone(&storage);
-            let feed_events = Arc::clone(&feed_events);
-            Box::pin(async move {
-                let mutation = storage
-                    .update_post(transaction, post_id, editor_user_id, &input)
-                    .await?;
-                if mutation.changed {
-                    let current_has_public_audience =
-                        input.has_public_audience(mutation.previous_has_public_audience);
-                    let feed_paths = affected_post_feed_paths(
-                        Some((&mutation.previous, mutation.previous_has_public_audience)),
-                        (&mutation.record, current_has_public_audience),
-                        input.request_clock,
-                    );
-                    if !feed_paths.is_empty() {
-                        feed_events
-                            .enqueue_many(transaction, &feed_paths)
-                            .await
-                            .map_err(map_feed_event_update_error)?;
-                    }
-                }
-                Ok::<PostRecord, UpdatePostError>(mutation.record)
-            })
-        })
-        .await
-        .map_err(map_post_update_scope_error)
 }
 
 /// Updates a post after resolving rendered references before its storage write.
@@ -768,13 +667,7 @@ pub async fn perform_post_update_with_media_ownership(
             let feed_events = Arc::clone(&feed_events);
             Box::pin(async move {
                 let mutation = storage
-                    .update_post_with_proven_local_media(
-                        transaction,
-                        post_id,
-                        editor_user_id,
-                        &input,
-                        &local_media,
-                    )
+                    .update_post(transaction, post_id, editor_user_id, &input, &local_media)
                     .await?;
                 if mutation.changed {
                     let current_has_public_audience =
@@ -1253,11 +1146,11 @@ mod tests {
     use super::*;
     use crate::MediaRecord;
     use crate::test_support::{
-        Backend, SeedUser, backends, confirmed, media_ref_for, media_url_for, seed_media,
-        seed_users,
+        Backend, SeedUser, backends, confirmed, fixture_post_media_ownership, media_ref_for,
+        media_url_for, seed_media, seed_users,
     };
     #[cfg(feature = "test-utils")]
-    use crate::test_support::{SeedPost, fixture_post_media_ownership, mock_write_scope};
+    use crate::test_support::{SeedPost, mock_write_scope};
     #[cfg(feature = "test-utils")]
     use crate::{MockFeedEventStorage, MockPostStorage};
     use common::idempotency_key::IdempotencyKey;
@@ -1472,11 +1365,12 @@ mod tests {
             let created = confirmed(created);
             assert_eq!(created.slug, slug);
 
-            let rejected = perform_post_update(
+            let rejected = perform_post_update_with_media_ownership(
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
                 Arc::clone(&env.feed_events()),
+                &fixture_post_media_ownership(),
                 PostUpdate {
                     timezone: None,
                     post_id: created.post_id,
@@ -2118,11 +2012,12 @@ mod tests {
             ),
         ] {
             confirmed(
-                perform_post_update(
+                perform_post_update_with_media_ownership(
                     &env.write_scope(),
                     &env.media_content_locks(),
                     Arc::clone(&env.posts()),
                     Arc::clone(&feed_events),
+                    &fixture_post_media_ownership(),
                     input,
                 )
                 .await
@@ -2223,11 +2118,12 @@ mod tests {
             .await;
 
         confirmed(
-            perform_post_update(
+            perform_post_update_with_media_ownership(
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&env.posts()),
                 Arc::clone(&env.feed_events()),
+                &fixture_post_media_ownership(),
                 PostUpdate {
                     timezone: None,
                     post_id: post.post_id,
@@ -2958,22 +2854,24 @@ mod tests {
             },
         };
 
-        let updated_draft = perform_post_update(
+        let updated_draft = perform_post_update_with_media_ownership(
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             update(draft.post_id, changed_slug.clone()),
         )
         .await
         .unwrap();
         assert_eq!(confirmed(updated_draft).slug, changed_slug);
 
-        let updated_published = perform_post_update(
+        let updated_published = perform_post_update_with_media_ownership(
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             update(published.post_id, published.slug.clone()),
         )
         .await
@@ -3004,11 +2902,12 @@ mod tests {
             )
             .await;
         let clock: UtcInstant = "2042-07-01T12:00:00Z".parse().unwrap();
-        let record = perform_post_update(
+        let record = perform_post_update_with_media_ownership(
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
                 post_id: draft.post_id,
@@ -3081,11 +2980,12 @@ mod tests {
         };
 
         assert!(matches!(
-            perform_post_update(
+            perform_post_update_with_media_ownership(
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
                 Arc::clone(&env.feed_events()),
+                &fixture_post_media_ownership(),
                 update(PostBookkeepingExpectation {
                     post_id: Some(PostId::from(999_999)),
                     ..Default::default()
@@ -3095,11 +2995,12 @@ mod tests {
             Err(PerformUpdateError::BookkeepingMismatch)
         ));
         assert!(matches!(
-            perform_post_update(
+            perform_post_update_with_media_ownership(
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
                 Arc::clone(&env.feed_events()),
+                &fixture_post_media_ownership(),
                 update(PostBookkeepingExpectation {
                     format: Some(PostFormat::Html),
                     ..Default::default()
@@ -3109,11 +3010,12 @@ mod tests {
             Err(PerformUpdateError::BookkeepingMismatch)
         ));
         assert!(matches!(
-            perform_post_update(
+            perform_post_update_with_media_ownership(
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
                 Arc::clone(&env.feed_events()),
+                &fixture_post_media_ownership(),
                 update(PostBookkeepingExpectation {
                     published_at: Some(Some("2026-08-26T12:00:00Z".parse().unwrap())),
                     ..Default::default()
@@ -3123,11 +3025,12 @@ mod tests {
             Err(PerformUpdateError::BookkeepingMismatch)
         ));
         assert!(matches!(
-            perform_post_update(
+            perform_post_update_with_media_ownership(
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
                 Arc::clone(&env.feed_events()),
+                &fixture_post_media_ownership(),
                 update(PostBookkeepingExpectation {
                     content_etag: Some(host::etag::sha256_of(b"stale")),
                     ..Default::default()
@@ -3369,11 +3272,12 @@ mod tests {
         }
         assert_ne!(created[0].rendered_html, created[1].rendered_html);
         let first_id = created[0].post_id;
-        let updated = perform_post_update(
+        let updated = perform_post_update_with_media_ownership(
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&env.posts()),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
                 post_id: first_id,
@@ -3507,11 +3411,12 @@ mod tests {
         .unwrap();
         let created = confirmed(created);
 
-        let record = perform_post_update(
+        let record = perform_post_update_with_media_ownership(
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
                 post_id: created.post_id,
@@ -3643,11 +3548,12 @@ mod tests {
         .unwrap();
         let created = confirmed(created);
 
-        let err = perform_post_update(
+        let err = perform_post_update_with_media_ownership(
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
                 post_id: created.post_id,

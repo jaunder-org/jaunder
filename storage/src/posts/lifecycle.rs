@@ -3,22 +3,26 @@
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Database, Decode, Encode, Executor, Pool, Result, Row, Type};
 
+use crate::media_ownership::ProvenLocalMediaRefs;
 use crate::posts::cursors::PostRevisionCursor;
 use crate::posts::errors::{CreatePostError, UpdatePostError, is_active_post_slug_conflict};
 use crate::posts::media;
 use crate::posts::models::{
     CreatePostInput, PostLifecycle, PostMutation, PostRevisionMetadata, PostRevisionPage,
-    PublishUpdate, RenderedHtml, RenderedPostTitle, UpdatePostInput,
-    validate_rendered_title_presence,
+    RenderedHtml, RenderedPostTitle, UpdatePostInput, validate_rendered_title_presence,
 };
 use crate::posts::search::StoredPostSearchText;
 use crate::posts::store::PostDialect;
 use crate::posts::tags;
+use crate::posts::update_decision::{
+    self, AudienceRow, LockedPost, MediaRefRow, PostUpdateDecision, PublishedAtChange,
+};
 use crate::posts::visibility;
 use crate::sql::{Exists, QueryStorageExt};
 use crate::write_scope::WriteTransaction;
 use common::idempotency_key::IdempotencyKey;
-use common::ids::{AudienceId, PostId, RevisionId, UserId};
+use common::ids::{AudienceId, PostId, RevisionId, TagId, UserId};
+use common::media::{ContentHash, Filename, MediaSource};
 use common::pagination::{PageSize, RowLimit};
 use common::post_body::PostBody;
 use common::post_search::post_search_projection;
@@ -26,9 +30,8 @@ use common::post_summary::PostSummary;
 use common::post_title::PostTitle;
 use common::render::PostFormat;
 use common::slug::Slug;
-use common::tag::TagLabel;
+use common::tag::{Tag, TagLabel};
 use common::time::{PublicationTimezone, UtcInstant};
-use host::etag;
 
 /// Persistence operation for a post's publication/deletion lifecycle.
 #[derive(Clone, Copy, Debug)]
@@ -170,28 +173,6 @@ pub(crate) const INSERT_COMPLETE_POST_REVISION: &str = "INSERT INTO post_revisio
             created_at, updated_at, published_at, deleted_at, timezone, $1
      FROM posts WHERE post_id = $2
      RETURNING revision_id";
-
-/// The locked pre-write columns needed for final-state and content expectations.
-#[derive(sqlx::FromRow)]
-pub(crate) struct PostBookkeepingRow {
-    pub timezone: PublicationTimezone,
-    pub user_id: UserId,
-    pub deleted_at: Option<UtcInstant>,
-    pub title: Option<PostTitle>,
-    pub slug: Slug,
-    pub body: PostBody,
-    pub format: PostFormat,
-    pub rendered_html: RenderedHtml,
-    pub rendered_title: Option<RenderedPostTitle>,
-    pub summary: Option<PostSummary>,
-    pub published_at: Option<UtcInstant>,
-}
-
-impl PostBookkeepingRow {
-    pub(crate) fn validate_rendered_title_presence(&self) -> Result<()> {
-        validate_rendered_title_presence(self.title.as_ref(), self.rendered_title.as_ref())
-    }
-}
 
 /// This is decoded explicitly rather than through a positional `SQLx` tuple so
 /// persisted values always cross the storage boundary as domain types.
@@ -418,84 +399,146 @@ pub(crate) fn create_expectations_match(input: &CreatePostInput) -> bool {
             .is_none_or(|published_at| published_at == input.published_at)
 }
 
-pub(crate) fn update_scalar_is_noop(
-    existing: &PostBookkeepingRow,
-    input: &UpdatePostInput,
-) -> bool {
-    let published_at = match input.publish {
-        PublishUpdate::Unpublish => None,
-        PublishUpdate::Publish { at: Some(at) } => Some(at),
-        PublishUpdate::Publish { at: None } => existing.published_at.or(Some(input.request_clock)),
-    };
-    input
-        .timezone
-        .as_ref()
-        .is_none_or(|zone| zone == &existing.timezone)
-        && existing.title == input.rendered.title().cloned()
-        && (existing.published_at.is_some() || existing.slug == input.slug)
-        && existing.body == *input.rendered.body()
-        && existing.format == input.rendered.format()
-        && existing.rendered_title.as_ref() == input.rendered.rendered_title()
-        && existing.rendered_html.as_ref() == input.rendered.rendered_html().as_ref()
-        && existing.summary == input.summary
-        && existing.published_at == published_at
-}
-
-pub(crate) fn update_expectation_error(
+/// Updates an owner's Post inside the caller's write scope.
+///
+/// This is the effect side of Post update: every decision comes from
+/// [`update_decision`], made over the state read here under the Post's write
+/// lock (`FOR UPDATE` on `PostgreSQL`, `BEGIN IMMEDIATE` on `SQLite`), so no
+/// other writer can change what was decided before it is written.
+pub(crate) async fn update_post<DB>(
+    transaction: &mut WriteTransaction,
     post_id: PostId,
-    existing: &PostBookkeepingRow,
-    tags: &[TagLabel],
-    audiences: &[common::visibility::AudienceTarget],
+    editor_user_id: UserId,
     input: &UpdatePostInput,
-) -> Option<UpdatePostError> {
-    let expected = &input.expectations;
-    if expected
-        .post_id
-        .is_some_and(|expected_id| expected_id != post_id)
-    {
-        return Some(UpdatePostError::BookkeepingMismatch);
-    }
-    let final_slug = if existing.published_at.is_some() {
-        &existing.slug
-    } else {
-        &input.slug
+    local_media: &ProvenLocalMediaRefs,
+) -> std::result::Result<PostMutation, UpdatePostError>
+where
+    DB: PostDialect,
+    (UserId, Option<UtcInstant>, Option<UtcInstant>): for<'r> sqlx::FromRow<'r, DB::Row>,
+    AudienceRow: for<'r> sqlx::FromRow<'r, DB::Row>,
+    MediaRefRow: for<'r> sqlx::FromRow<'r, DB::Row>,
+    for<'q> UtcInstant: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<UtcInstant>: Encode<'q, DB> + Type<DB>,
+    for<'q> PostId: Encode<'q, DB> + Type<DB>,
+    for<'q> UserId: Encode<'q, DB> + Type<DB>,
+    for<'q> RevisionId: Decode<'q, DB> + Type<DB>,
+    for<'q> TagId: Decode<'q, DB> + Encode<'q, DB> + Type<DB>,
+    for<'q> Tag: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q Tag: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q TagLabel: Encode<'q, DB> + Type<DB>,
+    for<'q> i64: Decode<'q, DB> + Encode<'q, DB> + Type<DB>,
+    for<'q> Option<&'q PostTitle>: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<&'q RenderedPostTitle>: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<&'q Slug>: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q PostBody: Encode<'q, DB> + Type<DB>,
+    for<'q> PostFormat: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q RenderedHtml: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<&'q PostSummary>: Encode<'q, DB> + Type<DB>,
+    for<'q> StoredPostSearchText: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<&'q PublicationTimezone>: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<AudienceId>: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q str: Encode<'q, DB> + Type<DB>,
+    String: Type<DB>,
+    for<'q> String: Encode<'q, DB>,
+    for<'q> MediaSource: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q ContentHash: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q Filename: Encode<'q, DB> + Type<DB>,
+    usize: sqlx::ColumnIndex<DB::Row>,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: sqlx::IntoArguments<DB>,
+{
+    let connection = DB::write_connection(transaction)?;
+    let lock_state = sqlx::query_as::<_, (UserId, Option<UtcInstant>, Option<UtcInstant>)>(
+        DB::LIFECYCLE_STATE_SQL,
+    )
+    .bind_storage(post_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    update_decision::check_editable(
+        lock_state.map(|(owner, deleted_at, _)| (owner, deleted_at)),
+        editor_user_id,
+    )?;
+    let previous = DB::fetch_lifecycle_post(connection, post_id).await?;
+    let audiences = sqlx::query_as::<_, AudienceRow>(
+        "SELECT tk.name, pa.audience_id FROM post_audiences pa
+         JOIN target_kinds tk ON tk.kind_id = pa.target_kind_id WHERE pa.post_id = $1",
+    )
+    .bind_storage(post_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    let media = sqlx::query_as::<_, MediaRefRow>(
+        "SELECT source, sha256, filename, reference_kind, reference_form FROM post_media
+         WHERE post_id = $1 AND subject_kind = 'current' AND revision_id = 0",
+    )
+    .bind_storage(post_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    let locked = LockedPost {
+        record: &previous,
+        audiences: &audiences,
+        media: &media,
     };
-    let final_published_at = match input.publish {
-        PublishUpdate::Unpublish => None,
-        PublishUpdate::Publish { at: Some(at) } => Some(at),
-        PublishUpdate::Publish { at: None } => existing.published_at.or(Some(input.request_clock)),
+    let previous_has_public_audience = locked.has_public_audience();
+    let PostUpdateDecision::Apply(plan) = update_decision::decide_post_update(&locked, input)?
+    else {
+        return Ok(PostMutation {
+            record: previous.clone(),
+            previous,
+            previous_has_public_audience,
+            changed: false,
+        });
     };
-    if expected
-        .slug
-        .as_ref()
-        .is_some_and(|slug| slug != final_slug)
-        || expected
-            .format
-            .is_some_and(|format| format != input.rendered.format())
-        || expected
-            .published_at
-            .is_some_and(|published_at| published_at != final_published_at)
-    {
-        return Some(UpdatePostError::BookkeepingMismatch);
-    }
 
-    let current_etag = etag::PostContentEtag {
-        timezone: &existing.timezone,
-        title: existing.title.as_ref(),
-        slug: &existing.slug,
-        body: &existing.body,
-        format: existing.format,
-        summary: existing.summary.as_ref(),
-        tags: tags.iter().collect(),
-        audiences: audiences.to_vec(),
-        draft: existing.published_at.is_none(),
+    DB::lock_media_references(connection, &plan.media_locks).await?;
+    let now = input.request_clock;
+    capture_complete_post_revision::<DB>(connection, post_id, now).await?;
+    sqlx::query(
+        "UPDATE posts
+         SET title = $1, slug = COALESCE($2, slug), rendered_title = $3, body = $4,
+             format = $5, rendered_html = $6, updated_at = $7, summary = $8,
+             search_text = $9, timezone = COALESCE($10, timezone),
+             mutation_version = mutation_version + 1
+         WHERE post_id = $11",
+    )
+    .bind_storage(input.rendered.title())
+    .bind_storage(plan.slug)
+    .bind_storage(input.rendered.rendered_title())
+    .bind_storage(input.rendered.body())
+    .bind_storage(input.rendered.format())
+    .bind_storage(input.rendered.rendered_html())
+    .bind_storage(now)
+    .bind_storage(input.summary.as_ref())
+    .bind_storage(plan.search_text)
+    .bind_storage(input.timezone.as_ref())
+    .bind_storage(post_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| match error {
+        sqlx::Error::Database(database) if is_active_post_slug_conflict(database.as_ref()) => {
+            UpdatePostError::SlugConflict
+        }
+        error => UpdatePostError::Internal(error),
+    })?;
+    if let PublishedAtChange::Write(published_at) = plan.published_at {
+        sqlx::query("UPDATE posts SET published_at = $1 WHERE post_id = $2")
+            .bind_storage(published_at)
+            .bind_storage(post_id)
+            .execute(&mut *connection)
+            .await?;
     }
-    .etag();
-    expected
-        .content_etag
-        .as_ref()
-        .is_some_and(|etag| etag != &current_etag)
-        .then_some(UpdatePostError::StaleContent)
+    if let Some(audiences) = plan.audiences {
+        visibility::replace_post_audiences::<DB>(connection, post_id, audiences).await?;
+    }
+    tags::apply_post_tag_diff::<DB>(&mut *connection, post_id, plan.tags).await?;
+    media::replace_post_media::<DB>(connection, post_id, input.rendered.media()).await?;
+    DB::materialize_proven_local_media(connection, editor_user_id, local_media).await?;
+    let record = DB::fetch_lifecycle_post(connection, post_id).await?;
+    Ok(PostMutation {
+        record,
+        previous,
+        previous_has_public_audience,
+        changed: true,
+    })
 }
 
 /// Writes one post row and its audience rows onto a caller-supplied transaction
