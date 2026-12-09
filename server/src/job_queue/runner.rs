@@ -13,14 +13,14 @@ use host::error::{self, ErrorClass, ErrorKind, SwallowedSource};
 use storage::{
     WriteScope, WriteScopeError,
     job_queue::{
-        ClaimedJob, Failure, FailureClass, JobAttempts, JobError, JobKind, JobVersion, Requeued,
-        RunnerQueue, Selection,
+        ClaimedJob, Failure, FailureClass, JobError, JobKind, JobVersion, Requeued, RunnerQueue,
+        Selection,
     },
 };
 use tokio::time::{self, Instant};
 use tokio_util::task::TaskTracker;
 
-use super::handler::{ErasedHandler, Handler};
+use super::handler::{Backoffs, ErasedHandler, Handler};
 use crate::scheduled_worker::{self, ScheduledWorkerGuard};
 
 /// How often a server that is not capturing its output looks for work.
@@ -37,43 +37,6 @@ const DEADLINE: Duration = Duration::from_mins(2);
 /// How many jobs may run at once.
 const CONCURRENCY: usize = 4;
 
-/// Retries for about nine hours, so that mail outlasts a relay's ordinary outage.
-const BACKOFFS: Backoffs = Backoffs {
-    first: Duration::from_secs(30),
-    rest: &[
-        Duration::from_mins(2),
-        Duration::from_mins(10),
-        Duration::from_mins(30),
-        Duration::from_hours(2),
-        Duration::from_hours(6),
-    ],
-};
-
-/// How long a job waits after each failed attempt. The attempt after the last
-/// wait is the job's last.
-#[derive(Clone, Copy, Debug)]
-struct Backoffs {
-    first: Duration,
-    rest: &'static [Duration],
-}
-
-impl Backoffs {
-    fn attempt_budget(self) -> JobAttempts {
-        // The first attempt, the one after `first`, and one after each of `rest`.
-        JobAttempts::saturating(2 + self.rest.len())
-    }
-
-    /// The wait after `attempt` failed. The queue gives up on the last attempt,
-    /// whose wait therefore does not matter.
-    fn after(self, attempt: JobAttempts) -> Duration {
-        usize::try_from(attempt.value())
-            .ok()
-            .and_then(|attempt| attempt.checked_sub(2))
-            .and_then(|index| self.rest.get(index).copied())
-            .unwrap_or(self.first)
-    }
-}
-
 /// The handler of one kind.
 pub struct Registration {
     name: JobKind,
@@ -87,6 +50,7 @@ impl Registration {
             name: JobKind::of::<H::Job>(),
             kind: Kind {
                 version: JobVersion::of::<H::Job>(),
+                schedule: H::SCHEDULE,
                 handler,
             },
         }
@@ -95,6 +59,7 @@ impl Registration {
 
 struct Kind {
     version: JobVersion,
+    schedule: Backoffs,
     handler: Arc<dyn ErasedHandler>,
 }
 
@@ -199,7 +164,7 @@ impl JobRunner {
             .map(|(kind, registered)| Selection {
                 kind: kind.clone(),
                 version: registered.version,
-                attempt_budget: BACKOFFS.attempt_budget(),
+                attempt_budget: registered.schedule.attempt_budget(),
             })
             .collect();
         // Reading first keeps an idle runner off SQLite's one writer lock.
@@ -229,10 +194,7 @@ impl JobRunner {
     }
 
     /// Performs `job` within the deadline, and turns a panic into a failure.
-    async fn perform(&self, job: &ClaimedJob) -> Result<(), Failure> {
-        let Some(kind) = self.kinds.get(job.kind()) else {
-            unreachable!("only registered kinds are claimed")
-        };
+    async fn perform(&self, kind: &Kind, job: &ClaimedJob) -> Result<(), Failure> {
         let performing = time::timeout(self.deadline, kind.handler.perform(job));
         match AssertUnwindSafe(performing).catch_unwind().await {
             Ok(Ok(performed)) => performed,
@@ -250,8 +212,11 @@ impl JobRunner {
 
     /// Runs one claimed job to the end of its attempt.
     async fn run(&self, job: ClaimedJob) {
+        let Some(kind) = self.kinds.get(job.kind()) else {
+            unreachable!("only registered kinds are claimed")
+        };
         let job = Arc::new(job);
-        let failure = match self.perform(&job).await {
+        let failure = match self.perform(kind, &job).await {
             Ok(()) => match self.complete(&job).await {
                 Ok(MutationOutcome::Confirmed(())) => {
                     return signal_ended(&job, "completed", None);
@@ -275,7 +240,7 @@ impl JobRunner {
             },
             Err(failure) => failure,
         };
-        self.give_back(job, failure).await;
+        self.give_back(kind.schedule, job, failure).await;
     }
 
     /// Deletes the finished job.
@@ -293,11 +258,15 @@ impl JobRunner {
             })
     }
 
-    /// Returns a failed job to the queue, or dead-letters it.
-    async fn give_back(&self, job: Arc<ClaimedJob>, failure: Failure) {
+    /// Returns a failed job to the queue, after the wait its failure asked for or
+    /// else its kind's backoff, or dead-letters it.
+    async fn give_back(&self, schedule: Backoffs, job: Arc<ClaimedJob>, failure: Failure) {
         let now = (self.clock)();
         let class = failure.class;
-        let next_attempt_at = now.saturating_add(BACKOFFS.after(job.attempt()));
+        let wait = failure
+            .retry_after
+            .unwrap_or_else(|| schedule.after(job.attempt()));
+        let next_attempt_at = now.saturating_add(wait);
         let queue = Arc::clone(&self.queue);
         let returning = Arc::clone(&job);
         let result = self
@@ -387,7 +356,7 @@ mod tests {
     use rstest_reuse::*;
     use serde::{Deserialize, Serialize};
     use storage::{
-        job_queue::{Job, JobDiagnostic, MockRunnerQueue, NewJob},
+        job_queue::{Job, JobAttempts, JobDiagnostic, MockRunnerQueue, NewJob},
         test_support::{
             Backend, backends, job_queue::Fixture, job_selection, mock_write_scope,
             write_scope_with_commit_acknowledgement_loss,
@@ -400,6 +369,11 @@ mod tests {
     use crate::test_support::{trace_capture_at, trace_text};
 
     const NOW: &str = "2026-11-30T12:00:00Z";
+    /// A greeting's schedule.
+    const BACKOFFS: Backoffs = Backoffs {
+        first: Duration::from_secs(30),
+        rest: &[Duration::from_mins(2), Duration::from_mins(10)],
+    };
     const FIRST: Duration = BACKOFFS.first;
 
     fn now() -> UtcInstant {
@@ -451,6 +425,36 @@ mod tests {
         const VERSION: u16 = 1;
     }
 
+    /// A kind with a schedule unlike a greeting's: a long first wait, and only
+    /// two attempts.
+    #[derive(Serialize, Deserialize)]
+    struct Parcel {}
+
+    impl Job for Parcel {
+        const KIND: &'static str = "test.parcel";
+        const VERSION: u16 = 1;
+    }
+
+    /// Fails every parcel in a way that may pass.
+    struct Porter;
+
+    #[async_trait]
+    impl Handler for Porter {
+        type Job = Parcel;
+        const SCHEDULE: Backoffs = Backoffs {
+            first: Duration::from_hours(1),
+            rest: &[],
+        };
+
+        async fn perform(&self, _job: &Parcel, _attempt: JobAttempts) -> Result<(), Failure> {
+            Err(FailureClass::Transient.into())
+        }
+    }
+
+    fn parcel() -> NewJob {
+        NewJob::new(&Parcel {}).expect("encode")
+    }
+
     type Events = Arc<Mutex<Vec<String>>>;
 
     /// The signal that an attempt at a greeting ended, as [`Harness::signals`]
@@ -498,6 +502,7 @@ mod tests {
     #[async_trait]
     impl Handler for Greeter {
         type Job = Greeting;
+        const SCHEDULE: Backoffs = BACKOFFS;
 
         async fn perform(&self, job: &Greeting, attempt: JobAttempts) -> Result<(), Failure> {
             self.started.add_permits(1);
@@ -608,12 +613,28 @@ mod tests {
 
         /// Claims the one due greeting at `instant`, as a runner of that time would.
         async fn claim_at(&self, instant: UtcInstant) {
+            self.claim_kind_at::<Greeter>(instant).await;
+        }
+
+        /// Claims the one due job of `H`'s kind at `instant`, as a runner of that
+        /// time would.
+        async fn claim_kind_at<H: Handler>(&self, instant: UtcInstant) {
             let selection = Selection {
-                attempt_budget: BACKOFFS.attempt_budget(),
-                ..job_selection::<Greeting>()
+                attempt_budget: H::SCHEDULE.attempt_budget(),
+                ..job_selection::<H::Job>()
             };
             let claimed = self.jobs.claim(vec![selection], 1, instant).await;
             assert_eq!(claimed.len(), 1);
+        }
+
+        /// Runs parcels beside the greetings.
+        fn also_carry_parcels(&mut self) {
+            let (queue, scope) = (Arc::clone(&self.jobs.queue), self.jobs.env.write_scope());
+            let kinds = vec![
+                Registration::new(Arc::clone(&self.greeter)),
+                Registration::new(Arc::new(Porter)),
+            ];
+            *self.runner_mut() = JobRunner::new(queue, scope, now, kinds).expect("runner");
         }
 
         async fn enqueue_greeting(&self) {
@@ -718,6 +739,59 @@ mod tests {
             .expect("a longer wait");
         assert!(!harness.is_due::<Greeting>(after(just_before)).await);
         assert!(harness.is_due::<Greeting>(after(wait)).await);
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn each_kind_waits_its_own_backoff(#[case] backend: Backend) {
+        let mut harness = Harness::new(backend).await;
+        harness.also_carry_parcels();
+        harness.enqueue(parcel()).await;
+        harness.work().await;
+
+        let first = Porter::SCHEDULE.first;
+        assert!(first > FIRST);
+        assert!(!harness.is_due::<Parcel>(after(FIRST)).await);
+        assert!(harness.is_due::<Parcel>(after(first)).await);
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn each_kind_gets_its_own_number_of_attempts(#[case] backend: Backend) {
+        let mut harness = Harness::scripted(backend, failing(FailureClass::Transient)).await;
+        harness.also_carry_parcels();
+        let earlier = before(LEASE * 2);
+        harness.enqueue_at(greeting(), earlier).await;
+        harness.enqueue_at(parcel(), earlier).await;
+        harness.claim_at(earlier).await;
+        harness.claim_kind_at::<Porter>(earlier).await;
+        // Both first claims have lapsed, so each job is now on its second attempt.
+        harness.work().await;
+
+        let mut signals = harness.signals();
+        signals.sort();
+        let parcel_spent = "test.parcel 2 dead_lettered transient".to_owned();
+        assert_eq!(
+            signals,
+            [ended(2, "retried", Some("transient")), parcel_spent]
+        );
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_failure_that_asks_for_a_wait_is_retried_after_it(#[case] backend: Backend) {
+        const ASKED: Duration = Duration::from_secs(5);
+        let failure = Failure::from(FailureClass::Transient).after(ASKED);
+        let harness = Harness::scripted(backend, failing(failure)).await;
+        harness.enqueue_greeting().await;
+        harness.run_one().await;
+
+        assert!(ASKED < FIRST);
+        let just_before = ASKED
+            .checked_sub(Duration::from_secs(1))
+            .expect("a wait of seconds");
+        assert!(!harness.is_due::<Greeting>(after(just_before)).await);
+        assert!(harness.is_due::<Greeting>(after(ASKED)).await);
     }
 
     #[apply(backends)]
@@ -1044,11 +1118,8 @@ mod tests {
     }
 
     #[test]
-    fn jobs_are_retried_on_the_agreed_schedule_within_the_lease() {
+    fn jobs_run_four_at_once_within_a_deadline_shorter_than_the_lease() {
         let seconds = |wait: Duration| wait.as_secs();
-        assert_eq!(seconds(BACKOFFS.first), 30);
-        let rest: Vec<_> = BACKOFFS.rest.iter().copied().map(seconds).collect();
-        assert_eq!(rest, [120, 600, 1800, 7200, 21600]);
         assert_eq!(CONCURRENCY, 4);
         assert_eq!(seconds(DEADLINE), 120);
         assert!(DEADLINE < LEASE);

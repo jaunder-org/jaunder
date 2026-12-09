@@ -8,7 +8,7 @@
 pub mod mail;
 
 mod handler;
-pub use handler::Handler;
+pub use handler::{Backoffs, Handler};
 
 mod runner;
 pub use runner::{JobRunner, JobRunnerGuard, POLL_INTERVAL, Registration};

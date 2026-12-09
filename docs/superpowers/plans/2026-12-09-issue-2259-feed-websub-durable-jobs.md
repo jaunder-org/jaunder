@@ -26,20 +26,22 @@ The work runs in this order:
 
 ## Task outline
 
-- [ ] **Task 1: each kind retries on its own schedule, and a failure can ask for
+- [x] **Task 1: each kind retries on its own schedule, and a failure can ask for
       its retry delay.**
   - Contract:
-    - `Registration::new(handler, schedule: Backoffs)`. The `Backoffs` type and
-      its `attempt_budget` and `after` methods become public in
-      `server::job_queue`.
+    - `Handler::SCHEDULE: Backoffs`, an associated const, so that a handler's
+      registration and its own metrics read one schedule. `Registration::new`
+      takes it from the handler. The `Backoffs` type and its `attempt_budget`
+      and `after` methods become public in `server::job_queue`.
     - The runner fills `Selection.attempt_budget` for each kind from its
       schedule. `give_back` uses the schedule of the claimed job's own kind.
     - `storage::job_queue::Failure` gains `retry_after: Option<Duration>` and an
       `after(delay)` builder. Retrying uses that delay in place of the
       schedule's.
-    - Mail registers with its current `BACKOFFS`.
+    - The mail handlers use mail's current schedule (`job_queue::mail`'s
+      `BACKOFFS`).
   - Verification:
-    - `dev test-local -p server -E 'test(/job_queue::runner/)'`.
+    - `dev test-local -p jaunder -E 'test(/job_queue::/)'`.
     - Two kinds with different schedules each retry and are buried according to
       their own schedule.
     - A requested delay sets `next_attempt_at`.

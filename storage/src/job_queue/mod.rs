@@ -215,6 +215,7 @@ impl FailureClass {
         Failure {
             class: self,
             diagnostic: Some(JobDiagnostic::bounded(&detail.to_string())),
+            retry_after: None,
         }
     }
 }
@@ -254,6 +255,9 @@ impl fmt::Debug for JobDiagnostic {
 pub struct Failure {
     pub class: FailureClass,
     pub diagnostic: Option<JobDiagnostic>,
+    /// How long the remote system asked to be left alone, which the next retry
+    /// waits instead of the kind's backoff. A terminal failure ignores it.
+    pub retry_after: Option<Duration>,
 }
 
 impl From<FailureClass> for Failure {
@@ -261,11 +265,21 @@ impl From<FailureClass> for Failure {
         Self {
             class,
             diagnostic: None,
+            retry_after: None,
         }
     }
 }
 
 impl Failure {
+    /// This failure, retried after `delay` rather than the kind's backoff.
+    #[must_use]
+    pub fn after(self, delay: Duration) -> Self {
+        Self {
+            retry_after: Some(delay),
+            ..self
+        }
+    }
+
     /// Whether another attempt would be pointless.
     #[must_use]
     pub fn is_terminal(&self) -> bool {
