@@ -599,7 +599,7 @@ job runner's poll is one of these workers.
 
 A **Job** (`CONTEXT.md`) is durable work that outlives the request that asked
 for it, stored in the application database
-([durable job queue](adr/drafts/durable-job-queue-in-the-application-database.md)).
+([durable job queue](adr/0286-durable-job-queue-in-the-application-database.md)).
 Outbound password-reset, email-verification and invitation mail are its only
 kinds. The feed worker and `feed_events` are a separate mechanism, and whether
 other work adopts this one is open
