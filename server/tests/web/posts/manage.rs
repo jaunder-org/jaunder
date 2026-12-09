@@ -14,7 +14,7 @@ use web::posts::{
 
 use crate::helpers::{
     confirmed_created_post, create_post_json, create_user_and_session, make_app, post_form,
-    post_json,
+    post_json, take_feed_regenerations,
 };
 
 async fn create_draft(app: Router, cookie: &str, title: &str) -> PostId {
@@ -322,6 +322,61 @@ async fn bulk_management_http_preserves_noops_conflicts_and_atomic_delete(
     let (_, body) = list_managed(app, Some(&cookie), 10).await;
     let page: ManagePostsPage = serde_json::from_str(&body).unwrap();
     assert!(page.posts.is_empty());
+}
+
+// Deleting a published public Post takes it out of its feeds, so the bulk
+// operation enqueues their regeneration with its own mutation.
+#[apply(backends)]
+#[tokio::test]
+async fn bulk_delete_of_a_public_post_enqueues_its_feed_regenerations(#[case] backend: Backend) {
+    let env = backend.setup().await;
+    let app = make_app!(&env, &env.base);
+    let owner = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let cookie = owner.cookie();
+    let (status, body) = create_post_json(
+        app.clone(),
+        PostInputs {
+            publish: Some(true),
+            audience: Some(AudienceSelection {
+                public: true,
+                subscribers: false,
+                named: Vec::new(),
+            }),
+            ..PostInputs::new(parse_post_body("Published"), PostFormat::Markdown)
+        },
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let post_id = confirmed_created_post(&body).post_id;
+    take_feed_regenerations(&env).await;
+    let (_, body) = resolve(
+        app.clone(),
+        &cookie,
+        ManageSelectionIntent::Explicit {
+            post_ids: vec![post_id],
+        },
+    )
+    .await;
+    let snapshot: ManagementSelectionSnapshot = serde_json::from_str(&body).unwrap();
+
+    let (status, body) = execute(
+        app,
+        Some(&cookie),
+        snapshot,
+        BulkManageOperation::Delete {
+            confirmed_count: None,
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let mut expected: Vec<String> =
+        host::feed::affected_feed_urls(&owner.username, std::iter::empty())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+    expected.sort();
+    assert_eq!(take_feed_regenerations(&env).await, expected);
 }
 
 #[apply(backends)]

@@ -3595,7 +3595,7 @@ mod tests {
         let file_path = stored_path(env.base.path(), &media);
         create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user_id,
             parse_post_body(&format!("<img src=\"{}\">", uploaded.value().url)),

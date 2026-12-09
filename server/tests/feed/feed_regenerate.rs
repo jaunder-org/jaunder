@@ -414,11 +414,11 @@ async fn code_quality_rebuild_changes_public_feed_bytes_and_validators_without_d
     assert_eq!(
         env.base
             .pool()
-            .scalar_i64("SELECT COUNT(*) FROM feed_events")
+            .scalar_i64("SELECT COUNT(*) FROM job_queue WHERE kind = 'feed.regenerate'")
             .await
             .unwrap(),
         6,
-        "the bounded pass does not duplicate offline rebuild feed events"
+        "the offline rebuild and the bounded pass each leave one pending regeneration per feed"
     );
 }
 

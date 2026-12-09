@@ -17,7 +17,6 @@ mod posts;
 mod registrar;
 mod session;
 mod site_config;
-mod websub_capturing;
 pub(crate) use http::make_app_macro as make_app;
 
 // `basic_header` is consumed only by `atompub.rs`, so it is not re-exported.
@@ -38,7 +37,7 @@ pub use http::{
     post_server_fn_with_media_ownership_resolver, post_server_fn_with_secure_flag,
     post_server_fn_with_ua, prepare_app,
 };
-pub use job_queue::{assert_nothing_enqueued, enqueued};
+pub use job_queue::{assert_nothing_enqueued, enqueued, take_feed_regenerations};
 pub use posts::{create_post_json, update_post_json};
 pub use registrar::{REGISTERED_SERVER_FN_COUNT, ensure_server_fns_registered};
 pub use session::{
@@ -46,5 +45,3 @@ pub use session::{
     session_cookie, token_from_set_cookie,
 };
 pub use site_config::{delete_site_config, set_public_default_audience, set_site_config};
-// The capturing WebSub client used by `feed_worker.rs`.
-pub use websub_capturing::CapturingWebSubClient;

@@ -27,9 +27,9 @@ use host::atompub::{self, CollectionFeedTitle, Entry, FeedMeta};
 use host::etag;
 use host::metrics::{self, IdempotencyEvent};
 use storage::{
-    AudienceStorage, CollectionCursor, FeedEventStorage, InvalidAudienceTargets, MediaContentLocks,
+    AudienceStorage, CollectionCursor, InvalidAudienceTargets, MediaContentLocks,
     PerformCreationError, PostCreation, PostMediaOwnership, PostRecord, PostStorage, PublishUpdate,
-    SiteConfigStorage, UserConfigStorage, WriteScope,
+    SiteConfigStorage, UserConfigStorage, WriteScope, job_queue::JobQueue,
 };
 use web::auth;
 
@@ -484,7 +484,7 @@ pub async fn member_get(
 pub async fn member_delete(
     services: PostServices,
     Extension(write_scope): Extension<WriteScope>,
-    Extension(feed_events): Extension<Arc<dyn FeedEventStorage>>,
+    Extension(jobs): Extension<Arc<dyn JobQueue>>,
     auth_user: auth::User,
     Path((username, post_id)): Path<(Username, PostId)>,
     headers: HeaderMap,
@@ -500,7 +500,7 @@ pub async fn member_delete(
     let outcome = storage::soft_delete_post(
         &write_scope,
         posts,
-        feed_events,
+        jobs,
         post.post_id,
         auth_user.user_id,
         UtcInstant::now(),
@@ -523,14 +523,13 @@ pub async fn member_delete(
 pub async fn collection_post(
     services: PostServices,
     Extension(write_scope): Extension<WriteScope>,
-    Extension(feed_events): Extension<Arc<dyn FeedEventStorage>>,
+    Extension(jobs): Extension<Arc<dyn JobQueue>>,
     auth_user: auth::User,
     Path(username): Path<Username>,
     headers: HeaderMap,
     body: String,
 ) -> Result<Response, HandlerError> {
     let posts = services.posts();
-    let feed_events = Arc::clone(&feed_events);
     let audiences = services.audiences();
     let user_config = services.user_config();
     let site_config = services.site_config();
@@ -577,7 +576,7 @@ pub async fn collection_post(
         &write_scope,
         services.content_locks(),
         Arc::clone(&posts),
-        Arc::clone(&feed_events),
+        Arc::clone(&jobs),
         services.media_ownership(),
         request_clock,
         PostCreation {
@@ -681,14 +680,13 @@ fn post_entry_response(
 pub async fn member_put(
     services: PostServices,
     Extension(write_scope): Extension<WriteScope>,
-    Extension(feed_events): Extension<Arc<dyn FeedEventStorage>>,
+    Extension(jobs): Extension<Arc<dyn JobQueue>>,
     auth_user: auth::User,
     Path((username, post_id)): Path<(Username, PostId)>,
     headers: HeaderMap,
     body: String,
 ) -> Result<Response, HandlerError> {
     let posts = services.posts();
-    let feed_events = Arc::clone(&feed_events);
     let audiences = services.audiences();
     let user_config = services.user_config();
     let site_config = services.site_config();
@@ -731,7 +729,7 @@ pub async fn member_put(
         &write_scope,
         services.content_locks(),
         Arc::clone(&posts),
-        Arc::clone(&feed_events),
+        Arc::clone(&jobs),
         services.media_ownership(),
         storage::PostUpdate {
             timezone,

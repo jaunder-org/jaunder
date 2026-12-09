@@ -3,7 +3,7 @@
 
 use super::{confirmed_for, fixture_media_content_locks, fixture_post_media_ownership};
 use crate::{
-    FeedEventStorage, PostBookkeepingExpectation, PostFormat, PostStorage, WriteScope,
+    PostBookkeepingExpectation, PostFormat, PostStorage, WriteScope, job_queue::JobQueue,
     perform_post_update_with_media_ownership,
 };
 
@@ -22,14 +22,14 @@ use std::sync::Arc;
 /// If the post cannot be created.
 pub async fn create_post_via_service(
     posts: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     write_scope: WriteScope,
     user_id: UserId,
     body: PostBody,
 ) -> PostId {
     create_via_service(
         posts,
-        feed_events,
+        jobs,
         write_scope,
         user_id,
         body,
@@ -46,12 +46,12 @@ pub async fn create_post_via_service(
 /// If the post cannot be created.
 pub async fn create_draft_via_service(
     posts: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     write_scope: WriteScope,
     user_id: UserId,
     body: PostBody,
 ) -> PostId {
-    create_via_service(posts, feed_events, write_scope, user_id, body, None).await
+    create_via_service(posts, jobs, write_scope, user_id, body, None).await
 }
 
 /// Shared body of the two service-layer creators: everything but `published_at` is
@@ -59,7 +59,7 @@ pub async fn create_draft_via_service(
 /// that one field.
 async fn create_via_service(
     posts: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     write_scope: WriteScope,
     user_id: UserId,
     body: PostBody,
@@ -69,7 +69,7 @@ async fn create_via_service(
         &write_scope,
         &fixture_media_content_locks(),
         posts,
-        feed_events,
+        jobs,
         crate::PostCreation {
             timezone: common::time::PublicationTimezone::utc(),
             user_id,
@@ -101,7 +101,7 @@ async fn create_via_service(
 /// If the update fails.
 pub async fn update_post_body_via_service(
     posts: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     write_scope: WriteScope,
     post_id: PostId,
     editor_user_id: UserId,
@@ -111,7 +111,7 @@ pub async fn update_post_body_via_service(
         &write_scope,
         &fixture_media_content_locks(),
         posts,
-        feed_events,
+        jobs,
         &fixture_post_media_ownership(),
         crate::PostUpdate {
             timezone: None,

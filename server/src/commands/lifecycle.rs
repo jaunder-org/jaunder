@@ -540,24 +540,6 @@ fn database_maintenance(
         .with_passkeys(passkeys, write_scope)
 }
 
-fn feed_worker(
-    posts: Arc<dyn PostStorage>,
-    feed_cache: Arc<dyn FeedCacheStorage>,
-    write_scope: WriteScope,
-    publisher: Arc<PublisherService>,
-    feed_events: Arc<dyn FeedEventStorage>,
-    websub: Arc<dyn crate::websub::WebSubClient>,
-) -> FeedWorker {
-    FeedWorker::new(
-        posts,
-        feed_cache,
-        Arc::new(write_scope),
-        publisher,
-        feed_events,
-        websub,
-    )
-}
-
 /// Registers every kind of job this server runs.
 fn job_runner(
     dependencies: &ServeStorage,
@@ -792,7 +774,7 @@ fn compose_server_router(
     let app = crate::context::with_publisher_extensions(
         app,
         publisher,
-        Arc::clone(&dependencies.feed_events),
+        Arc::clone(&dependencies.job_queue),
         Arc::clone(&dependencies.sessions),
         dependencies.write_scope.clone(),
     );
@@ -846,7 +828,6 @@ async fn install_and_reconcile_system_artifacts(
 
 fn prepare_background_worker_setup_from_dependencies(
     dependencies: &ServeStorage,
-    storage: &StorageArgs,
     backup: BackupRunner,
     job_runner: JobRunner,
     capture: Option<&ServeCapturePaths>,
@@ -864,19 +845,11 @@ fn prepare_background_worker_setup_from_dependencies(
         Arc::clone(&dependencies.dead_letter_queue),
         dependencies.write_scope.clone(),
     );
-    let websub_capture = capture.map(|paths| paths.websub.clone());
-    let feed_interval = poll_interval(websub_capture.is_some(), FEED_POLL_INTERVAL);
-    let feed_worker = feed_worker(
+    let feed_interval = poll_interval(capture.is_some(), FEED_POLL_INTERVAL);
+    let feed_worker = FeedWorker::new(
         Arc::clone(&dependencies.posts),
-        Arc::clone(&dependencies.feed_cache),
+        Arc::clone(&dependencies.job_queue),
         dependencies.write_scope.clone(),
-        publisher_service(
-            storage.storage_path.clone(),
-            Arc::clone(&dependencies.publisher),
-            dependencies.write_scope.clone(),
-        ),
-        Arc::clone(&dependencies.feed_events),
-        crate::websub::default_client(websub_capture),
     );
     BackgroundWorkerSetup {
         maintenance,
@@ -982,7 +955,6 @@ async fn prepare_server_with_trusted_proxies(
     )?;
     let worker_setup = prepare_background_worker_setup_from_dependencies(
         &dependencies,
-        storage,
         backup.clone(),
         job_runner,
         capture,
@@ -1712,15 +1684,13 @@ mod tests {
         let email_verifications = factory.email_verifications();
         let password_resets = factory.password_resets();
         let feed_events = factory.feed_events();
-        let feed_cache = factory.feed_cache();
-        let publisher = factory.publisher();
         let write_scope = factory.write_scope();
         BackgroundWorkerSetup {
             maintenance: DatabaseMaintenance::new(
                 invites,
                 email_verifications,
                 password_resets,
-                Arc::clone(&feed_events),
+                feed_events,
             ),
             backup: BackupRunner::new(
                 backup_site_config,
@@ -1728,18 +1698,7 @@ mod tests {
                 StorageRuntimeConfig::default(),
                 &storage.storage_path,
             ),
-            feed_worker: FeedWorker::new(
-                posts,
-                feed_cache,
-                Arc::new(write_scope.clone()),
-                Arc::new(PublisherService::new(
-                    storage.storage_path.clone(),
-                    publisher,
-                    write_scope,
-                )),
-                feed_events,
-                crate::websub::default_client(None),
-            ),
+            feed_worker: FeedWorker::new(posts, factory.job_queue(), write_scope),
             feed_interval,
             job_runner,
             job_runner_interval,

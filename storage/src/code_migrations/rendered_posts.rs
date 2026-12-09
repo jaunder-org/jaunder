@@ -13,6 +13,8 @@ use host::feed::FeedPath;
 use sqlx::{Encode, Executor, FromRow, Type};
 
 use crate::PostDialect;
+use crate::feed_jobs::FeedRegeneration;
+use crate::job_queue::{JobDialect, StoredJobKey, insert_jobs};
 use crate::posts::media;
 use crate::sql::QueryStorageExt;
 
@@ -30,7 +32,7 @@ pub(crate) struct CurrentPostRendering {
 /// queue-row transaction commits this operation and its queue deletion together.
 pub(super) async fn rebuild_rendered_posts<DB>(conn: &mut DB::Connection) -> sqlx::Result<()>
 where
-    DB: PostDialect,
+    DB: PostDialect + JobDialect,
     CurrentPostRendering: for<'r> FromRow<'r, DB::Row>,
     for<'r> (Username,): FromRow<'r, DB::Row>,
     for<'r> Tag: sqlx::Decode<'r, DB> + Type<DB>,
@@ -41,6 +43,9 @@ where
     for<'q> &'q FeedPath: Encode<'q, DB> + Type<DB>,
     for<'q> UtcInstant: Encode<'q, DB> + Type<DB>,
     for<'q> i64: Encode<'q, DB> + Type<DB>,
+    for<'q> i32: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<StoredJobKey>: Encode<'q, DB>,
+    for<'q> Option<UtcInstant>: Encode<'q, DB>,
     String: Type<DB>,
     for<'q> String: Encode<'q, DB>,
     for<'q> &'q str: Encode<'q, DB> + Type<DB>,
@@ -117,19 +122,15 @@ where
             affected_feeds.extend(host::feed::affected_feed_urls(&username, &tags));
         }
     }
+    // Each affected feed loses its stale cache and is regenerated, and so
+    // announced, by the job runner once the server starts (ADR-0221).
+    let mut regenerations = Vec::with_capacity(affected_feeds.len());
     for path in affected_feeds {
         sqlx::query("DELETE FROM feed_cache WHERE feed_url = $1")
             .bind_storage(&path)
             .execute(&mut *conn)
             .await?;
-        sqlx::query(
-            "INSERT INTO feed_events (feed_url, next_attempt_at, created_at) VALUES ($1, $2, $3)",
-        )
-        .bind_storage(&path)
-        .bind_storage(now)
-        .bind_storage(now)
-        .execute(&mut *conn)
-        .await?;
+        regenerations.push(FeedRegeneration { path }.new_job());
     }
-    Ok(())
+    insert_jobs::<DB>(conn, regenerations, now).await
 }

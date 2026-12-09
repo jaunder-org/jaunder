@@ -4,18 +4,14 @@
 use common::mutation::MutationOutcome;
 use host::error::{self, ErrorClass, ErrorKind, SwallowedSource};
 
-pub(super) fn report_continuation(
-    kind: ErrorKind,
-    class: ErrorClass,
-    context: &'static str,
-    error: &(dyn std::error::Error + 'static),
-) {
-    error::report_swallowed(kind, class, context, SwallowedSource::Error(error));
-}
-
-/// Reports a storage or gate failure the queue's retries recover from.
+/// Reports a storage failure that the next pass recovers from.
 pub(super) fn report_storage(context: &'static str, error: &(dyn std::error::Error + 'static)) {
-    report_continuation(ErrorKind::Storage, ErrorClass::Transient, context, error);
+    error::report_swallowed(
+        ErrorKind::Storage,
+        ErrorClass::Transient,
+        context,
+        SwallowedSource::Error(error),
+    );
 }
 
 /// Converts a mutation outcome into its confirmed value for a feed operation.
@@ -38,7 +34,7 @@ mod tests {
     #[test]
     fn confirmed_mutation_outcome_returns_value() {
         assert_eq!(
-            require_confirmed_mutation(MutationOutcome::Confirmed("confirmed"), "feed-event claim",)
+            require_confirmed_mutation(MutationOutcome::Confirmed("confirmed"), "feed job enqueue")
                 .expect("confirmed outcome"),
             "confirmed"
         );
@@ -48,13 +44,13 @@ mod tests {
     fn indeterminate_mutation_outcome_preserves_operation_message() {
         let error = require_confirmed_mutation(
             MutationOutcome::CommitIndeterminate(()),
-            "feed-event enqueue",
+            "feed job enqueue",
         )
         .expect_err("indeterminate outcome");
 
         assert_eq!(
             error.to_string(),
-            "feed-event enqueue commit acknowledgement was indeterminate"
+            "feed job enqueue commit acknowledgement was indeterminate"
         );
     }
 }

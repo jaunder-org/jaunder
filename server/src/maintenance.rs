@@ -297,7 +297,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&posts),
-                env.feed_events(),
+                env.jobs(),
                 created_at,
                 PostCreation {
                     timezone: common::time::PublicationTimezone::utc(),
@@ -341,7 +341,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&posts),
-            env.feed_events(),
+            env.jobs(),
             "2030-08-31T12:00:00Z".parse().expect("replay instant"),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),

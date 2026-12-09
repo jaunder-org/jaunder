@@ -679,7 +679,7 @@ async fn update_replaces_post_body(#[case] backend: Backend) {
         .seed_post()
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -741,7 +741,7 @@ async fn update_removes_categories_not_in_new_entry(#[case] backend: Backend) {
         .seed_post()
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -791,7 +791,7 @@ async fn update_with_put_returns_200_and_etag(#[case] backend: Backend) {
         .seed_post()
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -855,7 +855,7 @@ async fn empty_entry_returns_400(backend: Backend, #[case] op: EmptyEntryOp) {
                 .seed_post()
                 .seed(
                     std::sync::Arc::clone(&env.posts()),
-                    std::sync::Arc::clone(&env.feed_events()),
+                    std::sync::Arc::clone(&env.jobs()),
                     env.write_scope(),
                 )
                 .await;
@@ -934,7 +934,7 @@ async fn malformed_org_header_update_returns_400_without_mutation(#[case] backen
         .body(parse_post_body("Original body"))
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -982,7 +982,7 @@ async fn metadata_only_org_update_returns_400_without_mutation(#[case] backend: 
         .body(parse_post_body("Original body"))
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -1029,7 +1029,7 @@ async fn mismatched_org_id_returns_400_without_mutation(#[case] backend: Backend
         .body(parse_post_body("Original body"))
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -1414,7 +1414,7 @@ async fn update_with_over_cap_categories_is_rejected(#[case] backend: Backend) {
         .seed_post()
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;

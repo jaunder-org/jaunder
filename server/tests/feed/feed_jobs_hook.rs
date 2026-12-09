@@ -15,29 +15,10 @@ use tower::ServiceExt;
 
 use crate::helpers::{
     atompub, atompub_post_xml, atompub_put_xml, confirmed_created_post, create_post_json,
-    create_user_and_session, make_app, post_form, update_post_json,
+    create_user_and_session, make_app, post_form, take_feed_regenerations, update_post_json,
 };
 use storage::test_support::{Backend, backends, backends_matrix};
 use web::posts::PostInputs;
-
-async fn claim_pending(
-    feed_events: std::sync::Arc<dyn storage::FeedEventStorage>,
-    write_scope: storage::WriteScope,
-) -> Vec<storage::FeedEventRecord> {
-    storage::test_support::confirmed_for(
-        write_scope
-            .run(move |transaction| {
-                Box::pin(async move {
-                    feed_events
-                        .claim_pending_batch(transaction, 100, std::time::Duration::from_hours(24))
-                        .await
-                })
-            })
-            .await
-            .expect("claim batch"),
-        "claim batch acknowledgement",
-    )
-}
 
 fn confirmed_post_id(response: &str) -> i64 {
     i64::from(confirmed_created_post(response).post_id)
@@ -61,22 +42,14 @@ async fn use_public_default(
     );
 }
 
-fn assert_public_atom_paths(
-    events: Vec<storage::FeedEventRecord>,
-    username: &common::username::Username,
-) {
+fn assert_public_atom_paths(paths: &[String], username: &common::username::Username) {
     let tag = "rust".parse().expect("valid Tag");
     let mut expected = host::feed::affected_feed_urls(username, std::iter::once(&tag))
         .into_iter()
         .map(|path| path.to_string())
         .collect::<Vec<_>>();
-    let mut actual = events
-        .into_iter()
-        .map(|event| event.feed_path.to_string())
-        .collect::<Vec<_>>();
     expected.sort_unstable();
-    actual.sort_unstable();
-    assert_eq!(actual, expected);
+    assert_eq!(paths, expected);
 }
 
 fn atom_entry(title: &str, draft: bool) -> String {
@@ -93,9 +66,9 @@ fn atom_entry(title: &str, draft: bool) -> String {
     )
 }
 
-// Creating a published post enqueues the Site and User feeds (3 formats each =
-// 6 rows), plus 2 rows per tag (SiteTag + UserTag) × 3 formats. With no tags
-// that's 6 rows; with two tags it's 6 + 2×2×3 = 18 rows.
+// Creating a published post regenerates the Site and User feeds (3 formats
+// each = 6 feeds), plus 2 feeds per tag (SiteTag + UserTag) × 3 formats. With
+// no tags that's 6 feeds; with two tags it's 6 + 2×2×3 = 18 feeds.
 #[apply(backends_matrix)]
 #[case::no_tags(None::<Vec<String>>, 6)]
 #[case::two_tags(Some(vec!["rust".to_string(), "web".to_string()]), 18)]
@@ -129,12 +102,12 @@ async fn create_published_post_enqueues_expected_feeds(
 
     assert_eq!(status, StatusCode::OK);
 
-    let batch = claim_pending(env.feed_events(), env.write_scope()).await;
+    let batch = take_feed_regenerations(&env).await;
 
     assert_eq!(
         batch.len(),
         expected_rows,
-        "Expected {expected_rows} feed events for published post"
+        "Expected {expected_rows} feed regenerations for published post"
     );
 }
 
@@ -168,8 +141,8 @@ async fn update_with_tag_change_enqueues_old_and_new_tags(#[case] backend: Backe
 
     let post_id = confirmed_post_id(&create_response);
 
-    // Drain initial create events
-    let _initial_batch = claim_pending(env.feed_events(), env.write_scope()).await;
+    // Take the creation's regenerations
+    let _initial_batch = take_feed_regenerations(&env).await;
 
     // Union should be {leptos, rust, web} = 3 tags
     let (status, _) = update_post_json(
@@ -186,13 +159,13 @@ async fn update_with_tag_change_enqueues_old_and_new_tags(#[case] backend: Backe
 
     assert_eq!(status, StatusCode::OK);
 
-    let update_batch = claim_pending(env.feed_events(), env.write_scope()).await;
+    let update_batch = take_feed_regenerations(&env).await;
 
-    // Expected: Site (3) + User (3) + 3 tags × (SiteTag + UserTag) × 3 formats = 6 + 18 = 24 rows
+    // Expected: Site (3) + User (3) + 3 tags × (SiteTag + UserTag) × 3 formats = 6 + 18 = 24 feeds
     assert_eq!(
         update_batch.len(),
         24,
-        "Expected 24 feed events from update with tag change: {update_batch:?}"
+        "Expected 24 feed regenerations from update with tag change: {update_batch:?}"
     );
 }
 
@@ -226,8 +199,8 @@ async fn unpublish_enqueues_site_and_user_and_tag_feeds(#[case] backend: Backend
 
     let post_id = confirmed_post_id(&create_response);
 
-    // Drain initial create events
-    let _initial_batch = claim_pending(env.feed_events(), env.write_scope()).await;
+    // Take the creation's regenerations
+    let _initial_batch = take_feed_regenerations(&env).await;
 
     let unpublish_body = format!("post_id={post_id}");
     let (status, _) = post_form(
@@ -240,13 +213,13 @@ async fn unpublish_enqueues_site_and_user_and_tag_feeds(#[case] backend: Backend
 
     assert_eq!(status, StatusCode::OK);
 
-    let unpublish_batch = claim_pending(env.feed_events(), env.write_scope()).await;
+    let unpublish_batch = take_feed_regenerations(&env).await;
 
-    // Expected: Site (3) + User (3) + 1 tag × (SiteTag + UserTag) × 3 formats = 6 + 6 = 12 rows
+    // Expected: Site (3) + User (3) + 1 tag × (SiteTag + UserTag) × 3 formats = 6 + 6 = 12 feeds
     assert_eq!(
         unpublish_batch.len(),
         12,
-        "Expected 12 feed events from unpublish with 1 tag"
+        "Expected 12 feed regenerations from unpublish with 1 tag"
     );
 }
 
@@ -280,8 +253,8 @@ async fn delete_published_post_enqueues_feeds(#[case] backend: Backend) {
 
     let post_id = confirmed_post_id(&create_response);
 
-    // Drain initial create events
-    let _initial_batch = claim_pending(env.feed_events(), env.write_scope()).await;
+    // Take the creation's regenerations
+    let _initial_batch = take_feed_regenerations(&env).await;
 
     let delete_body = format!("post_id={post_id}");
     let (status, _) = post_form(
@@ -294,13 +267,13 @@ async fn delete_published_post_enqueues_feeds(#[case] backend: Backend) {
 
     assert_eq!(status, StatusCode::OK);
 
-    let delete_batch = claim_pending(env.feed_events(), env.write_scope()).await;
+    let delete_batch = take_feed_regenerations(&env).await;
 
-    // Expected: Site (3) + User (3) + 1 tag × (SiteTag + UserTag) × 3 formats = 6 + 6 = 12 rows
+    // Expected: Site (3) + User (3) + 1 tag × (SiteTag + UserTag) × 3 formats = 6 + 6 = 12 feeds
     assert_eq!(
         delete_batch.len(),
         12,
-        "Expected 12 feed events from deleting published post with 1 tag"
+        "Expected 12 feed regenerations from deleting published post with 1 tag"
     );
 }
 
@@ -333,8 +306,8 @@ async fn delete_draft_post_enqueues_nothing(#[case] backend: Backend) {
 
     let post_id = confirmed_post_id(&create_response);
 
-    // Drain any events from create (drafts still enqueue as per spec)
-    let _initial_batch = claim_pending(env.feed_events(), env.write_scope()).await;
+    // Take any regenerations from the creation
+    let _initial_batch = take_feed_regenerations(&env).await;
 
     let delete_body = format!("post_id={post_id}");
     let (status, _) = post_form(
@@ -347,13 +320,13 @@ async fn delete_draft_post_enqueues_nothing(#[case] backend: Backend) {
 
     assert_eq!(status, StatusCode::OK);
 
-    let delete_batch = claim_pending(env.feed_events(), env.write_scope()).await;
+    let delete_batch = take_feed_regenerations(&env).await;
 
-    // Expected: 0 rows (draft posts don't affect feeds)
+    // Expected: none (draft posts don't affect feeds)
     assert_eq!(
         delete_batch.len(),
         0,
-        "Expected 0 feed events from deleting draft post"
+        "Expected no feed regeneration from deleting draft post"
     );
 }
 
@@ -387,10 +360,7 @@ async fn atompub_publication_transitions_enqueue_expected_feeds(#[case] backend:
         .and_then(|location| location.rsplit('/').next())
         .and_then(|id| id.parse::<i64>().ok())
         .expect("Location should end in the Post id");
-    assert_public_atom_paths(
-        claim_pending(env.feed_events(), env.write_scope()).await,
-        &session.username,
-    );
+    assert_public_atom_paths(&take_feed_regenerations(&env).await, &session.username);
 
     let suffix = format!("posts/{post_id}");
     let response = app
@@ -403,10 +373,7 @@ async fn atompub_publication_transitions_enqueue_expected_feeds(#[case] backend:
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_public_atom_paths(
-        claim_pending(env.feed_events(), env.write_scope()).await,
-        &session.username,
-    );
+    assert_public_atom_paths(&take_feed_regenerations(&env).await, &session.username);
 
     let response = app
         .oneshot(atompub_put_xml(
@@ -417,10 +384,7 @@ async fn atompub_publication_transitions_enqueue_expected_feeds(#[case] backend:
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_public_atom_paths(
-        claim_pending(env.feed_events(), env.write_scope()).await,
-        &session.username,
-    );
+    assert_public_atom_paths(&take_feed_regenerations(&env).await, &session.username);
 }
 
 #[apply(backends_matrix)]
@@ -459,17 +423,17 @@ async fn atompub_delete_enqueues_only_for_public_posts(
         .and_then(|location| location.rsplit('/').next())
         .and_then(|id| id.parse::<i64>().ok())
         .expect("Location should end in the Post id");
-    let _creation_events = claim_pending(env.feed_events(), env.write_scope()).await;
+    let _creation = take_feed_regenerations(&env).await;
 
     let request = atompub(&session, Method::DELETE, &format!("posts/{post_id}"))
         .body(Body::empty())
         .expect("DELETE request");
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let events = claim_pending(env.feed_events(), env.write_scope()).await;
+    let paths = take_feed_regenerations(&env).await;
     if expected_rows == 0 {
-        assert!(events.is_empty());
+        assert!(paths.is_empty());
     } else {
-        assert_public_atom_paths(events, &session.username);
+        assert_public_atom_paths(&paths, &session.username);
     }
 }

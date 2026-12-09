@@ -221,12 +221,12 @@ pub fn with_theme_media_extensions(
 pub fn with_publisher_extensions(
     app: Router,
     publisher: Arc<crate::publisher::PublisherService>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     sessions: Arc<dyn SessionStorage>,
     write_scope: WriteScope,
 ) -> Router {
     app.layer(axum::Extension(publisher))
-        .layer(axum::Extension(feed_events))
+        .layer(axum::Extension(jobs))
         .layer(axum::Extension(sessions))
         .layer(axum::Extension(write_scope))
 }

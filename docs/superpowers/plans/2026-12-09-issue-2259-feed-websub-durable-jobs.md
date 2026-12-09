@@ -94,7 +94,7 @@ The work runs in this order:
       schedule, and `no_hub` only when the hub was removed between regeneration
       and publication.
 
-- [ ] **Task 3a: every producer enqueues feed jobs, and the old drain is
+- [x] **Task 3a: every producer enqueues feed jobs, and the old drain is
       removed.**
   - Contract:
     - A crate-private

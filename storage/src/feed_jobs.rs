@@ -77,6 +77,15 @@ pub async fn enqueue_regenerations(
     jobs.enqueue_many(transaction, regenerations, now).await
 }
 
+/// The database failure behind a failed enqueue, for a producer whose own error
+/// carries a database error. An enqueue holds no claim, so it has none to lose.
+pub(crate) fn enqueue_failure(error: JobError) -> sqlx::Error {
+    match error {
+        JobError::Db(error) => error,
+        JobError::ClaimLost => unreachable!("an enqueue holds no claim to lose"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

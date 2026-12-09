@@ -604,6 +604,13 @@ impl TestEnv {
         self.factory.feed_events()
     }
 
+    /// Mints the background job queue's producer handle, as a producer receives
+    /// it, for this test's backend.
+    #[must_use]
+    pub fn jobs(&self) -> Arc<dyn JobQueue> {
+        self.factory.job_queue()
+    }
+
     /// Mints the whole background job queue for this test's backend.
     #[must_use]
     pub fn job_queue(&self) -> Arc<dyn WholeJobQueue> {

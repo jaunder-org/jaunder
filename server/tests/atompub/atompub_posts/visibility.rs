@@ -308,7 +308,7 @@ async fn update_preserves_non_public_targeting(#[case] backend: Backend) {
         .audiences(vec![common::visibility::AudienceTarget::Subscribers])
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -404,7 +404,7 @@ async fn member_get_serves_owner_non_public_post(#[case] backend: Backend) {
         .seed_post()
         .body(parse_post_body("Secret body"))
         .audiences(vec![common::visibility::AudienceTarget::Subscribers])
-        .seed(env.posts(), env.feed_events(), env.write_scope())
+        .seed(env.posts(), env.jobs(), env.write_scope())
         .await;
 
     let app = make_app!(&env, base);

@@ -80,7 +80,7 @@ use thiserror::Error;
 
 use crate::WriteTransaction;
 
-pub(crate) use store::{JobDialect, JobStore};
+pub(crate) use store::{JobDialect, JobStore, insert_jobs};
 
 /// Work that can be stored and run later.
 pub trait Job: Serialize + DeserializeOwned + Send + Sync + 'static {

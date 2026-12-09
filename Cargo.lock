@@ -2342,7 +2342,6 @@ name = "jaunder"
 version = "1.0.0"
 dependencies = [
  "anyhow",
- "application",
  "argon2",
  "async-trait",
  "axum",

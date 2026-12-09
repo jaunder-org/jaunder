@@ -420,39 +420,61 @@ where
         now: UtcInstant,
     ) -> Result<(), JobError> {
         let connection = DB::write_connection(transaction)?;
-        // One statement may not touch a row twice, so the later of two jobs
-        // with one key is kept. Keyed jobs go in (kind, key) order, so that two
-        // batches sharing keys do not each wait for the other.
-        let mut unkeyed = Vec::new();
-        let mut keyed = BTreeMap::new();
-        for job in jobs {
-            match job.key.clone() {
-                Some(key) => {
-                    keyed.insert((job.kind.clone(), key), job);
-                }
-                None => unkeyed.push(job),
-            }
-        }
-        let jobs: Vec<NewJob> = keyed.into_values().chain(unkeyed).collect();
-        for jobs in jobs.chunks(SET_OPERATION_BIND_BATCH) {
-            let mut query = QueryBuilder::<DB>::new(
-                "INSERT INTO job_queue (kind, payload_version, payload, job_key, expires_at, \
-                 next_attempt_at, created_at) ",
-            );
-            query.push_values(jobs, |mut row, job| {
-                row.push_storage_bind(job.kind.clone())
-                    .push_storage_bind(job.version)
-                    .push_storage_bind(job.payload.clone())
-                    .push_storage_bind(job.key.clone())
-                    .push_storage_bind(job.expires_at)
-                    .push_storage_bind(now)
-                    .push_storage_bind(now);
-            });
-            query.push(REPLACE_PENDING);
-            query.build().execute(&mut *connection).await?;
-        }
+        insert_jobs::<DB>(connection, jobs, now).await?;
         Ok(())
     }
+}
+
+/// Enqueues `jobs`, due at `now`, on a connection whose transaction the caller
+/// owns. [`JobQueue::enqueue_many`] and the offline code migrations, which hold
+/// a bare connection rather than a [`WriteTransaction`], share it.
+pub(crate) async fn insert_jobs<DB>(
+    connection: &mut DB::Connection,
+    jobs: Vec<NewJob>,
+    now: UtcInstant,
+) -> sqlx::Result<()>
+where
+    DB: JobDialect,
+    for<'q> String: Encode<'q, DB> + Type<DB>,
+    for<'q> i32: Encode<'q, DB> + Type<DB>,
+    for<'q> UtcInstant: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<StoredJobKey>: Encode<'q, DB>,
+    for<'q> Option<UtcInstant>: Encode<'q, DB>,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: sqlx::IntoArguments<DB>,
+{
+    // One statement may not touch a row twice, so the later of two jobs with
+    // one key is kept. Keyed jobs go in (kind, key) order, so that two batches
+    // sharing keys do not each wait for the other.
+    let mut unkeyed = Vec::new();
+    let mut keyed = BTreeMap::new();
+    for job in jobs {
+        match job.key.clone() {
+            Some(key) => {
+                keyed.insert((job.kind.clone(), key), job);
+            }
+            None => unkeyed.push(job),
+        }
+    }
+    let jobs: Vec<NewJob> = keyed.into_values().chain(unkeyed).collect();
+    for jobs in jobs.chunks(SET_OPERATION_BIND_BATCH) {
+        let mut query = QueryBuilder::<DB>::new(
+            "INSERT INTO job_queue (kind, payload_version, payload, job_key, expires_at, \
+             next_attempt_at, created_at) ",
+        );
+        query.push_values(jobs, |mut row, job| {
+            row.push_storage_bind(job.kind.clone())
+                .push_storage_bind(job.version)
+                .push_storage_bind(job.payload.clone())
+                .push_storage_bind(job.key.clone())
+                .push_storage_bind(job.expires_at)
+                .push_storage_bind(now)
+                .push_storage_bind(now);
+        });
+        query.push(REPLACE_PENDING);
+        query.build().execute(&mut *connection).await?;
+    }
+    Ok(())
 }
 
 #[async_trait]

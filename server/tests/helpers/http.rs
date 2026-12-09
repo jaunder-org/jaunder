@@ -513,7 +513,7 @@ macro_rules! make_app {
             .layer(axum::Extension(media))
             .layer(axum::Extension(feed_cache))
             .layer(axum::Extension(publisher_service))
-            .layer(axum::Extension(feed_events))
+            .layer(axum::Extension(jobs))
             .layer(axum::Extension(sessions))
             .layer(axum::Extension(auth_write_scope));
             jaunder::create_router(app, &instance_id, $secure_cookies, false)

@@ -49,7 +49,7 @@ async fn collection_lists_user_posts(#[case] backend: Backend) {
         .title(parse_post_title("Hello Title One"))
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -59,7 +59,7 @@ async fn collection_lists_user_posts(#[case] backend: Backend) {
         .title(parse_post_title("Hello Title Two"))
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -116,7 +116,7 @@ async fn collection_paging_emits_next_link(#[case] backend: Backend) {
             .seed_post()
             .seed(
                 std::sync::Arc::clone(&env.posts()),
-                std::sync::Arc::clone(&env.feed_events()),
+                std::sync::Arc::clone(&env.jobs()),
                 env.write_scope(),
             )
             .await;
@@ -288,7 +288,7 @@ async fn collection_entries_advertise_member_etags_across_pages(#[case] backend:
     for _ in 0..2 {
         session
             .seed_post()
-            .seed(env.posts(), env.feed_events(), env.write_scope())
+            .seed(env.posts(), env.jobs(), env.write_scope())
             .await;
     }
     let app = make_app!(&env, base);
@@ -431,7 +431,7 @@ async fn collection_clamps_out_of_range_limit(#[case] backend: Backend) {
             .seed_post()
             .seed(
                 std::sync::Arc::clone(&env.posts()),
-                std::sync::Arc::clone(&env.feed_events()),
+                std::sync::Arc::clone(&env.jobs()),
                 env.write_scope(),
             )
             .await;
@@ -502,7 +502,7 @@ async fn collection_cursor_validation(
             .seed_post()
             .seed(
                 std::sync::Arc::clone(&env.posts()),
-                std::sync::Arc::clone(&env.feed_events()),
+                std::sync::Arc::clone(&env.jobs()),
                 env.write_scope(),
             )
             .await;

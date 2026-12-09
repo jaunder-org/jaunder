@@ -322,7 +322,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             update_input(
                 draft,
@@ -353,7 +353,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             update_input(
                 draft,
@@ -378,7 +378,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             update_input(
                 draft,
@@ -403,7 +403,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             update_input(draft, alice, &title, &p, PublishUpdate::Unpublish),
         )
@@ -423,7 +423,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             update_input(
                 draft2,
@@ -1482,7 +1482,7 @@ async fn create_rendered_post_does_not_persist_derived_summary_or_revision(
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             RenderedPostContent {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -1529,7 +1529,7 @@ async fn create_rendered_post_does_not_persist_derived_summary_or_revision(
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
@@ -1582,7 +1582,7 @@ async fn create_rendered_post_org_renders_and_stores(#[case] backend: Backend) {
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             RenderedPostContent {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -1642,7 +1642,7 @@ async fn create_rendered_post_slug_conflict_returns_storage_error(#[case] backen
         &env.write_scope(),
         &storage::test_support::fixture_media_content_locks(),
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         RenderedPostContent {
             timezone: common::time::PublicationTimezone::utc(),
             user_id,
@@ -1792,7 +1792,7 @@ async fn perform_post_update_markdown_renders_and_updates(#[case] backend: Backe
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
@@ -1847,7 +1847,7 @@ async fn perform_post_update_org_renders_and_updates(#[case] backend: Backend) {
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,

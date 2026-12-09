@@ -16,8 +16,8 @@ use {
     leptos::prelude::*,
     std::sync::Arc,
     storage::{
-        self, AudienceStorage, FeedEventStorage, ManagedPostRecord, PostManagementRequest,
-        PostSelectionIntent, PostStorage, ResolvePostSelectionError, WriteScope,
+        self, AudienceStorage, ManagedPostRecord, PostManagementRequest, PostSelectionIntent,
+        PostStorage, ResolvePostSelectionError, WriteScope, job_queue::JobQueue,
     },
 };
 
@@ -360,7 +360,7 @@ pub(super) async fn execute_management_operation_impl(
     let outcome = storage::perform_bulk_post_mutation(
         &expect_context::<WriteScope>(),
         expect_context::<Arc<dyn PostStorage>>(),
-        expect_context::<Arc<dyn FeedEventStorage>>(),
+        expect_context::<Arc<dyn JobQueue>>(),
         auth.user_id,
         snapshot,
         operation,
