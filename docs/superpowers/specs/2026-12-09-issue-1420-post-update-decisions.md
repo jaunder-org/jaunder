@@ -69,8 +69,7 @@ no sqlx, I/O or async.
     set.
   - `published_at` is kept, set, or cleared, with the request clock used for a
     draft published now.
-  - The timezone is kept unless the input names one, which is bound as given
-    (`COALESCE`), as today.
+  - The timezone is kept, or set when the input names a different zone.
   - The plan also carries the search text from the final slug, the tag diff, the
     audience replacement (`None` keeps the current set), and the media lock set.
 - **`update_scalar_is_noop` and `update_expectation_error` move into the
@@ -84,7 +83,8 @@ no sqlx, I/O or async.
 `update_post(tx, post_id, editor, input, local_media)`. It replaces both of
 today's methods. Tests pass `ProvenLocalMediaRefs::default()`.
 
-`PostStore<DB>` implements it once, in this order:
+`PostStore<DB>` implements it once, in `storage/src/posts/update.rs` beside the
+decision module, in this order:
 
 1. Read the owner and deletion columns under lock, as an optional row
    (`LIFECYCLE_STATE_SQL`, shared with publish/unpublish/delete).
@@ -96,8 +96,9 @@ today's methods. Tests pass `ProvenLocalMediaRefs::default()`.
    2. capture the revision (`capture_complete_post_revision::<DB>`);
    3. one `UPDATE` that applies keep-or-set binds and decides nothing, plus a
       separate `published_at` write only when the plan changes it;
-   4. `replace_post_audiences::<DB>`, the existing tag statements, and
-      `replace_post_media::<DB>`;
+   4. `replace_post_audiences::<DB>`, the tag statements (one
+      `apply_post_tag_diff` helper, which `set_post_tags` on both backends now
+      shares), and `replace_post_media::<DB>`;
    5. `materialize_proven_local_media`.
 6. Re-read the record.
 
@@ -186,8 +187,9 @@ Proof to run:
   - feed-enqueue rollback;
   - commit-indeterminate mapping.
 - `rg` finds no `perform_post_update\b`, `PostPublicationClear`,
-  `update_post_with_proven_local_media` or `PostDialect::update_post`, and no
-  `CASE`/`COALESCE` deciding slug, `published_at` or timezone in the update SQL.
+  `update_post_with_proven_local_media` or `PostDialect::update_post`. The
+  update SQL decides nothing: `COALESCE($n, column)` only keeps a column the
+  plan leaves unbound.
 - `dev check` is green, including coverage and CRAP.
 
 Deliverables to commit:
@@ -196,7 +198,7 @@ Deliverables to commit:
 - the generic shell;
 - the migrated tests;
 - the `docs/ARCHITECTURE.md` slug-freeze pointer (line ~1174) and the update
-  descriptions near lines 959 and 1075, retargeted.
+  description near line 959, retargeted (line 1075 stays accurate).
 
 The report is a comment on #1420, not a committed file. It covers:
 
@@ -208,14 +210,14 @@ The report is a comment on #1420, not a committed file. It covers:
 - ADR-0016 (no new dependencies; unchanged);
 - before/after non-blank, non-comment production line counts (test modules
   excluded) for `storage/src/{sqlite,postgres}/posts.rs`,
-  `storage/src/posts/{lifecycle,models,store,update_decision}.rs` and
-  `storage/src/post_service.rs`.
+  `storage/src/posts/{lifecycle,models,store,tags,update,update_decision}.rs`
+  and `storage/src/post_service.rs`.
 
 ## Boundaries
 
 - Only Post update. Create, publish, unpublish, delete, bulk mutations and
-  `create_rendered_post` are unchanged. They may share the publish-transition
-  function only if their behavior does not change.
+  `create_rendered_post` are unchanged. `set_post_tags` shares the tag-diff
+  statements through one helper, with identical SQL.
 - No schema, wire, error-mapping or observable behavior change on either
   transport or backend.
 - No new crate, ADR or dependency. Whether the shape spreads is #2218's

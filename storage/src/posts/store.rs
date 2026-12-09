@@ -38,6 +38,7 @@ use crate::posts::search::{PostMutationVersion, PostSearchBackfillCandidate};
 use crate::posts::syndication::{self, FeedAffectingPostTags, GoLivePost};
 use crate::posts::tags;
 use crate::posts::tags::{PostTag, TagRecord};
+use crate::posts::update;
 use crate::posts::visibility;
 use crate::sql::{Exists, QueryBuilderStorageExt, QueryStorageExt, RowCount};
 use crate::write_scope::WriteTransaction;
@@ -1778,7 +1779,7 @@ where
         input: &UpdatePostInput,
         local_media: &ProvenLocalMediaRefs,
     ) -> Result<PostMutation, UpdatePostError> {
-        lifecycle::update_post::<DB>(transaction, post_id, editor_user_id, input, local_media).await
+        update::update_post::<DB>(transaction, post_id, editor_user_id, input, local_media).await
     }
 
     #[tracing::instrument(

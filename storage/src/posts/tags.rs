@@ -130,8 +130,10 @@ pub(crate) const DELETE_POST_TAG_BY_SLUG: &str = "DELETE FROM post_tags
 /// The slug-level difference between a post's existing tags and a desired set
 /// of display tokens, as computed by [`post_tag_diff`].
 ///
-/// Borrows from both inputs. Applied by `set_post_tags` inside its transaction;
-/// no caller performs the writes itself (#771).
+/// Borrows from both inputs. Applied by [`apply_post_tag_diff`] inside the
+/// caller's transaction (`set_post_tags`, Post update); no caller performs the
+/// writes itself (#771).
+#[derive(Default)]
 pub(crate) struct PostTagDiff<'a> {
     /// Labels to add (their slug is not already present on the post).
     ///

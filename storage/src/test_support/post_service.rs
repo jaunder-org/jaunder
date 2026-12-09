@@ -2,7 +2,10 @@
 //! rendering/extraction paths; raw storage-layer post inputs belong in [`super::posts`].
 
 use super::{confirmed_for, fixture_media_content_locks, fixture_post_media_ownership};
-use crate::{FeedEventStorage, PostBookkeepingExpectation, PostFormat, PostStorage, WriteScope};
+use crate::{
+    FeedEventStorage, PostBookkeepingExpectation, PostFormat, PostStorage, WriteScope,
+    perform_post_update_with_media_ownership,
+};
 
 use common::ids::{PostId, UserId};
 use common::post_body::PostBody;
@@ -104,7 +107,7 @@ pub async fn update_post_body_via_service(
     editor_user_id: UserId,
     body: PostBody,
 ) {
-    let outcome = crate::perform_post_update_with_media_ownership(
+    let outcome = perform_post_update_with_media_ownership(
         &write_scope,
         &fixture_media_content_locks(),
         posts,

@@ -1,6 +1,6 @@
 //! Post update's decisions, made over the state read under the Post's write lock.
 //!
-//! The storage shell ([`super::lifecycle::update_post`]) reads the locked Post,
+//! The storage shell ([`super::update::update_post`]) reads the locked Post,
 //! asks these functions what the update means, and performs only what the
 //! returned plan names. Nothing here performs I/O or awaits, so every rule an
 //! update applies (ownership, bookkeeping expectations, no-op detection, the
@@ -16,11 +16,10 @@ use common::media::{
 };
 use common::post_search::post_search_projection;
 use common::slug::Slug;
-use common::time::UtcInstant;
+use common::time::{PublicationTimezone, UtcInstant};
 use common::visibility::{AudienceTarget, TargetKind};
 use host::etag;
 
-use crate::posts::errors::UpdatePostError;
 use crate::posts::media::media_lock_set;
 use crate::posts::models::{PostRecord, PublishUpdate, UpdatePostInput};
 use crate::posts::search::StoredPostSearchText;
@@ -46,17 +45,6 @@ pub(crate) enum UpdateRejection {
     Unauthorized,
     BookkeepingMismatch,
     StaleContent,
-}
-
-impl From<UpdateRejection> for UpdatePostError {
-    fn from(rejection: UpdateRejection) -> Self {
-        match rejection {
-            UpdateRejection::NotFound => Self::NotFound,
-            UpdateRejection::Unauthorized => Self::Unauthorized,
-            UpdateRejection::BookkeepingMismatch => Self::BookkeepingMismatch,
-            UpdateRejection::StaleContent => Self::StaleContent,
-        }
-    }
 }
 
 /// Decides from the locked owner and deletion columns alone whether `editor`
@@ -104,6 +92,8 @@ pub(crate) struct PostUpdatePlan<'a> {
     /// (ADR-0130).
     pub(crate) slug: Option<&'a Slug>,
     pub(crate) published_at: PublishedAtChange,
+    /// `None` keeps the editing zone; a zone is set only when it differs.
+    pub(crate) timezone: Option<&'a PublicationTimezone>,
     pub(crate) search_text: StoredPostSearchText,
     /// `None` keeps the stored audiences.
     pub(crate) audiences: Option<&'a [AudienceTarget]>,
@@ -123,7 +113,7 @@ pub(crate) enum PublishedAtChange {
 }
 
 /// The publication instant an update leaves, given the stored one.
-pub(crate) fn published_at_after(
+fn published_at_after(
     current: Option<UtcInstant>,
     publish: PublishUpdate,
     request_clock: UtcInstant,
@@ -149,20 +139,19 @@ pub(crate) fn decide_post_update<'a>(
     let final_slug = slug.unwrap_or(&record.slug);
     check_expectations(locked, input, final_slug, published_at)?;
 
-    let tags = match input.tags.as_deref() {
-        Some(desired) => post_tag_diff(&record.tags, desired),
-        None => PostTagDiff {
-            to_add: Vec::new(),
-            to_remove: Vec::new(),
-        },
-    };
+    let tags = input
+        .tags
+        .as_deref()
+        .map(|desired| post_tag_diff(&record.tags, desired))
+        .unwrap_or_default();
+    let timezone = input
+        .timezone
+        .as_ref()
+        .filter(|zone| *zone != &record.timezone);
     let desired_media: BTreeSet<MediaRefRow> =
         input.rendered.media().iter().map(media_row).collect();
     let old_media: BTreeSet<MediaRefRow> = locked.media.iter().cloned().collect();
-    let unchanged = input
-        .timezone
-        .as_ref()
-        .is_none_or(|zone| zone == &record.timezone)
+    let unchanged = timezone.is_none()
         && record.title.as_ref() == input.rendered.title()
         && slug.is_none_or(|slug| slug == &record.slug)
         && record.body == *input.rendered.body()
@@ -199,6 +188,7 @@ pub(crate) fn decide_post_update<'a>(
         } else {
             PublishedAtChange::Write(published_at)
         },
+        timezone,
         search_text: post_search_projection(input.rendered.title(), final_slug).into(),
         audiences: input.audiences.as_deref(),
         tags,
@@ -279,10 +269,9 @@ mod tests {
     use common::ids::{PostId, TagId};
     use common::render::PostFormat;
     use common::test_support::{
-        parse_post_body, parse_post_summary, parse_slug, parse_tag_label, parse_username,
-        parse_utc_instant,
+        parse_post_body, parse_post_summary, parse_post_title, parse_slug, parse_tag_label,
+        parse_username, parse_utc_instant,
     };
-    use common::time::PublicationTimezone;
     use host::render::{PostRenderOutput, render_post_scoped};
 
     const POST: i64 = 7;
@@ -467,9 +456,27 @@ mod tests {
         let mut audiences = unpublish();
         audiences.audiences = Some(vec![AudienceTarget::Subscribers]);
         let publish = input(BODY, PublishUpdate::Publish { at: None });
+        let mut title = unpublish();
+        title.rendered = render_post_scoped(
+            PostId::from(POST),
+            Some(parse_post_title("A title")),
+            parse_post_body(BODY),
+            PostFormat::Markdown,
+        )
+        .unwrap();
+        let mut format = unpublish();
+        format.rendered = render_post_scoped(
+            PostId::from(POST),
+            None,
+            parse_post_body(BODY),
+            PostFormat::Org,
+        )
+        .unwrap();
 
         for (field, request) in [
             ("body", body),
+            ("title", title),
+            ("format", format),
             ("summary", summary),
             ("timezone", zone),
             ("slug", slug),
@@ -486,6 +493,19 @@ mod tests {
             !is_unchanged(&draft, &media_rows(&image_body("old.png")), &unpublish()),
             "media change ignored"
         );
+    }
+
+    #[test]
+    fn timezone_is_set_only_when_it_differs() {
+        let draft = stored(BODY, None);
+        let mut same = input("Changed.", PublishUpdate::Unpublish);
+        same.timezone = Some(PublicationTimezone::utc());
+        assert_eq!(plan(&draft, &[], &same).timezone, None);
+
+        let other: PublicationTimezone = "America/New_York".parse().unwrap();
+        let mut changed = input("Changed.", PublishUpdate::Unpublish);
+        changed.timezone = Some(other.clone());
+        assert_eq!(plan(&draft, &[], &changed).timezone, Some(&other));
     }
 
     #[test]
@@ -654,7 +674,7 @@ mod tests {
     fn a_stale_content_validator_is_refused() {
         let published = stored(BODY, Some(earlier()));
         let mut request = input("Changed.", PublishUpdate::Publish { at: None });
-        request.expectations.content_etag = Some(host::etag::sha256_of(b"stale"));
+        request.expectations.content_etag = Some(etag::sha256_of(b"stale"));
         assert_eq!(
             decide(&published, &[], &request).err(),
             Some(UpdateRejection::StaleContent)
