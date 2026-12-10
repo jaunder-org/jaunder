@@ -1,8 +1,11 @@
 //! Service-layer post creation and update fixtures. These helpers exercise production
 //! rendering/extraction paths; raw storage-layer post inputs belong in [`super::posts`].
 
-use super::{confirmed_for, fixture_media_content_locks};
-use crate::{FeedEventStorage, PostBookkeepingExpectation, PostFormat, PostStorage, WriteScope};
+use super::{confirmed_for, fixture_media_content_locks, fixture_post_media_ownership};
+use crate::{
+    FeedEventStorage, PostBookkeepingExpectation, PostFormat, PostStorage, WriteScope,
+    perform_post_update_with_media_ownership,
+};
 
 use common::ids::{PostId, UserId};
 use common::post_body::PostBody;
@@ -87,7 +90,8 @@ async fn create_via_service(
     .expect("post creation via the service path should succeed");
     confirmed_for(outcome, "post creation fixture").post_id
 }
-/// Edits a post's body through [`perform_post_update`](crate::perform_post_update) —
+/// Edits a post's body through
+/// [`perform_post_update_with_media_ownership`](crate::perform_post_update_with_media_ownership) —
 /// the service-layer twin of [`create_post_via_service`], so an edit's re-render and
 /// re-extraction run exactly as the product runs them. Publication state is left
 /// as-is.
@@ -103,11 +107,12 @@ pub async fn update_post_body_via_service(
     editor_user_id: UserId,
     body: PostBody,
 ) {
-    let outcome = crate::perform_post_update(
+    let outcome = perform_post_update_with_media_ownership(
         &write_scope,
         &fixture_media_content_locks(),
         posts,
         feed_events,
+        &fixture_post_media_ownership(),
         crate::PostUpdate {
             timezone: None,
             post_id,

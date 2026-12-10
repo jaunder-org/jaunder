@@ -611,6 +611,7 @@ impl UpdateRawPost {
 #[cfg(test)]
 mod tests {
     use super::{SeedPost, SeedRawPost, UpdateRawPost, confirmed_for, create_posts_confirmed};
+    use crate::ProvenLocalMediaRefs;
     use crate::posts::{errors::CreatePostError, models::PostFormat};
     use crate::test_support::{Backend, SeedUser, backends, backends_matrix};
 
@@ -892,7 +893,13 @@ mod tests {
         let posts = env.posts();
         let outcome = env
             .write_scope()
-            .run(move |tx| Box::pin(async move { posts.update_post(tx, id, author, &input).await }))
+            .run(move |tx| {
+                Box::pin(async move {
+                    posts
+                        .update_post(tx, id, author, &input, &ProvenLocalMediaRefs::default())
+                        .await
+                })
+            })
             .await
             .unwrap();
         confirmed_for(outcome, "Org fixture update");

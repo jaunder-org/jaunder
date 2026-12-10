@@ -41,8 +41,8 @@ use jaunder::commands::{
 };
 use sqlx::{postgres::PgPoolOptions, sqlite::SqlitePoolOptions};
 use storage::{
-    BackupError, BackupManifest, BackupMode, OperatorStatus, ThemeAssetManager, ThemeOwner,
-    job_queue::FailureClass, open_database, open_existing_database,
+    BackupError, BackupManifest, BackupMode, OperatorStatus, ProvenLocalMediaRefs,
+    ThemeAssetManager, ThemeOwner, job_queue::FailureClass, open_database, open_existing_database,
     open_existing_database_with_observer,
 };
 use tempfile::TempDir;
@@ -2701,7 +2701,13 @@ async fn seed_backup_revision(
             .run(move |transaction| {
                 Box::pin(async move {
                     posts
-                        .update_post(transaction, post_id, author, &input)
+                        .update_post(
+                            transaction,
+                            post_id,
+                            author,
+                            &input,
+                            &ProvenLocalMediaRefs::default(),
+                        )
                         .await
                 })
             })

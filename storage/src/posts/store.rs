@@ -38,6 +38,7 @@ use crate::posts::search::{PostMutationVersion, PostSearchBackfillCandidate};
 use crate::posts::syndication::{self, FeedAffectingPostTags, GoLivePost};
 use crate::posts::tags;
 use crate::posts::tags::{PostTag, TagRecord};
+use crate::posts::update;
 use crate::posts::visibility;
 use crate::sql::{Exists, QueryBuilderStorageExt, QueryStorageExt, RowCount};
 use crate::write_scope::WriteTransaction;
@@ -325,23 +326,15 @@ pub trait PostStorage: Send + Sync {
         now: UtcInstant,
     ) -> Result<Option<PostRecord>>;
 
-    /// Updates a post and creates a new revision.
+    /// Updates a post, captures its prior state as a revision, and materializes
+    /// its editor's resolver-proven local media records within the same
+    /// transaction. A request that restates the stored Post writes nothing.
     ///
     /// # Errors
     ///
     /// Returns [`UpdatePostError::NotFound`] if the post doesn't exist, or
     /// [`UpdatePostError::Unauthorized`] if the editor isn't the owner.
     async fn update_post(
-        &self,
-        transaction: &mut WriteTransaction,
-        post_id: PostId,
-        editor_user_id: UserId,
-        input: &UpdatePostInput,
-    ) -> Result<PostMutation, UpdatePostError>;
-
-    /// Updates a post and materializes its editor's resolver-proven local media
-    /// records within the same transaction.
-    async fn update_post_with_proven_local_media(
         &self,
         transaction: &mut WriteTransaction,
         post_id: PostId,
@@ -598,9 +591,10 @@ pub trait PostStorage: Send + Sync {
 /// locking/media serialization. Shared lifecycle policy and portable SQL stay
 /// on this module rather than being copied into both dialects.
 ///
-/// The transaction-bearing update and tag mutations remain monomorphised per
-/// backend because their transaction/locking shapes diverge (ADR-0019,
-/// ADR-0021). Everything else is shared on [`PostStore`].
+/// Tag mutations remain monomorphised per backend because their
+/// transaction/locking shapes diverge (ADR-0019, ADR-0021). Post update is
+/// shared: it locks through [`Self::LIFECYCLE_STATE_SQL`] and
+/// [`Self::lock_media_references`]. Everything else is shared on [`PostStore`].
 #[async_trait]
 pub trait PostDialect: Backend {
     /// Atomic reservation outside a content write. `SQLite` uses a one-row
@@ -732,15 +726,6 @@ pub trait PostDialect: Backend {
 
     /// Deletes every `post_media` row for a post. Bind order: `post_id`.
     const DELETE_POST_MEDIA: &'static str;
-
-    /// Updates a post and records a revision, returning locked old/new mutation
-    /// evidence for its owning transaction.
-    async fn update_post(
-        transaction: &mut WriteTransaction,
-        post_id: PostId,
-        editor_user_id: UserId,
-        input: &UpdatePostInput,
-    ) -> Result<PostMutation, UpdatePostError>;
 
     /// Publishes a live owner's post, returning locked old/new mutation evidence.
     /// A matching current state is returned unchanged.
@@ -1023,6 +1008,9 @@ where
     // `summary` binds as `Option<&PostSummary>` via the ADR-0071 sqlx bridge on
     // the create paths, mirroring the `Option<&PostTitle>` bound above.
     for<'q> Option<&'q PostSummary>: Encode<'q, DB> + Type<DB>,
+    // Post update leaves a kept slug or zone unbound (`COALESCE($n, column)`).
+    for<'q> Option<&'q Slug>: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<&'q PublicationTimezone>: Encode<'q, DB> + Type<DB>,
     for<'q> Option<AudienceId>: Encode<'q, DB> + Type<DB>,
     for<'q> StoredPostSearchPattern: Encode<'q, DB> + Type<DB>,
     // `RowLimit` binds as itself via the ADR-0071 sqlx bridge (delegates to `i64`) —
@@ -1780,7 +1768,7 @@ where
 
     #[tracing::instrument(
         name = "storage.posts.update",
-        skip(self, transaction, input),
+        skip(self, transaction, input, local_media),
         fields(db.system = DB::DB_SYSTEM)
     )]
     async fn update_post(
@@ -1789,24 +1777,9 @@ where
         post_id: PostId,
         editor_user_id: UserId,
         input: &UpdatePostInput,
-    ) -> Result<PostMutation, UpdatePostError> {
-        DB::update_post(transaction, post_id, editor_user_id, input).await
-    }
-
-    async fn update_post_with_proven_local_media(
-        &self,
-        transaction: &mut WriteTransaction,
-        post_id: PostId,
-        editor_user_id: UserId,
-        input: &UpdatePostInput,
         local_media: &ProvenLocalMediaRefs,
     ) -> Result<PostMutation, UpdatePostError> {
-        let mutation = DB::update_post(transaction, post_id, editor_user_id, input).await?;
-        if mutation.changed {
-            let connection = DB::write_connection(transaction)?;
-            DB::materialize_proven_local_media(connection, editor_user_id, local_media).await?;
-        }
-        Ok(mutation)
+        update::update_post::<DB>(transaction, post_id, editor_user_id, input, local_media).await
     }
 
     #[tracing::instrument(
@@ -2740,7 +2713,13 @@ mod tests {
             .run(move |transaction| {
                 Box::pin(async move {
                     posts
-                        .update_post(transaction, post_id, editor_user_id, &input)
+                        .update_post(
+                            transaction,
+                            post_id,
+                            editor_user_id,
+                            &input,
+                            &ProvenLocalMediaRefs::default(),
+                        )
                         .await
                         .map(|mutation| mutation.record)
                 })

@@ -4,12 +4,11 @@ use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Database, Decode, Encode, Executor, Pool, Result, Row, Type};
 
 use crate::posts::cursors::PostRevisionCursor;
-use crate::posts::errors::{CreatePostError, UpdatePostError, is_active_post_slug_conflict};
+use crate::posts::errors::{CreatePostError, is_active_post_slug_conflict};
 use crate::posts::media;
 use crate::posts::models::{
     CreatePostInput, PostLifecycle, PostMutation, PostRevisionMetadata, PostRevisionPage,
-    PublishUpdate, RenderedHtml, RenderedPostTitle, UpdatePostInput,
-    validate_rendered_title_presence,
+    RenderedHtml, RenderedPostTitle, validate_rendered_title_presence,
 };
 use crate::posts::search::StoredPostSearchText;
 use crate::posts::store::PostDialect;
@@ -26,9 +25,7 @@ use common::post_summary::PostSummary;
 use common::post_title::PostTitle;
 use common::render::PostFormat;
 use common::slug::Slug;
-use common::tag::TagLabel;
 use common::time::{PublicationTimezone, UtcInstant};
-use host::etag;
 
 /// Persistence operation for a post's publication/deletion lifecycle.
 #[derive(Clone, Copy, Debug)]
@@ -170,28 +167,6 @@ pub(crate) const INSERT_COMPLETE_POST_REVISION: &str = "INSERT INTO post_revisio
             created_at, updated_at, published_at, deleted_at, timezone, $1
      FROM posts WHERE post_id = $2
      RETURNING revision_id";
-
-/// The locked pre-write columns needed for final-state and content expectations.
-#[derive(sqlx::FromRow)]
-pub(crate) struct PostBookkeepingRow {
-    pub timezone: PublicationTimezone,
-    pub user_id: UserId,
-    pub deleted_at: Option<UtcInstant>,
-    pub title: Option<PostTitle>,
-    pub slug: Slug,
-    pub body: PostBody,
-    pub format: PostFormat,
-    pub rendered_html: RenderedHtml,
-    pub rendered_title: Option<RenderedPostTitle>,
-    pub summary: Option<PostSummary>,
-    pub published_at: Option<UtcInstant>,
-}
-
-impl PostBookkeepingRow {
-    pub(crate) fn validate_rendered_title_presence(&self) -> Result<()> {
-        validate_rendered_title_presence(self.title.as_ref(), self.rendered_title.as_ref())
-    }
-}
 
 /// This is decoded explicitly rather than through a positional `SQLx` tuple so
 /// persisted values always cross the storage boundary as domain types.
@@ -416,86 +391,6 @@ pub(crate) fn create_expectations_match(input: &CreatePostInput) -> bool {
         && expected
             .published_at
             .is_none_or(|published_at| published_at == input.published_at)
-}
-
-pub(crate) fn update_scalar_is_noop(
-    existing: &PostBookkeepingRow,
-    input: &UpdatePostInput,
-) -> bool {
-    let published_at = match input.publish {
-        PublishUpdate::Unpublish => None,
-        PublishUpdate::Publish { at: Some(at) } => Some(at),
-        PublishUpdate::Publish { at: None } => existing.published_at.or(Some(input.request_clock)),
-    };
-    input
-        .timezone
-        .as_ref()
-        .is_none_or(|zone| zone == &existing.timezone)
-        && existing.title == input.rendered.title().cloned()
-        && (existing.published_at.is_some() || existing.slug == input.slug)
-        && existing.body == *input.rendered.body()
-        && existing.format == input.rendered.format()
-        && existing.rendered_title.as_ref() == input.rendered.rendered_title()
-        && existing.rendered_html.as_ref() == input.rendered.rendered_html().as_ref()
-        && existing.summary == input.summary
-        && existing.published_at == published_at
-}
-
-pub(crate) fn update_expectation_error(
-    post_id: PostId,
-    existing: &PostBookkeepingRow,
-    tags: &[TagLabel],
-    audiences: &[common::visibility::AudienceTarget],
-    input: &UpdatePostInput,
-) -> Option<UpdatePostError> {
-    let expected = &input.expectations;
-    if expected
-        .post_id
-        .is_some_and(|expected_id| expected_id != post_id)
-    {
-        return Some(UpdatePostError::BookkeepingMismatch);
-    }
-    let final_slug = if existing.published_at.is_some() {
-        &existing.slug
-    } else {
-        &input.slug
-    };
-    let final_published_at = match input.publish {
-        PublishUpdate::Unpublish => None,
-        PublishUpdate::Publish { at: Some(at) } => Some(at),
-        PublishUpdate::Publish { at: None } => existing.published_at.or(Some(input.request_clock)),
-    };
-    if expected
-        .slug
-        .as_ref()
-        .is_some_and(|slug| slug != final_slug)
-        || expected
-            .format
-            .is_some_and(|format| format != input.rendered.format())
-        || expected
-            .published_at
-            .is_some_and(|published_at| published_at != final_published_at)
-    {
-        return Some(UpdatePostError::BookkeepingMismatch);
-    }
-
-    let current_etag = etag::PostContentEtag {
-        timezone: &existing.timezone,
-        title: existing.title.as_ref(),
-        slug: &existing.slug,
-        body: &existing.body,
-        format: existing.format,
-        summary: existing.summary.as_ref(),
-        tags: tags.iter().collect(),
-        audiences: audiences.to_vec(),
-        draft: existing.published_at.is_none(),
-    }
-    .etag();
-    expected
-        .content_etag
-        .as_ref()
-        .is_some_and(|etag| etag != &current_etag)
-        .then_some(UpdatePostError::StaleContent)
 }
 
 /// Writes one post row and its audience rows onto a caller-supplied transaction

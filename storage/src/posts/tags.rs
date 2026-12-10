@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::sql::QueryStorageExt;
-use sqlx::{Database, Decode, Encode, Executor, Result, Row, Type};
+use sqlx::{ColumnIndex, Database, Decode, Encode, Executor, Result, Row, Type};
 
 use common::ids::{PostId, TagId};
 use common::tag::{Tag, TagLabel};
@@ -18,7 +18,7 @@ pub struct TagRecord {
 impl<'r, R> sqlx::FromRow<'r, R> for TagRecord
 where
     R: Row,
-    &'r str: sqlx::ColumnIndex<R>,
+    &'r str: ColumnIndex<R>,
     TagId: Decode<'r, R::Database> + Type<R::Database>,
     Tag: Decode<'r, R::Database> + Type<R::Database>,
 {
@@ -43,7 +43,7 @@ pub struct PostTag {
 impl<'r, R> sqlx::FromRow<'r, R> for PostTag
 where
     R: Row,
-    &'r str: sqlx::ColumnIndex<R>,
+    &'r str: ColumnIndex<R>,
     PostId: Decode<'r, R::Database> + Type<R::Database>,
     TagId: Decode<'r, R::Database> + Type<R::Database>,
     Tag: Decode<'r, R::Database> + Type<R::Database>,
@@ -130,8 +130,10 @@ pub(crate) const DELETE_POST_TAG_BY_SLUG: &str = "DELETE FROM post_tags
 /// The slug-level difference between a post's existing tags and a desired set
 /// of display tokens, as computed by [`post_tag_diff`].
 ///
-/// Borrows from both inputs. Applied by `set_post_tags` inside its transaction;
-/// no caller performs the writes itself (#771).
+/// Borrows from both inputs. Applied by [`apply_post_tag_diff`] inside the
+/// caller's transaction (`set_post_tags`, Post update); no caller performs the
+/// writes itself (#771).
+#[derive(Default)]
 pub(crate) struct PostTagDiff<'a> {
     /// Labels to add (their slug is not already present on the post).
     ///
@@ -185,6 +187,47 @@ pub(crate) fn post_tag_diff<'a>(
     PostTagDiff { to_add, to_remove }
 }
 
+/// Applies a reconciled tag diff to an existing Post, adding in the diff's slug
+/// order so concurrent reconciles take `tags` row locks consistently (#876).
+pub(crate) async fn apply_post_tag_diff<DB>(
+    conn: &mut DB::Connection,
+    post_id: PostId,
+    diff: PostTagDiff<'_>,
+) -> Result<()>
+where
+    DB: Database,
+    for<'q> PostId: Encode<'q, DB> + Type<DB>,
+    for<'q> Tag: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q Tag: Encode<'q, DB> + Type<DB>,
+    for<'q> &'q TagLabel: Encode<'q, DB> + Type<DB>,
+    for<'q> TagId: Decode<'q, DB> + Encode<'q, DB> + Type<DB>,
+    for<'q> i64: Decode<'q, DB> + Encode<'q, DB> + Type<DB>,
+    usize: ColumnIndex<DB::Row>,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: sqlx::IntoArguments<DB>,
+{
+    for label in diff.to_add {
+        let tag_id = sqlx::query_scalar::<_, TagId>(UPSERT_TAG_RETURNING_ID)
+            .bind_storage(label.slug())
+            .fetch_one(&mut *conn)
+            .await?;
+        sqlx::query(INSERT_POST_TAG)
+            .bind_storage(post_id)
+            .bind_storage(tag_id)
+            .bind_storage(label)
+            .execute(&mut *conn)
+            .await?;
+    }
+    for slug in diff.to_remove {
+        sqlx::query(DELETE_POST_TAG_BY_SLUG)
+            .bind_storage(post_id)
+            .bind_storage(slug)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Attaches the requested tags to a newly-created Post in canonical slug order.
 ///
 /// Creation has no old child state to reconcile, but tag upserts still lock rows
@@ -202,7 +245,7 @@ where
     for<'q> TagLabel: Encode<'q, DB> + Type<DB>,
     for<'q> TagId: Decode<'q, DB> + Type<DB>,
     for<'q> i64: Decode<'q, DB> + Encode<'q, DB> + Type<DB>,
-    usize: sqlx::ColumnIndex<DB::Row>,
+    usize: ColumnIndex<DB::Row>,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
     DB::Arguments: sqlx::IntoArguments<DB>,
 {

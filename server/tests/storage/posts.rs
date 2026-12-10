@@ -17,12 +17,12 @@ use sqlx::query;
 use storage::sql::QueryStorageExt;
 use storage::test_support::{
     Backend, CloseablePool, SeedRawPost, SeedUser, UpdateRawPost, backends, confirmed,
-    confirmed_for, media_url_for,
+    confirmed_for, fixture_post_media_ownership, media_url_for,
 };
 use storage::{
     AudienceStorage, CreatePostError, PostBookkeepingExpectation, PostFormat, PostLifecycle,
-    PostUpdate, PublishUpdate, RenderedPostContent, UpdatePostError, create_rendered_post,
-    perform_post_update,
+    PostUpdate, ProvenLocalMediaRefs, PublishUpdate, RenderedPostContent, UpdatePostError,
+    create_rendered_post, perform_post_update_with_media_ownership,
 };
 
 use super::fixtures::anon_by_tag;
@@ -50,7 +50,13 @@ macro_rules! update_post {
             .run(move |transaction| {
                 Box::pin(async move {
                     posts
-                        .update_post(transaction, $post_id, $user_id, &update)
+                        .update_post(
+                            transaction,
+                            $post_id,
+                            $user_id,
+                            &update,
+                            &ProvenLocalMediaRefs::default(),
+                        )
                         .await
                 })
             })
@@ -312,11 +318,12 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
     )
     .expect("test instant is within application bounds");
     let rec = confirmed(
-        perform_post_update(
+        perform_post_update_with_media_ownership(
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             update_input(
                 draft,
                 alice,
@@ -342,11 +349,12 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
     )
     .expect("test instant is within application bounds");
     let backdated = confirmed(
-        perform_post_update(
+        perform_post_update_with_media_ownership(
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             update_input(
                 draft,
                 alice,
@@ -366,11 +374,12 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
 
     // Publish { at: None } on an already-published post keeps the existing timestamp.
     let rec2 = confirmed(
-        perform_post_update(
+        perform_post_update_with_media_ownership(
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             update_input(
                 draft,
                 alice,
@@ -390,11 +399,12 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
 
     // Unpublish clears it.
     let rec3 = confirmed(
-        perform_post_update(
+        perform_post_update_with_media_ownership(
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             update_input(draft, alice, &title, &p, PublishUpdate::Unpublish),
         )
         .await
@@ -409,11 +419,12 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
         .await
         .post_id;
     let rec4 = confirmed(
-        perform_post_update(
+        perform_post_update_with_media_ownership(
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             update_input(
                 draft2,
                 alice,
@@ -1452,7 +1463,7 @@ async fn current_revision_summary_reports_draft_and_deleted_states(#[case] backe
 }
 
 // =============================================================================
-// create_rendered_post / perform_post_update integration tests
+// create_rendered_post / perform_post_update_with_media_ownership integration tests
 // =============================================================================
 
 #[apply(backends)]
@@ -1514,11 +1525,12 @@ async fn create_rendered_post_does_not_persist_derived_summary_or_revision(
 
     let title = parse_post_title("Rendered Markdown update");
     confirmed(
-        perform_post_update(
+        perform_post_update_with_media_ownership(
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
                 post_id,
@@ -1776,11 +1788,12 @@ async fn perform_post_update_markdown_renders_and_updates(#[case] backend: Backe
     let title = parse_post_title("Updated Title");
 
     let record = confirmed(
-        perform_post_update(
+        perform_post_update_with_media_ownership(
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
                 post_id: post.post_id,
@@ -1830,11 +1843,12 @@ async fn perform_post_update_org_renders_and_updates(#[case] backend: Backend) {
     // `*bold org*` is emphasis, not a heading — `* ` (with the space) is what marks a
     // title source — so canonicalization leaves it alone and it must still render.
     let record = confirmed(
-        perform_post_update(
+        perform_post_update_with_media_ownership(
             &env.write_scope(),
             &storage::test_support::fixture_media_content_locks(),
             Arc::clone(&env.posts()),
             Arc::clone(&env.feed_events()),
+            &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
                 post_id: post.post_id,

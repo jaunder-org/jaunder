@@ -109,7 +109,11 @@ async fn update_post_updates_draft_content_and_slug(#[case] backend: Backend) {
 #[tokio::test]
 async fn web_update_preserves_separately_supplied_non_org_title(#[case] backend: Backend) {
     use common::visibility::AudienceTarget;
-    use storage::{PostBookkeepingExpectation, PostUpdate, PublishUpdate, perform_post_update};
+    use storage::test_support::fixture_post_media_ownership;
+    use storage::{
+        PostBookkeepingExpectation, PostUpdate, PublishUpdate,
+        perform_post_update_with_media_ownership,
+    };
 
     let env = backend.setup().await;
     set_public_default_audience(env.site_config(), env.write_scope())
@@ -143,11 +147,12 @@ async fn web_update_preserves_separately_supplied_non_org_title(#[case] backend:
             .await
             .unwrap()
             .unwrap();
-        perform_post_update(
+        perform_post_update_with_media_ownership(
             &env.write_scope(),
             &env.media_content_locks(),
             env.posts(),
             env.feed_events(),
+            &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
                 post_id,

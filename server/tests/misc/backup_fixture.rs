@@ -35,9 +35,9 @@ use storage::test_support::{
 };
 use storage::{
     HubMutationOutcome, MediaRecord, OperatorStatus, PasskeyCredentialId, PasskeyLabel,
-    PasskeyUserHandle, PublisherGeneration, StorageRuntimeConfig, SystemThemeContentReference,
-    SystemThemeRevision, ThemeAssetManager, ThemeContentEligibility, ThemeStorage,
-    open_existing_database,
+    PasskeyUserHandle, ProvenLocalMediaRefs, PublisherGeneration, StorageRuntimeConfig,
+    SystemThemeContentReference, SystemThemeRevision, ThemeAssetManager, ThemeContentEligibility,
+    ThemeStorage, open_existing_database,
 };
 use tower::ServiceExt;
 
@@ -524,7 +524,17 @@ async fn seed_backup_timezone_snapshot(
     confirmed_for(
         write_scope
             .run(move |tx| {
-                Box::pin(async move { posts.update_post(tx, post_id, author, &update).await })
+                Box::pin(async move {
+                    posts
+                        .update_post(
+                            tx,
+                            post_id,
+                            author,
+                            &update,
+                            &ProvenLocalMediaRefs::default(),
+                        )
+                        .await
+                })
             })
             .await
             .unwrap(),

@@ -2,70 +2,23 @@ use async_trait::async_trait;
 use sqlx::{Pool, Postgres, QueryBuilder};
 
 use crate::posts::{
-    errors::is_active_post_slug_conflict,
-    lifecycle::{self, PostBookkeepingRow},
+    lifecycle,
     media::{self, MediaReferenceEvidence},
-    models::PostPublicationClear,
-    search::{PostMutationVersion, PostSearchBackfillCandidate, StoredPostSearchText},
-    tags::{self, PostTag, PostTagDiff},
-    visibility,
+    search::{PostMutationVersion, PostSearchBackfillCandidate},
+    tags::{self, PostTag},
 };
 use crate::sql::{QueryBuilderStorageExt, QueryStorageExt};
 use crate::{
-    InstanceId, PostDialect, PostMutation, PostRecord, PostStore, PublishUpdate, TaggingError,
-    UpdatePostError, UpdatePostInput, WriteTransaction, postgres_connection,
+    InstanceId, PostDialect, PostMutation, PostRecord, PostStore, TaggingError, WriteTransaction,
+    postgres_connection,
 };
 use common::idempotency_key::IdempotencyKey;
-use common::ids::{PostId, TagId, UserId};
+use common::ids::{PostId, UserId};
 use common::pagination::RowLimit;
 use common::post_title::PostTitle;
 use common::slug::Slug;
 use common::tag::TagLabel;
 use common::time::UtcInstant;
-type MediaRefRow = (
-    common::media::MediaSource,
-    common::media::ContentHash,
-    common::media::Filename,
-    common::media::MediaReferenceKind,
-    common::media::MediaReferenceForm,
-);
-
-async fn locked_update_expectation_error(
-    connection: &mut sqlx::PgConnection,
-    post_id: PostId,
-    existing: &PostBookkeepingRow,
-    input: &UpdatePostInput,
-) -> Result<Option<UpdatePostError>, sqlx::Error> {
-    let tags = sqlx::query_scalar::<_, TagLabel>(
-        "SELECT pt.tag_display FROM post_tags pt \
-         JOIN tags t ON t.tag_id = pt.tag_id \
-         WHERE pt.post_id = $1 ORDER BY t.tag_slug COLLATE \"C\"",
-    )
-    .bind_storage(post_id)
-    .fetch_all(&mut *connection)
-    .await?;
-    let audiences = sqlx::query_as::<
-        _,
-        (
-            common::visibility::TargetKind,
-            Option<common::ids::AudienceId>,
-        ),
-    >(
-        "SELECT tk.name, pa.audience_id FROM post_audiences pa \
-         JOIN target_kinds tk ON tk.kind_id = pa.target_kind_id \
-         WHERE pa.post_id = $1",
-    )
-    .bind_storage(post_id)
-    .fetch_all(&mut *connection)
-    .await?
-    .into_iter()
-    .filter_map(|(kind, audience_id)| visibility::audience_target_from_row(kind, audience_id))
-    .collect::<Vec<_>>();
-    Ok(lifecycle::update_expectation_error(
-        post_id, existing, &tags, &audiences, input,
-    ))
-}
-
 /// Postgres-backed post storage.
 pub type PostgresPostStorage = PostStore<Postgres>;
 
@@ -116,142 +69,6 @@ async fn fetch_post(
     .bind_storage(post_id)
     .fetch_one(&mut *connection)
     .await
-}
-
-struct PostUpdateRelations {
-    existing_tags: Vec<PostTag>,
-    existing_audiences: Vec<(
-        common::visibility::TargetKind,
-        Option<common::ids::AudienceId>,
-    )>,
-    old_media: Vec<MediaRefRow>,
-    desired_media: std::collections::BTreeSet<MediaRefRow>,
-}
-
-async fn load_post_update_relations(
-    tx: &mut sqlx::PgConnection,
-    post_id: PostId,
-    input: &UpdatePostInput,
-) -> sqlx::Result<PostUpdateRelations> {
-    let existing_tags = sqlx::query_as::<_, PostTag>(tags::SELECT_POST_TAGS)
-        .bind_storage(post_id)
-        .fetch_all(&mut *tx)
-        .await?;
-    let existing_audiences = sqlx::query_as::<
-        _,
-        (
-            common::visibility::TargetKind,
-            Option<common::ids::AudienceId>,
-        ),
-    >(
-        "SELECT tk.name, pa.audience_id FROM post_audiences pa
-         JOIN target_kinds tk ON tk.kind_id = pa.target_kind_id WHERE pa.post_id = $1",
-    )
-    .bind_storage(post_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let old_media = sqlx::query_as::<_, MediaRefRow>(
-        "SELECT source, sha256, filename, reference_kind, reference_form FROM post_media
-         WHERE post_id = $1 AND subject_kind = 'current' AND revision_id = 0",
-    )
-    .bind_storage(post_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let desired_media = input
-        .rendered
-        .media()
-        .iter()
-        .map(|reference| {
-            (
-                reference.media().source,
-                reference.media().sha256.clone(),
-                reference.media().filename.clone(),
-                reference.kind(),
-                reference.reference_form().clone(),
-            )
-        })
-        .collect();
-    Ok(PostUpdateRelations {
-        existing_tags,
-        existing_audiences,
-        old_media,
-        desired_media,
-    })
-}
-
-async fn apply_post_update(
-    tx: &mut sqlx::PgConnection,
-    post_id: PostId,
-    input: &UpdatePostInput,
-    search_slug: &Slug,
-    tag_diff: PostTagDiff<'_>,
-) -> Result<(), UpdatePostError> {
-    let now = input.request_clock;
-    let search_text: StoredPostSearchText =
-        common::post_search::post_search_projection(input.rendered.title(), search_slug).into();
-    lifecycle::capture_complete_post_revision::<Postgres>(tx, post_id, now).await?;
-    let publication_clear = PostPublicationClear::for_update(input.publish);
-    let explicit_published_at = match input.publish {
-        PublishUpdate::Unpublish => None,
-        PublishUpdate::Publish { at } => at,
-    };
-    sqlx::query(
-        "UPDATE posts
-         SET title = $1, slug = CASE WHEN published_at IS NULL THEN $2 ELSE slug END,
-             rendered_title = $3, body = $4, format = $5, rendered_html = $6,
-             published_at = CASE WHEN $7 THEN NULL WHEN $8 IS NOT NULL THEN $9
-                 ELSE COALESCE(published_at, $10) END,
-             updated_at = $11, summary = $12, search_text = $13, timezone = COALESCE($15, timezone),
-             mutation_version = mutation_version + 1
-         WHERE post_id = $14",
-    )
-    .bind_storage(input.rendered.title())
-    .bind_storage(&input.slug)
-    .bind_storage(input.rendered.rendered_title())
-    .bind_storage(input.rendered.body())
-    .bind_storage(input.rendered.format())
-    .bind_storage(input.rendered.rendered_html())
-    .bind_storage(publication_clear)
-    .bind_storage(explicit_published_at)
-    .bind_storage(explicit_published_at)
-    .bind_storage(now)
-    .bind_storage(now)
-    .bind_storage(input.summary.as_ref())
-    .bind_storage(search_text)
-    .bind_storage(post_id)
-    .bind_storage(input.timezone.as_ref())
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| match error {
-        sqlx::Error::Database(database) if is_active_post_slug_conflict(database.as_ref()) => {
-            UpdatePostError::SlugConflict
-        }
-        error => UpdatePostError::Internal(error),
-    })?;
-    if let Some(audiences) = input.audiences.as_deref() {
-        visibility::replace_post_audiences::<Postgres>(tx, post_id, audiences).await?;
-    }
-    for label in tag_diff.to_add {
-        let tag_id = sqlx::query_scalar::<_, TagId>(tags::UPSERT_TAG_RETURNING_ID)
-            .bind_storage(label.slug())
-            .fetch_one(&mut *tx)
-            .await?;
-        sqlx::query(tags::INSERT_POST_TAG)
-            .bind_storage(post_id)
-            .bind_storage(tag_id)
-            .bind_storage(label)
-            .execute(&mut *tx)
-            .await?;
-    }
-    for slug in tag_diff.to_remove {
-        sqlx::query(tags::DELETE_POST_TAG_BY_SLUG)
-            .bind_storage(post_id)
-            .bind_storage(slug)
-            .execute(&mut *tx)
-            .await?;
-    }
-    media::replace_post_media::<Postgres>(tx, post_id, input.rendered.media()).await?;
-    Ok(())
 }
 
 #[async_trait]
@@ -347,97 +164,6 @@ impl PostDialect for Postgres {
 
     const DELETE_POST_MEDIA: &'static str = "DELETE FROM post_media WHERE post_id = $1 AND subject_kind = 'current' AND revision_id = 0";
 
-    async fn update_post(
-        transaction: &mut WriteTransaction,
-        post_id: PostId,
-        editor_user_id: UserId,
-        input: &UpdatePostInput,
-    ) -> Result<PostMutation, UpdatePostError> {
-        let connection = postgres_connection(transaction)?;
-        let existing = sqlx::query_as::<_, PostBookkeepingRow>(
-            "SELECT user_id, deleted_at, title, slug, body, format, rendered_html, rendered_title, summary, published_at, timezone
-             FROM posts WHERE post_id = $1 FOR UPDATE",
-        )
-        .bind_storage(post_id)
-        .fetch_optional(&mut *connection)
-        .await?;
-        let existing = match existing {
-            None => return Err(UpdatePostError::NotFound),
-            Some(existing)
-                if existing.user_id != editor_user_id || existing.deleted_at.is_some() =>
-            {
-                return Err(UpdatePostError::Unauthorized);
-            }
-            Some(existing) => existing,
-        };
-        existing.validate_rendered_title_presence()?;
-        if let Some(error) =
-            locked_update_expectation_error(connection, post_id, &existing, input).await?
-        {
-            return Err(error);
-        }
-        let relations = load_post_update_relations(connection, post_id, input).await?;
-        let preserved_tags;
-        let desired_tags = if let Some(tags) = input.tags.as_deref() {
-            tags
-        } else {
-            preserved_tags = relations
-                .existing_tags
-                .iter()
-                .map(|tag| tag.tag_display.clone())
-                .collect::<Vec<_>>();
-            &preserved_tags
-        };
-        let previous = fetch_post(connection, post_id).await?;
-        let previous_has_public_audience = relations
-            .existing_audiences
-            .iter()
-            .any(|(kind, _)| matches!(kind, common::visibility::TargetKind::Public));
-        let tag_diff = tags::post_tag_diff(&relations.existing_tags, desired_tags);
-        let mut locked_media = media::media_lock_set(input.rendered.media());
-        let old_media_set: std::collections::BTreeSet<_> =
-            relations.old_media.iter().cloned().collect();
-        locked_media.extend(
-            relations
-                .old_media
-                .iter()
-                .map(|(source, sha256, filename, _, _)| common::media::MediaRef {
-                    source: *source,
-                    sha256: sha256.clone(),
-                    filename: filename.clone(),
-                }),
-        );
-        if lifecycle::update_scalar_is_noop(&existing, input)
-            && tag_diff.to_add.is_empty()
-            && tag_diff.to_remove.is_empty()
-            && input.audiences.as_deref().is_none_or(|audiences| {
-                visibility::audiences_are_equal(&relations.existing_audiences, audiences)
-            })
-            && old_media_set == relations.desired_media
-        {
-            return Ok(PostMutation {
-                record: previous.clone(),
-                previous,
-                previous_has_public_audience,
-                changed: false,
-            });
-        }
-        Self::lock_media_references(connection, &locked_media).await?;
-        let search_slug = if existing.published_at.is_none() {
-            &input.slug
-        } else {
-            &existing.slug
-        };
-        apply_post_update(connection, post_id, input, search_slug, tag_diff).await?;
-        let record = fetch_post(connection, post_id).await?;
-        Ok(PostMutation {
-            record,
-            previous,
-            previous_has_public_audience,
-            changed: true,
-        })
-    }
-
     async fn publish_post(
         transaction: &mut WriteTransaction,
         post_id: PostId,
@@ -531,25 +257,7 @@ impl PostDialect for Postgres {
         let now = UtcInstant::now();
         lifecycle::capture_complete_post_revision::<Postgres>(&mut *connection, post_id, now)
             .await?;
-        for label in diff.to_add {
-            let tag_id = sqlx::query_scalar::<_, TagId>(tags::UPSERT_TAG_RETURNING_ID)
-                .bind_storage(label.slug())
-                .fetch_one(&mut *connection)
-                .await?;
-            sqlx::query(tags::INSERT_POST_TAG)
-                .bind_storage(post_id)
-                .bind_storage(tag_id)
-                .bind_storage(label)
-                .execute(&mut *connection)
-                .await?;
-        }
-        for slug in diff.to_remove {
-            sqlx::query(tags::DELETE_POST_TAG_BY_SLUG)
-                .bind_storage(post_id)
-                .bind_storage(slug)
-                .execute(&mut *connection)
-                .await?;
-        }
+        tags::apply_post_tag_diff::<Postgres>(&mut *connection, post_id, diff).await?;
         sqlx::query(
             "UPDATE posts SET updated_at = $1, mutation_version = mutation_version + 1
              WHERE post_id = $2",

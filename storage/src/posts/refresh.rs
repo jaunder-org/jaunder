@@ -574,6 +574,7 @@ mod tests {
     async fn existing_post_revisions_remain_immutable_during_projection_refresh(
         #[case] backend: Backend,
     ) {
+        use crate::ProvenLocalMediaRefs;
         use crate::test_support::UpdateRawPost;
 
         let env = backend.setup().await;
@@ -598,7 +599,13 @@ mod tests {
             .run(move |transaction| {
                 Box::pin(async move {
                     posts
-                        .update_post(transaction, post.post_id, owner, &input)
+                        .update_post(
+                            transaction,
+                            post.post_id,
+                            owner,
+                            &input,
+                            &ProvenLocalMediaRefs::default(),
+                        )
                         .await
                 })
             })
@@ -1023,7 +1030,10 @@ mod tests {
     async fn overlapping_author_edit_and_soft_delete_win_before_refresh_candidate_locks(
         #[case] backend: Backend,
     ) {
-        use crate::post_service::{PostUpdate, perform_post_update, soft_delete_post};
+        use crate::post_service::{
+            PostUpdate, perform_post_update_with_media_ownership, soft_delete_post,
+        };
+        use crate::test_support::fixture_post_media_ownership;
         use crate::{PostBookkeepingExpectation, PublishUpdate};
         use common::visibility::AudienceTarget;
 
@@ -1061,11 +1071,12 @@ mod tests {
             // overlap the pending refresh future and commit before it can lock
             // either current Post. SQLite pauses before BEGIN IMMEDIATE;
             // PostgreSQL pauses after locking progress, before candidates.
-            perform_post_update(
+            perform_post_update_with_media_ownership(
                 &env.write_scope(),
                 &env.media_content_locks(),
                 env.posts(),
                 env.feed_events(),
+                &fixture_post_media_ownership(),
                 PostUpdate {
                     timezone: None,
                     post_id: edit.post_id,
