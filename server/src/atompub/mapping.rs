@@ -146,7 +146,7 @@ pub(super) fn entry_to_post_fields(
     // `no`; only a genuinely absent marker leaves room for Org metadata.
     let published = entry
         .published()
-        .map(|published| UtcInstant::try_from(published.timestamp()))
+        .map(UtcInstant::try_from)
         .transpose()
         .map_err(|_| InvalidPostFields::PublishedTime)?;
     let lifecycle = match atompub::draft_marker(entry) {

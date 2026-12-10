@@ -1446,7 +1446,7 @@ adapter and do not define a first-party time seam
 ([Jiff time model](adr/0182-jiff-time-model.md)). The pinned `atom_syndication`
 fork represents dates as `jiff::ZonedDateTime`, so Atom adapters assign a
 `UtcInstant` directly (through `From<UtcInstant> for jiff::ZonedDateTime`) and
-read one back with `UtcInstant::try_from` on its timestamp
+read one back through `TryFrom<&jiff::ZonedDateTime> for UtcInstant`
 ([Atom fork carries Jiff timestamps](adr/drafts/atom-fork-carries-jiff-timestamps.md)).
 
 The authenticated Collection (`server/src/atompub/router.rs:16-33`:
@@ -1537,7 +1537,7 @@ Atom document I/O remains upstream's, not ours
 [proposed temporary Atom namespace-fork decision](adr/0172-temporary-atom-namespace-fork.md)
 qualifies ADR-0089's registry-only state without rewriting the accepted ADR.
 `jaunder-org/atom` supplies the complete breaking `atom_syndication` 0.13.0
-model at exact revision `2d08f40a20a9e50051550e69fa1c7c584af2dbab` until
+model at exact revision `b0ff8adead40eb499ccbdb8098e935869f1a3f92` until
 upstream releases the same complete namespace-aware public API and behavior,
 free of Chrono. It provides Entry, Feed, and Source parity; represents element
 and attribute identity as namespace URI plus local name with source prefixes

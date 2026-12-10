@@ -41,8 +41,8 @@ dependency:
   a numeric offset (`+00:00` for UTC) and 0, 3, 6 or 9 fractional digits. The
   optional serde representation also keeps Chrono's form, writing `Z` for UTC.
 - Jaunder converts `UtcInstant` to an Atom date with
-  `From<UtcInstant> for jiff::ZonedDateTime` (UTC), and reads one back with
-  `UtcInstant::try_from` on its timestamp. No Atom adapter round-trips a
+  `From<UtcInstant> for jiff::ZonedDateTime` (UTC), and reads one back through
+  `TryFrom<&jiff::ZonedDateTime> for UtcInstant`. No Atom adapter round-trips a
   timestamp through XML text.
 
 This qualifies ADR-0172 without rewriting it:

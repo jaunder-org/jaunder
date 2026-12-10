@@ -246,7 +246,7 @@ dependencies = [
 [[package]]
 name = "atom_syndication"
 version = "0.13.0"
-source = "git+https://github.com/jaunder-org/atom?rev=2d08f40a20a9e50051550e69fa1c7c584af2dbab#2d08f40a20a9e50051550e69fa1c7c584af2dbab"
+source = "git+https://github.com/jaunder-org/atom?rev=b0ff8adead40eb499ccbdb8098e935869f1a3f92#b0ff8adead40eb499ccbdb8098e935869f1a3f92"
 dependencies = [
  "diligent-date-parser 0.1.5 (git+https://github.com/jaunder-org/diligent-date-parser?rev=86d54d8bcde1e60ac9118cf245c08bc44f1a2825)",
  "jiff",
@@ -1071,7 +1071,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.5",
 ]
 
 [[package]]

@@ -246,6 +246,15 @@ impl From<UtcInstant> for jiff::ZonedDateTime {
     }
 }
 
+/// The instant a wire date denotes, whatever offset it was written with.
+impl TryFrom<&jiff::ZonedDateTime> for UtcInstant {
+    type Error = InvalidInstant;
+
+    fn try_from(datetime: &jiff::ZonedDateTime) -> Result<Self, Self::Error> {
+        Self::from_timestamp(datetime.timestamp())
+    }
+}
+
 impl FromStr for UtcInstant {
     type Err = InvalidInstant;
 
@@ -611,6 +620,25 @@ mod tests {
         let zoned = jiff::ZonedDateTime::from(instant);
         assert_eq!(zoned.timestamp(), instant.value());
         assert_eq!(zoned.offset(), jiff::tz::Offset::UTC);
+        assert_eq!(UtcInstant::try_from(&zoned), Ok(instant));
+    }
+
+    #[test]
+    fn utc_instant_from_zoned_keeps_the_instant_and_enforces_bounds() {
+        let offset = jiff::tz::offset(-5).to_time_zone();
+        let zoned = jiff::civil::date(2026, 2, 3)
+            .at(4, 5, 6, 0)
+            .to_zoned_datetime(offset.clone())
+            .unwrap();
+        assert_eq!(
+            UtcInstant::try_from(&zoned).unwrap().to_string(),
+            "2026-02-03T09:05:06.000000000Z"
+        );
+        let year_zero = jiff::civil::date(0, 6, 1)
+            .at(0, 0, 0, 0)
+            .to_zoned_datetime(offset)
+            .unwrap();
+        assert_eq!(UtcInstant::try_from(&year_zero), Err(InvalidInstant));
     }
 
     #[test]
