@@ -626,8 +626,8 @@ pub trait DeadLetterQueue: Send + Sync {
     ) -> Result<DeadLetterPage<FeedDeadLetter>, JobError>;
 
     /// How many jobs of `kinds` a claim could take at `now`: the pending jobs
-    /// that are due, and the claims older than `lease` that no pending job of
-    /// their key replaces.
+    /// that are due and whose key has no claim younger than `lease`, and the
+    /// claims older than `lease` that no pending job of their key replaces.
     async fn due_count(
         &self,
         kinds: &[JobKind],

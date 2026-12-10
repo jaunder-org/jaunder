@@ -383,7 +383,8 @@ diagnostic.
 `jaunder.feed.queue_depth` counts the feed Jobs a runner could claim now: due
 pending Jobs plus lapsed claims of the two feed kinds. A lapsed claim that a
 pending Job of its feed replaces is counted once, in that Job. It does not count
-a claim whose lease is live, nor a Job waiting out a backoff.
+a claim whose lease is live, a due Job waiting behind its feed's live claim, nor
+a Job waiting out a backoff.
 
 ### Feed and WebSub Counters
 

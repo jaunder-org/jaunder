@@ -400,8 +400,9 @@ impl PublisherFinalizationGuard {
     /// publisher.
     pub(crate) async fn unshared() -> Self {
         use storage::{MockPublisherStorage, test_support::mock_write_scope};
+        use tempfile::tempdir;
 
-        let directory = tempfile::tempdir().expect("temporary gate directory");
+        let directory = tempdir().expect("temporary gate directory");
         let service = PublisherService::new(
             directory.path().to_owned(),
             Arc::new(MockPublisherStorage::new()),

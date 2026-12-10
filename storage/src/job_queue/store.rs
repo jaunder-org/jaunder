@@ -864,14 +864,22 @@ where
         now: UtcInstant,
     ) -> Result<u64, JobError> {
         let time = ClaimTime::new(lease, now);
-        // A lapsed claim that a pending job replaces gives way to it, so the
-        // two are counted once.
+        // What a claim could take now. A pending job waits while its key has a
+        // live claim, but a claim settles a lapsed one first, so only a live
+        // claim holds it back. A lapsed claim that a pending job replaces gives
+        // way to it, so the two are counted once.
         let mut query = QueryBuilder::<DB>::new(
             "SELECT COUNT(*) FROM job_queue WHERE ((status = 'pending' AND next_attempt_at <= ",
         );
         query
             .push_storage_bind(time.now)
-            .push(") OR (status = 'claimed' AND claimed_at < ")
+            .push(
+                " AND NOT EXISTS (SELECT 1 FROM job_queue other \
+                 WHERE other.kind = job_queue.kind AND other.job_key = job_queue.job_key \
+                 AND other.status = 'claimed' AND other.claimed_at >= ",
+            )
+            .push_storage_bind(time.lapsed_before)
+            .push(")) OR (status = 'claimed' AND claimed_at < ")
             .push_storage_bind(time.lapsed_before)
             .push(" AND NOT ")
             .push(same_key("pending"))
@@ -1655,7 +1663,8 @@ mod tests {
         assert_eq!(count(from_ref(&letters), at(3)).await, 1, "claims are live");
         assert_eq!(count(&[letters.clone(), parcels.clone()], at(3)).await, 2);
         assert_eq!(count(from_ref(&parcels), at(3)).await, 1);
-        assert_eq!(count(from_ref(&letters), at(100)).await, 4);
+        // "replacing" is due but waits behind its key's live claim.
+        assert_eq!(count(from_ref(&letters), at(100)).await, 3);
         // The claim that a pending job replaces is counted in that job.
         assert_eq!(count(from_ref(&letters), lapsed(2)).await, 5);
         assert_eq!(count(&[], lapsed(2)).await, 0);

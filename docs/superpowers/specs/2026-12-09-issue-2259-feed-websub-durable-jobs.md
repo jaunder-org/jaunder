@@ -190,8 +190,9 @@ handlers.
 
 **Metrics.**
 
-- `feed_queue_depth` keeps its meaning: feed jobs claimable now, meaning due
-  pending jobs of the two kinds. It reads through a new count method.
+- `feed_queue_depth` keeps its meaning: feed jobs a claim could take now (due
+  pending jobs not held back by a live claim of their feed, plus lapsed claims)
+  of the two kinds. It reads through a new count method.
 - These keep their names and labels:
   - `jaunder.feed.regenerations{ok,error,exhausted}`;
   - `jaunder.feed.regeneration_duration`;
