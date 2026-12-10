@@ -54,9 +54,10 @@ may expire. It can run more than once, so its effect can repeat. A finished Job
 leaves nothing behind; one that failed for good is kept for a time as a **dead
 letter**, which an operator can list and redrive. A failure has a **failure
 class**, from a fixed list, and may have a **diagnostic**: free text for the
-operator, never traced. _Avoid_: task (in-process work that a stop can lose),
-event (a record that something happened; `feed_events` are separate), message
-(what a mail Job sends).
+operator, never traced. Syndication Feed regeneration (`feed.regenerate`) and
+WebSub Publish Pings (`feed.publish`) are Jobs, keyed by feed path. _Avoid_:
+task (in-process work that a stop can lose), event (a record that something
+happened), message (what a mail Job sends).
 
 ### Backups
 
@@ -257,12 +258,12 @@ planned inbound WebSub subscription leg; bare hub when the WebSub Hub could be
 confused with Jaunder's planned hub architecture.
 
 **`feed_*` scope**: The `feed_*` identifier family — `feed_url`, `feed_cache`,
-`feed_events` — refers **only** to syndication feeds (RSS, Atom, JSON Feed), and
-only on the **outbound** side (Jaunder producing its own feeds). "Feed" is not a
-synonym for a publication, a followed source in general, or an inbound reading
-timeline; ActivityPub actors and AT records are **not** "feeds." _Avoid_:
-treating `feed_url` as a universal publication/source identity — identity is
-per-entity.
+`feed_jobs` and the `feed.*` Job kinds (`feed.regenerate`, `feed.publish`) —
+refers **only** to syndication feeds (RSS, Atom, JSON Feed), and only on the
+**outbound** side (Jaunder producing its own feeds). "Feed" is not a synonym for
+a publication, a followed source in general, or an inbound reading timeline;
+ActivityPub actors and AT records are **not** "feeds." _Avoid_: treating
+`feed_url` as a universal publication/source identity — identity is per-entity.
 
 **`ajr_*` scope**: The **inbound** syndication family (**A**tom / **J**SON Feed
 / **R**SS ingestion — `docs/feed-reading.md`): `ajr_feeds` (followed fetch

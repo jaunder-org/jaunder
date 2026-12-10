@@ -365,7 +365,7 @@ The backend exports these asynchronous gauge instruments through
 
 | Instrument                              | Unit | Meaning                                                                                 |
 | --------------------------------------- | ---- | --------------------------------------------------------------------------------------- |
-| `jaunder.feed.queue_depth`              | —    | Feed-regeneration rows currently claimable by the feed worker                           |
+| `jaunder.feed.queue_depth`              | —    | Pending `feed.regenerate` and `feed.publish` Jobs that are due now                      |
 | `jaunder.backup.last_success_timestamp` | `s`  | Unix timestamp of the newest successful backup artifact                                 |
 | `jaunder.db.pool.used`                  | —    | Database pool connections currently checked out                                         |
 | `jaunder.db.pool.idle`                  | —    | Database pool connections currently idle                                                |
@@ -379,6 +379,29 @@ clears only its field and reports a fixed diagnostic context, so dashboards see
 absence rather than a misleading zero. An unconfigured backup destination is
 normal and therefore clears `jaunder.backup.last_success_timestamp` without a
 diagnostic.
+
+`jaunder.feed.queue_depth` counts only pending feed Jobs whose next attempt is
+due. It does not count a claimed Job, even one whose lease has lapsed, nor a Job
+waiting out a backoff.
+
+### Feed and WebSub Counters
+
+These keep their names and labels:
+
+- `jaunder.feed.regenerations{result=ok|error|exhausted}`;
+- `jaunder.feed.regeneration_duration`, the render time of a regeneration that
+  committed;
+- `jaunder.feed.websub_pings{outcome=success|no_hub|terminal|failed|exhausted}`.
+
+The handlers count them, so `error` and `exhausted` do not count an attempt that
+missed its deadline or panicked; the runner's `job.attempt.ended` signal does.
+`no_hub` counts a publication whose hub was removed after its regeneration; a
+hubless instance enqueues no publication, so the label stays at zero there.
+
+Retention cleanup counts runs and pruned rows in
+`jaunder.storage.retention_runs` and `jaunder.storage.retention_pruned` by
+`domain`. Feed dead letters are pruned with every other job dead letter under
+`domain=job_queue`.
 
 `jaunder.media.storage_bytes` remains the storage table's declared upload total:
 the database-only value used for upload accounting and quotas. It does not walk

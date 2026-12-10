@@ -80,3 +80,37 @@ refreshing documents so discovery is removed.
 Current production behavior still deviates from the decision in
 [hub configuration, configuration snapshots, failure classification, `Retry-After`, retry budgets, and terminal recovery](https://github.com/jaunder-org/jaunder/issues/1052).
 That deviation is implementation debt, not policy.
+
+## Addendum (2026-12-09): feed work moved onto the durable job queue (#2259)
+
+The outbox moved from `feed_events` to the
+[durable job queue](0286-durable-job-queue-in-the-application-database.md).
+Two job kinds, `feed.regenerate` and `feed.publish`, each keyed by its feed
+path, replaced the event row's two phases. Every producer that had inserted feed
+events (Post mutations, AtomPub, profile and licence changes, the Post
+projection refresh and the rendered-post code migration) enqueued
+`feed.regenerate` in its own transaction instead. The feed worker kept only its
+startup catch-up and go-live pass. A regeneration enqueued `feed.publish` in the
+transaction that committed the cache, and only when its snapshot had a hub, so a
+hubless regeneration still completed without sending.
+
+Each kind got its own attempt budget: seven attempts over about six and a half
+hours for regeneration, and ten over about three days for publication. A hub's
+`Retry-After`, capped at 24 hours, replaced the next wait. Terminal and
+exhausted work became job dead letters, listed and redriven from the WebSub page
+or with `jaunder job-queue`; `jaunder websub` was removed. Migration 0057
+deleted the cached feed of every feed with unfinished or dead-lettered events,
+so it would render again on its next read without a ping, then dropped
+`feed_events` without converting its rows.
+
+The queue's key rules were accepted as a cost. A newer enqueue replaced a feed's
+pending job in place, keeping that job's wait and resetting its attempts, where
+`feed_events` had inserted a new row due at once. So while a feed's job backed
+off, a new change to that feed waited out the backoff: up to 2 hours for
+regeneration and up to 24 hours for publication. A feed that kept changing while
+it kept failing never became a dead letter. Both happened only while that feed's
+work was already failing, which a new change rarely cures. A crash after a
+handler's write and before its completion reran the job, which could repeat a
+ping; this decision already accepted duplicate delivery. The hub received the
+same `hub.mode=publish` requests as before. Current state:
+[Syndication feeds](../ARCHITECTURE.md#syndication-feeds).

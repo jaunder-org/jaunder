@@ -136,3 +136,15 @@ continue. Durable content, permanent credentials, cache state, and external
 captures remain outside this decision. A common retention abstraction is
 premature until repeated implementation experience demonstrates a real shared
 contract.
+
+## Addendum (2026-12-09): feed-event retention gave way to job-queue retention (#2259)
+
+Feed regeneration and publication moved onto the
+[durable job queue](0286-durable-job-queue-in-the-application-database.md),
+and migration 0057 dropped `feed_events`. Feed events stopped being a retention
+surface of their own, and maintenance stopped pruning them, so the `feed_events`
+value of the `retention.domain` label went away. A feed job that finished left
+no row; one that failed for good became a dead letter, kept for seven days after
+it terminated and then pruned with every other job dead letter under the
+`job_queue` domain. Current state:
+[Current CLI surface](../ARCHITECTURE.md#current-cli-surface).

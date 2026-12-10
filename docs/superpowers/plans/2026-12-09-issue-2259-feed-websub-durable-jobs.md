@@ -198,7 +198,7 @@ The work runs in this order:
     - `dev check-no-test` is green.
     - The ADR draft policy checks pass.
 
-- [ ] **Task 5: the docs describe the new path.**
+- [x] **Task 5: the docs describe the new path.**
   - Contract (the spec's Docs list):
     - The job-queue draft:
       - its "Deferred to #2259" text is replaced;

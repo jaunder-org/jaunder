@@ -94,7 +94,7 @@ unchanged: the hub still receives the same `hub.mode=publish` requests.
 | Result                                   | Class       | Then                                                                      |
 | ---------------------------------------- | ----------- | ------------------------------------------------------------------------- |
 | Hub accepts                              | none        | Done                                                                      |
-| Hub refuses for good (e.g. 410)          | `Rejected`  | Dead-lettered now, with the hub's text as the diagnostic                  |
+| Hub refuses for good (e.g. 410)          | `Rejected`  | Dead-lettered now, with a diagnostic naming the hub's HTTP status         |
 | Retryable, Retry-After                   | `Transient` | The hub's delay, already bounded by the client, replaces the next backoff |
 | Retryable, no Retry-After                | `Transient` | The kind's backoff                                                        |
 | Snapshot, cache read or generation check | `Storage`   | Backoff                                                                   |

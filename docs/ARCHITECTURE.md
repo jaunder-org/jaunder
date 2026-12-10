@@ -293,18 +293,18 @@ version-1 checkpoint is not reopened by `0049`.
 
 The `storage` crate is organized by domain: trait-home modules (`users.rs`,
 `sessions.rs`, `invites.rs`, `media.rs`, `subscriptions.rs`, `audiences.rs`,
-`site_config.rs`, `user_config.rs`, `email.rs`, `password.rs`, `feed_cache.rs`,
-`feed_events.rs`) hold one object-safe `XStorage` trait plus its record and
-input structs. `posts/` is split by concern: its assembly-only `mod.rs`
-explicitly re-exports the public post-storage surface, while `store.rs` owns
-`PostStorage`, `PostStore`, and the generic implementation; focused leaves own
-the post records, cursors, tags, media, visibility, lifecycle, errors, and
-syndication reads. The crate also hosts orchestration that is persistence work
-rather than a trait — `post_service.rs` (create, update, publish, unpublish, and
-soft-delete operations shared by Web and AtomPub, including same-`WriteScope`
-public-feed invalidation) and `media_manager.rs` (content-addressed upload,
-relocated from `server` in #517). The trait bodies are implemented once by a
-generic `XStore<DB>` bounded on public `Backend: sqlx::Database`
+`site_config.rs`, `user_config.rs`, `email.rs`, `password.rs`, `feed_cache.rs`)
+hold one object-safe `XStorage` trait plus its record and input structs.
+`posts/` is split by concern: its assembly-only `mod.rs` explicitly re-exports
+the public post-storage surface, while `store.rs` owns `PostStorage`,
+`PostStore`, and the generic implementation; focused leaves own the post
+records, cursors, tags, media, visibility, lifecycle, errors, and syndication
+reads. The crate also hosts orchestration that is persistence work rather than a
+trait — `post_service.rs` (create, update, publish, unpublish, and soft-delete
+operations shared by Web and AtomPub, including same-`WriteScope` public-feed
+invalidation) and `media_manager.rs` (content-addressed upload, relocated from
+`server` in #517). The trait bodies are implemented once by a generic
+`XStore<DB>` bounded on public `Backend: sqlx::Database`
 (`storage/src/backend.rs`, implemented for `Sqlite` and `Postgres`). `Backend`
 carries the `db.system` span constant and adapts sealed `WriteTransaction`
 capability to the concrete connection. Crate-private
@@ -321,7 +321,8 @@ bind/executor bounds — each store impl restates exactly the subset it uses
 backend-agnostic (`storage.posts.*`) with `db.system` distinguishing the
 backend. Pure-SQL helpers shared by both dialects live in `storage/src/sql.rs`
 and `storage/src/helpers.rs`. `job_queue/` holds the `JobQueue`, `RunnerQueue`
-and `DeadLetterQueue` traits, their types and their SQL.
+and `DeadLetterQueue` traits, their types and their SQL; `mail_jobs.rs` and
+`feed_jobs.rs` hold the job types their producers enqueue.
 
 Backup is the deliberate exception to the dedup: `storage/src/sqlite/backup.rs`
 and `storage/src/postgres/backup.rs` are kept as separate implementations
@@ -332,7 +333,7 @@ be a thin shell over a near-total dialect
 ### Dependency injection and composition roots
 
 `storage::StorageFactory` (`storage/src/storage_factory.rs`) owns the
-runtime-selected pool and mints any of the sixteen `Arc<dyn *Storage>` handles
+runtime-selected pool and mints any of the fifteen `Arc<dyn *Storage>` handles
 or the sealed `WriteScope` on demand. Database opening returns this factory
 rather than constructing storage handles. It stays at a composition root: the
 `Commands::execute` dispatcher and its nested action dispatchers open non-serve
@@ -418,12 +419,12 @@ client-validation mapping
   writer. Two further rules therefore hold on any path SQLite can execute: no
   per-row write loops (a fan-out issues **one** batched storage call), and no
   CPU-heavy or foreign-I/O work between a write transaction's first write and
-  its commit. `FeedEventStorage::enqueue_many`
-  (`storage/src/feed_events.rs:260`) is the reference implementation: one
-  batched insert in its caller-owned transaction. Post mutation services call it
-  inside the mutation's existing `WriteScope`; the feed worker calls it in
-  `ENQUEUE_CHUNK`-bounded transactions (`server/src/feed/worker.rs:136`), so
-  batch size is capped by construction
+  its commit. `feed_jobs::enqueue_regenerations` (`storage/src/feed_jobs.rs`) is
+  the reference implementation: one `JobQueue::enqueue_many` call in its
+  caller-owned transaction. Post mutation services call it inside the mutation's
+  existing `WriteScope`; the feed worker calls it in `ENQUEUE_CHUNK`-bounded
+  transactions of 256 paths (`server/src/feed/worker.rs`), so batch size is
+  capped by construction
   ([ADR-0092](adr/0092-sqlite-bounded-write-lock-occupancy.md)). Exact Manage
   Posts mutations are the narrow product-driven exception: the confirmed logical
   selection is uncapped and remains one atomic transaction, while each set-based
@@ -434,9 +435,9 @@ client-validation mapping
   restore, is a **startup-only** exception: after old-version writers are
   drained and before traffic or Feed workers, SQLite holds `BEGIN IMMEDIATE`
   while rendering and CAS-updating at most 100 Posts with their Media
-  references, affected Feed events, and checkpoint in one transaction. Per-Post
-  parse limits and commits between batches bound its lock hold; no request path
-  or recurring worker inherits this exception
+  references, affected feed regeneration Jobs, and checkpoint in one
+  transaction. Per-Post parse limits and commits between batches bound its lock
+  hold; no request path or recurring worker inherits this exception
   ([host code-block highlighting and projection refresh](adr/0221-host-code-block-highlighting-and-projection-refresh.md)).
 - **Slug-ordered tag locks.** A transaction that will touch several `tags` rows
   sorts them by slug before acquiring any lock, so every transaction takes the
@@ -502,20 +503,24 @@ restore also requires an exact current database schema version, but no schema
 transformation is implied and a migration change does not itself establish a
 format change. Package version and the backend-specific schema checksum remain
 provenance only, so older and newer packages restore silently when the format
-and exact-schema authorities match. An unsupported format or schema mismatch is
-a typed incompatibility that fails before database or media mutation, distinct
-from malformed backup content and relational constraint failure. Typed-domain
-invariant violations instead retain #725's restore-and-report behavior: data and
-media restore, then the command reports current-domain violations. The #1940
-timestamp transition enforces a stricter database-admission rule: selected PG
-export timestamps use UtcInstant's canonical fixed-nine UTC output, preserving
-stored micros and NULLs. Restore validates canonical selected cells before
-native PG binding and validates the entire selected population before commit
-even with pending work and no triggers; queue import never bypasses validation
-or consumes work. Exact-schema compatibility, closed restore-cell roles and
-existing database/media/Theme ownership remain. Both-direction same-schema
-restore retains the existing ns/micros precision limitation, without a
-cross-schema legacy-backup framework
+and exact-schema authorities match. A backup written before migration 0057 still
+holds `feed_events`, so it is restored with the release that wrote it and then
+upgraded; the upgrade deletes the cached feed of every feed with unfinished or
+dead-lettered `feed_events` work, so it renders again on its next read without a
+ping, and drops that work unconverted. An unsupported format or schema mismatch
+is a typed incompatibility that fails before database or media mutation,
+distinct from malformed backup content and relational constraint failure.
+Typed-domain invariant violations instead retain #725's restore-and-report
+behavior: data and media restore, then the command reports current-domain
+violations. The #1940 timestamp transition enforces a stricter
+database-admission rule: selected PG export timestamps use UtcInstant's
+canonical fixed-nine UTC output, preserving stored micros and NULLs. Restore
+validates canonical selected cells before native PG binding and validates the
+entire selected population before commit even with pending work and no triggers;
+queue import never bypasses validation or consumes work. Exact-schema
+compatibility, closed restore-cell roles and existing database/media/Theme
+ownership remain. Both-direction same-schema restore retains the existing
+ns/micros precision limitation, without a cross-schema legacy-backup framework
 ([Canonical comparable instants](adr/0245-canonical-comparable-instants.md)).
 
 Restore is authoritative and order-independent: both backends clear every target
@@ -591,9 +596,9 @@ job runner's poll is one of these workers.
 A **Job** (`CONTEXT.md`) is durable work that outlives the request that asked
 for it, stored in the application database
 ([durable job queue](adr/0286-durable-job-queue-in-the-application-database.md)).
-Outbound password-reset, email-verification and invitation mail are its only
-kinds. The feed worker and `feed_events` are a separate mechanism, and whether
-other work adopts this one is open
+Its kinds are outbound password-reset, email-verification and invitation mail,
+and Syndication Feed regeneration and WebSub publication
+([Syndication feeds](#syndication-feeds)). Whether other work adopts it is open
 ([#2218](https://github.com/jaunder-org/jaunder/issues/2218)).
 
 **Queue.** `storage/src/job_queue/` owns the `job_queue` table, the types
@@ -629,17 +634,21 @@ places in (kind, key) byte order, so the queue does not deadlock itself.
 interval. It reads whether there is work before it opens a write scope, so an
 idle runner never takes SQLite's write lock. A claim holds for a five-minute
 lease and counts the attempt, so a Job that kills the process exhausts its
-budget. Each claimed Job runs in its own task. One policy covers every kind: at
-most four Jobs run at once, the longest due first, under one deadline and one
-backoff schedule. Handlers are constructor-injected and registered at the serve
-composition root; only the runner holds them
-([ADR-0016](adr/0016-dependency-injection-and-appstate.md)).
+budget. Each claimed Job runs in its own task. Every kind shares one limit of
+four Jobs at once, the longest due first, one deadline and one lease. Each kind
+has its own backoff schedule, which also sets its attempt budget. Handlers are
+constructor-injected and registered at the serve composition root; only the
+runner holds them ([ADR-0016](adr/0016-dependency-injection-and-appstate.md)).
+Feed Jobs share the four slots with mail, and the publisher gate serializes
+them, so a burst of slow pings can delay mail.
 
-**Handler contract** (`server/src/job_queue/handler.rs`). A handler has one
-method, `perform`. It does the work with no transaction of the runner's open,
-under a deadline shorter than the lease; it may open short write scopes of its
-own. The runner then completes the Job in a transaction of its own. A panic
-fails the attempt; the runner reports it without its text.
+**Handler contract** (`server/src/job_queue/handler.rs`). A handler names its
+kind's backoff schedule (`SCHEDULE`) and has one method, `perform`. It does the
+work with no transaction of the runner's open, under a deadline shorter than the
+lease; it may open short write scopes of its own. The runner then completes the
+Job in a transaction of its own, so a crash between a handler's write and that
+completion runs the Job again. A panic fails the attempt; the runner reports it
+without its text.
 
 **Failure.** A `Failure` is a closed `FailureClass` and an optional
 `JobDiagnostic`. The class alone decides whether the Job is retried, and it is
@@ -648,12 +657,14 @@ characters, cut with "…", such as an SMTP reply with its code or a database or
 decode error. It may quote a payload or name a recipient, so it is stored on the
 row, with a retry or a dead letter, and shown to operators, but never traced,
 logged or counted, and its `Debug` is redacted. `internal` is the class of a
-failure inside the server itself. A retryable failure waits out the runner's
-backoffs. A terminal one, a spent attempt budget, an undecodable payload or an
-expiry that has passed, or would pass before the next attempt, makes the Job a
-dead letter. Dead letters are kept for seven days and can be listed and redriven
-([Current CLI surface](#current-cli-surface)). Redrive refuses an expired Job
-and one whose key has newer work.
+failure inside the server itself. A retryable failure waits out its kind's next
+backoff, or the delay the failure requests in its place, such as a hub's
+`Retry-After`. A terminal one, a spent attempt budget, an undecodable payload or
+an expiry that has passed, or would pass before the next attempt, makes the Job
+a dead letter. Dead letters are kept for seven days and can be listed and
+redriven ([Current CLI surface](#current-cli-surface)), and the feed kinds' also
+from the WebSub page. Redrive refuses an expired Job and one whose key has newer
+work.
 
 **Admission.** A producer rejects what it cheaply can before it enqueues,
 without a write; the runner takes no part. A private fact, such as whether an
@@ -723,7 +734,7 @@ The existing `idempotency_keys` table stores the key as `TEXT NOT NULL` and
 enforces `UNIQUE(user_id, key)`. Storage serializes each `(user_id, key)` pair
 inside the create transaction (`SQLite`'s writer lock; a `PostgreSQL` advisory
 lock plus row lock). A durable mapping returns its selected `PostId` as the
-replay decision without attempting new Post or feed-event writes; the AtomPub
+replay decision without attempting new Post or feed-job writes; the AtomPub
 handler fetches that fixed Post rather than looking the mapping up again after
 rollback. Fresh creation returns `201`; while its original Post remains active,
 same-User key reuse returns that original Post as `200`, even when the new
@@ -787,22 +798,21 @@ Details in the testing section.
   ([structural write scopes and mutation outcomes](adr/0164-structural-write-scopes-and-mutation-outcomes.md)).
   Its explicit `run` boundary supplies a sealed mutable `WriteTransaction`
   capability, never storage lookup or arbitrary SQL. The closed audited
-  application surface has exactly 110 declarations: Audience (5), Dead Letter
-  Queue (2), Email Verification (3), Feed Cache (2), Feed Event (12), Invite
-  (2), Job Queue (1), Media (2), Password Reset (2), Passkey (11), Post (12),
-  Publisher (5), Runner Queue (4), Session (5), Site Config (11), Subscription
-  (2), User Config (2), Theme (22), and User (5). Theme Copy and editor Save
-  include audited source validation (`validate_system_copy_source`), coherent
-  saved-source and serialized selection reads (`copy_snapshot`,
-  `selection_for_update`), and atomic automatic-name, quota and draft creation
-  (`create_theme_automatic`) in the caller's scope. Cross-store account
-  mutations compose these capability-taking primitives as storage-owned
-  functions
+  application surface has exactly 97 declarations: Audience (5), Dead Letter
+  Queue (2), Email Verification (3), Feed Cache (2), Invite (2), Job Queue (1),
+  Media (2), Password Reset (2), Passkey (11), Post (11), Publisher (5), Runner
+  Queue (4), Session (5), Site Config (11), Subscription (2), User Config (2),
+  Theme (22), and User (5). Theme Copy and editor Save include audited source
+  validation (`validate_system_copy_source`), coherent saved-source and
+  serialized selection reads (`copy_snapshot`, `selection_for_update`), and
+  atomic automatic-name, quota and draft creation (`create_theme_automatic`) in
+  the caller's scope. Cross-store account mutations compose these
+  capability-taking primitives as storage-owned functions
   ([account mutations compose storage primitives](adr/0166-account-mutations-compose-storage-primitives.md)).
   Each declaration takes `&mut WriteTransaction`; there are no pool-backed,
   auto-committing, standalone, or compatibility mutation paths. The structural
   gate derives the observed declarations, compares them with the closed
-  110-method list, rejects unknown, missing, and duplicate declarations, and
+  97-method list, rejects unknown, missing, and duplicate declarations, and
   rejects production transaction starts that bypass the
   `WriteScope`/`WriteTransaction` composition. It excludes administrative
   lifecycle work, dialect code, and internal helpers. `run` holds a pooled
@@ -948,8 +958,8 @@ conversion, and canonical stripping, and returns effective metadata plus
 non-authoritative bookkeeping. Web and AtomPub adapters map their wire presence
 into that interface. Storage-owned `perform_post_creation_with_media_ownership`,
 `perform_post_update_with_media_ownership`, `publish_post`, `unpublish_post`,
-and `soft_delete_post` then persist the canonical transition and its earned
-public-feed events in one `WriteScope`; module-qualified host free functions
+and `soft_delete_post` then persist the canonical transition and its earned feed
+regeneration Jobs in one `WriteScope`; module-qualified host free functions
 construct ETags, and final slug/format/time are checked inside the write
 transaction before commit or revision creation. For Post update, that check and
 every other in-transaction decision (ownership, no-op, slug freeze, publish
@@ -1372,9 +1382,9 @@ post's `rendered_html` — Atom `type="html"` and the RSS/JSON Feed equivalents
 its Copyright Declaration independently of authored and rendered Post content:
 Atom uses native rights and license fields, RSS uses namespaced item fields, and
 JSON Feed uses a `_jaunder` item extension. AtomPub remains unchanged. A User
-Content License or Display Name mutation atomically enqueues every affected
-Site, Site Tag, User, and User Tag feed event; enqueue failure fails the same
-mutation, and the existing publisher generation gate regenerates those
+Content License or Display Name mutation atomically enqueues the regeneration of
+every affected Site, Site Tag, User, and User Tag feed; enqueue failure fails
+the same mutation, and the existing publisher generation gate regenerates those
 representations before duplicate-safe, at-least-once WebSub publication
 ([user-wide current Content Rights decision](adr/0206-user-wide-current-content-rights.md)).
 Titled Atom entries use the persisted Rendered Title as an HTML text construct;
@@ -1388,11 +1398,14 @@ present, otherwise the host-owned rendered-body fallback; RSS descriptions and
 complete rendered bodies remain unchanged. The CSR-reached `common::feed`
 grammar is exactly `FeedFormat`, `FeedSurface`, and `canonicalize`; the
 remaining Syndication Feed types and qualified rendering operations live in
-`host`. `server/src/feed/handlers.rs` serves the cached bytes, and
-`regenerate::feed` rebuilds them. Scheduled posts reach feeds through
-`FeedWorker::go_live_pass` (`server/src/feed/worker.rs:112`): both the
-steady-state `(last_tick, now]` pass and feed-relative restart catch-up enqueue
-only non-deleted Public Posts after their publication time becomes due
+`host`. `server/src/feed/handlers.rs` serves the cached bytes.
+`regenerate::regenerate_current` (`server/src/feed/regenerate.rs`) rebuilds them
+for both a cache miss on read and a regeneration Job, rendering again when the
+publisher changed during the render. Scheduled posts reach feeds through
+`FeedWorker::go_live_pass` (`server/src/feed/worker.rs`): both the steady-state
+`(last_tick, now]` pass and feed-relative restart catch-up enqueue the
+regeneration of feeds for only non-deleted Public Posts after their publication
+time becomes due
 ([ADR-0027](adr/0027-scheduled-publishing-time-gated-visibility.md)).
 
 **Accepted membership.** Cached membership applies anonymous/Public eligibility
@@ -1559,35 +1572,82 @@ User, Site Tag, and User Tag Syndication Feed URL in RSS, Atom, and JSON. One
 optional site-wide hub is advertised in each representation; a **WebSub Publish
 Ping** names that exact URL as its topic and carries no content. The trigger is
 a protocol-independent change to at least one concrete public feed
-representation. Post mutation and affected-feed events are to commit as a
-transactional outbox; the worker commits the regenerated cache before
-duplicate-safe, at-least-once remote publication. Hub configuration changes use
-a coherent snapshot and durable generation, atomically invalidating every cached
-feed on an actual normalized change. A kernel-backed publisher gate serializes
-the final cache-commit/publish region with configuration mutation, without
-holding a database transaction across rendering or HTTP
-([publisher-side WebSub decision](adr/0137-publisher-side-websub.md)); durable
-publisher fencing is recorded in `docs/adr/0173-publisher-generation-gate.md`.
+representation. A Post mutation and the regeneration of its affected feeds
+commit together as a transactional outbox; the regenerated cache is committed
+before duplicate-safe, at-least-once remote publication. Hub configuration
+changes use a coherent snapshot and durable generation, atomically invalidating
+every cached feed on an actual normalized change. A kernel-backed publisher gate
+serializes the final cache-commit/publish region with configuration mutation,
+without holding a database transaction across rendering or HTTP
+([publisher-side WebSub decision](adr/0137-publisher-side-websub.md),
+[publisher generation gate](adr/0173-publisher-generation-gate.md)).
 
-**Current publisher behavior.** Production pings through
-`WebSubClient::send_publish(&HubUrl, &FeedUrl)`
-(`server/src/websub/contract.rs:45`) and reports `Success`, `Exhausted`,
-`Failed`, or `NoHub`. Web and AtomPub mutations converge on storage-owned
-create, update, publish, unpublish, and soft-delete services. Those services
-classify the locked old and new anonymous/Public projection, derive the union of
-affected Site, User, Site Tag, and User Tag paths in every format, and insert
-feed events in the Post mutation's `WriteScope` transaction. Configuration
-changes, cache commits, and publication now use the shared publisher seam;
-remaining recovery policy is tracked by
-[#1052](https://github.com/jaunder-org/jaunder/issues/1052).
+**Producers.** Web and AtomPub mutations converge on storage-owned create,
+update, publish, unpublish, and soft-delete services. Those services classify
+the locked old and new anonymous/Public projection, derive the union of affected
+Site, User, Site Tag, and User Tag paths in every format, and enqueue their
+`feed.regenerate` Jobs in the Post mutation's `WriteScope` transaction through
+`feed_jobs::enqueue_regenerations`. Profile and licence changes, the bounded
+Post projection refresh and the rendered-post code migration enqueue
+regenerations the same way, each in its own transaction. The feed worker
+enqueues only what no write announces: its startup catch-up and its go-live
+pass, in chunks of 256 paths. The two kinds, `feed.regenerate` and
+`feed.publish`, are in `storage/src/feed_jobs.rs`; each is keyed by its feed
+path and never expires ([Background jobs](#background-jobs)).
 
-The
-[bounded transient-data retention decision](adr/0167-bounded-transient-data-retention.md)
-makes completed feed events cleanup-eligible immediately and retains exhausted
-events for seven days before making them cleanup-eligible. It is terminal-row
-retention, not a recovery or redrive decision for #1052, and does not apply to
-`feed_cache`. `HttpWebSubClient` runs in production; noop and file-capture
-implementations back tests.
+**Regeneration** (`server/src/job_queue/feed/regeneration.rs`). The handler
+reads a publisher snapshot and renders the feed with neither the gate nor a
+transaction held. It then takes the gate and, in one short write scope of its
+own, commits the cache fenced by the snapshot's generation and, when the
+snapshot has a hub, enqueues the feed's `feed.publish` in the same transaction.
+A hubless regeneration completes without enqueuing anything. A stale generation
+releases the gate and renders again within the same attempt, through
+`regenerate::regenerate_current`, the loop the read path's cache-miss render
+uses too.
+
+**Publication** (`server/src/job_queue/feed/publication.rs`). The handler reads
+the snapshot and the cached feed; a missing cache entry enqueues a regeneration
+instead. It then takes the gate and checks the generation; a stale one also
+enqueues a regeneration instead. With no hub now, it completes and counts
+`no_hub`; with no base URL, it fails as `missing_base_url` and is retried, since
+an operator can set one. Otherwise it pings the composed public feed URL while
+holding the gate. A refusal for good, such as 410, dead-letters the Job at once
+with a diagnostic naming the hub's status. A transport failure, timeout, 408,
+429 or 5xx is retried; a hub's `Retry-After`, capped at 24 hours by the client,
+replaces the next wait.
+
+**The gate is enforced by the guard's API.** The fenced cache commit in the
+caller's transaction (`PublisherFinalizationGuard::commit_cache_in`) and the
+ping (`PublisherFinalizationGuard::ping`) are methods of the guard, so neither
+compiles without the gate held; compile-fail doctests in
+`server/src/publisher.rs` show it. Each handler takes the gate after its reads
+and before any transaction of its own, and holds it through the commit or the
+ping it guards
+([publisher generation gate](adr/0173-publisher-generation-gate.md)). The
+guarantee covers the server API: `storage::PublisherStorage::commit_cache` and
+`WebSubClient::send_publish` (`server/src/websub/contract.rs`) stay public.
+`HttpWebSubClient` runs in production; noop and file-capture implementations
+back tests.
+
+**Retries and keys.** Regeneration has seven attempts over about six and a half
+hours, and publication ten over about three days. A newer enqueue for a feed
+replaces its pending Job in place, keeping that Job's wait and resetting its
+attempts. So while a feed's Job backs off, a new change waits out the backoff,
+up to 2 hours for regeneration and up to 24 hours for publication, and a feed
+that keeps changing while it keeps failing never becomes a dead letter. A crash
+after a handler's write and before its completion runs the Job again, which can
+repeat a ping
+([publisher-side WebSub decision](adr/0137-publisher-side-websub.md)).
+
+**Recovery.** The WebSub page (`/admin/websub`) lists the two feed kinds' dead
+letters newest first, with each one's kind and the feed path it is keyed by,
+which is public. Its redrive accepts only feed-kind ids, checked in the redrive
+statement itself, so a mail Job's id refuses the whole selection.
+`jaunder job-queue dead-letters` covers the same dead letters from the command
+line, without the feed path. Feed dead letters are kept and pruned as every job
+dead letter is, under the
+[bounded transient-data retention decision](adr/0167-bounded-transient-data-retention.md),
+which does not apply to `feed_cache`.
 
 ### Committed direction — inbound federation
 
@@ -3225,10 +3285,12 @@ CSR consume the same resolved identity for its title, optional tagline, and
 metadata; the existing public-theme `masthead` and `site-title` concepts remain
 the complete Style Contract surface.
 
-`job-queue dead-letters list` and `redrive` inspect background jobs that failed
-for good and enqueue exact ones again, under new ids. The list prints no payload
-or key, though a failure's diagnostic may quote either. A redriven job runs as
-it was first requested, even if a newer one has since finished.
+`job-queue dead-letters list` and `redrive` inspect background jobs of every
+kind, feed regeneration and publication included, that failed for good and
+enqueue exact ones again, under new ids; `list --kind feed.regenerate` or
+`--kind feed.publish` narrows it to one kind. The list prints no payload or key,
+though a failure's diagnostic may quote either. A redriven job runs as it was
+first requested, even if a newer one has since finished.
 
 **Transient-data cleanup.** The
 [bounded transient-data retention decision](adr/0167-bounded-transient-data-retention.md)
@@ -3241,9 +3303,10 @@ retries during the next scheduled run. Before uploads are accepted, startup
 clears `media/tmp`; failure to clear it is fatal. The policy excludes durable
 Posts, revisions, tombstones, and referenced media; non-expiring sessions and
 App Passwords; `feed_cache`; and external captures, and deliberately creates no
-generic retention framework. Dead letters of the durable job queue are kept for
-seven days after they terminate, as exhausted feed events are, and are then
-deleted in one statement. Pending and claimed jobs are work, not retained data.
+generic retention framework. Dead letters of the durable job queue, feed jobs'
+included, are kept for seven days after they terminate and are then deleted in
+one statement, under the `job_queue` retention domain. Pending and claimed jobs
+are work, not retained data.
 
 `site-config` is not a free-form door. Its `key` argument is host-owned
 `SiteConfigKey`, so clap rejects an unknown key at parse time, and each key
@@ -4065,13 +4128,12 @@ parse fn, `Serialize`/`Deserialize`, and — with the opt-in `sqlx` flag
 (`macros/src/text_enum.rs:302`) — the storage bridge. It is an attribute rather
 than a derive because a derive cannot add attributes to its item, and it must be
 the item's first attribute, since an attribute macro sees only what is written
-below it. Fourteen enums adopt it, eight of them with `sqlx`: `PostFormat`
-(`common/src/render.rs:26`), `TargetKind` and `DefaultAudience`
+below it. Enums across the workspace adopt it; those with `sqlx` include
+`PostFormat` (`common/src/render.rs:26`), `TargetKind` and `DefaultAudience`
 (`common/src/visibility.rs:43,180`), `MediaSource`
 (`common/src/media/storage.rs`), `SmtpTlsMode`
-(`common/src/smtp_tls_mode.rs:18`), the host-owned `UserConfigKey` and
-`SiteConfigKey` (`host/src/config_key.rs:206,91`), and host-owned
-`FeedEventStatus`.
+(`common/src/smtp_tls_mode.rs:18`), and the host-owned `UserConfigKey` and
+`SiteConfigKey` (`host/src/config_key.rs:206,91`).
 
 The attribute owns the _convention_; `strum` owns the _engine_ — token mapping,
 `Display`, `FromStr`, `VariantArray`, `EnumMessage`
@@ -4140,14 +4202,12 @@ decode per row and skip the failures (`list_media` fetches raw rows rather than
 `query_as` for exactly this reason, `storage/src/media.rs:275-325`;
 `feed_urls_needing_catchup` at `storage/src/posts/syndication.rs`), so a single
 unusable row costs only itself instead of 500-ing a media list or wedging the
-feed worker's `last_tick` forever. Three guardrails bound it: direct single-row
-lookups (`get_media`, `find_by_hash`) stay strict; the feed-event claim's
-diversion to the purge list is **column-scoped** — only a `feed_url` decode
-failure may divert, since `purge_corrupt` DELETEs and a
-treat-any-error-as-corrupt wrapper would widen a destructive path from one
-column to ten (`storage/src/feed_events.rs:57-79`, #728); and a row whose own id
-will not decode fails the batch. Dual-backend tests assert the skip/purge
-behaviour per site.
+feed worker's `last_tick` forever. Two guardrails bound it: direct single-row
+lookups (`get_media`, `find_by_hash`) stay strict, and a row whose own id will
+not decode fails the batch. No scan diverts a row to a destructive path. On the
+job queue, a payload that will not decode makes its Job a dead letter rather
+than stopping the queue, and a feed dead letter whose key is not a feed path is
+listed without one. Dual-backend tests assert the skip behaviour per site.
 
 **Time.** `common::time::UtcInstant` is the domain type for absolute UTC
 instants at web and storage boundaries, wrapping `jiff::Timestamp`; its
@@ -4205,7 +4265,8 @@ remain transitively through unavoidable third-party implementation dependencies
 ([Jiff time model](adr/0182-jiff-time-model.md)). The instants of `job_queue`
 join only the portable backup population: its PostgreSQL cells export, and its
 restored cells are admitted, in canonical form, but the closed normalization and
-trigger population does not include the table.
+trigger population does not include the table. That population's enforcement is
+24 SQLite triggers and 12 PostgreSQL constraints.
 
 **URLs.** The `url` crate is the sanctioned absolute-URL parser and normalizer,
 and it is a direct dependency of `common` (`common/Cargo.toml:24`) — which means

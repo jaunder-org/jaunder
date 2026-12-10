@@ -119,6 +119,37 @@ add.
   and reports a failure without the database's text. Pending and claimed Jobs
   are work, not retained data.
 
+## Addendum (2026-12-09): feed work moved onto the queue (#2259)
+
+As of [#2259](https://github.com/jaunder-org/jaunder/issues/2259), Syndication
+Feed regeneration and WebSub publication ran on this queue, as the kinds
+`feed.regenerate` and `feed.publish`, and `feed_events` was dropped.
+
+- The port added two things to the runner: a backoff schedule per kind, which
+  also set each kind's attempts, and a delay a failure could request in place of
+  its kind's next wait, such as a hub's `Retry-After`. Concurrency, deadline and
+  lease stayed shared. Mail kept about nine hours of retries; feed regeneration
+  got about six and a half, and WebSub publication about three days.
+- It added no phase that wrote in the completing transaction, no outcome carried
+  into it, and no decline that spared the attempt, which the Decision above had
+  deferred to it. Each feed handler wrote in a short write scope of its own while
+  it held the publisher gate
+  ([ADR-0173](0173-publisher-generation-gate.md)). A crash after that write and
+  before completion ran the Job again; ADR-0137 accepted the repeated ping. A
+  commit phase would have made the write and completion exactly-once, but only
+  feeds would have used it.
+- Because a newer enqueue kept the replaced Job's wait, new work for a key that
+  was backing off waited out that backoff, and a key that kept getting new work
+  while it kept failing never became a dead letter.
+- Shared concurrency meant a burst of slow feed jobs, which the gate serialized,
+  could fill the runner's slots and delay mail.
+- The WebSub page listed the feed kinds' dead letters with their feed path and
+  redrove only those kinds.
+- The audited write surface of ADR-0164 lost `feed_events`'s twelve methods, so
+  the census held 97.
+
+Current state: [Background jobs](../ARCHITECTURE.md#background-jobs).
+
 <!--
 Shipping an ADR includes updating docs/ARCHITECTURE.md (and CONTEXT.md when
 the ubiquitous language changes) in the same change — the view is the home

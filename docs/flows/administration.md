@@ -28,8 +28,8 @@ Matrix: `matrix:docs/coverage/csr-e2e-matrix.md#administration`
 | `endpoint:/api/smtp/update_settings`              | Covered | Atomically persists operator-managed relay settings and paired credential intent.                  |
 | `endpoint:/api/websub/get_websub_settings`        | Covered | Seeds the configured hub form from the coherent publisher snapshot.                                |
 | `endpoint:/api/websub/update_websub_hub`          | Covered | Applies an operator-authorized, generation-fenced hub mutation.                                    |
-| `endpoint:/api/websub/list_dead_letters`          | Covered | Pages regeneration or publication dead letters for operator recovery.                              |
-| `endpoint:/api/websub/redrive_dead_letters`       | Covered | Atomically returns the exact selected dead-letter IDs to the eligible phase.                       |
+| `endpoint:/api/websub/list_dead_letters`          | Covered | Pages feed-job dead letters, newest first, with each one's kind and feed path.                     |
+| `endpoint:/api/websub/redrive_dead_letters`       | Covered | Atomically redrives the exact selected feed-job IDs as new Jobs, refusing any other kind.          |
 
 Administration is split into four direct-entry operator routes: site identity,
 backups, SMTP relay configuration, and `WebSub` recovery. Each page loads
@@ -59,7 +59,7 @@ a backup already in progress refuses it as a conflict. Destination, retention,
 and mode apply from the next backup; the schedule, and whether scheduled backups
 run at all, take effect after a restart. `/admin/smtp` owns persisted outbound
 relay and paired credential intent; and `/admin/websub` owns the publisher hub
-plus regeneration and publication dead-letter recovery.
+plus recovery of `feed.regenerate` and `feed.publish` dead letters.
 
 For Passkeys, the canonical base URL is a credential-binding WebAuthn origin:
 its exact origin is checked by the browser and its hostname is the RP ID.

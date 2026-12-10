@@ -72,9 +72,10 @@ audiences, and media references captured in that revision. The sidebar reaches
 the global route, while each active owner Post exposes its own History action.
 Deleted Posts remain discoverable and inspectable from the global list.
 
-Every create, update, publish, unpublish, and published delete also enqueues
-feed/tag regeneration work after storage commits, so the visible authoring route
-transition and the background timeline rebuild stay coupled.
+Every create, update, publish, unpublish, and published delete also enqueues the
+regeneration of its affected feeds as `feed.regenerate` Jobs in the same
+transaction, so the visible authoring route transition and the background feed
+rebuild commit together.
 
 ## Draft, edit, publish, and unpublish
 
@@ -84,7 +85,7 @@ sequenceDiagram
     participant Posts as posts/*
     participant Site as SiteConfigStorage
     participant Store as PostStorage
-    participant Feed as FeedEventStorage
+    participant Feed as JobQueue (feed.regenerate)
 
     Browser->>Posts: get_default_audience_selection
     Posts->>Site: read site default audience

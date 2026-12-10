@@ -754,7 +754,7 @@ engine). The failure mode is always "please update," never silent corruption.
 - **provenance** — an Item's origin tag (protocol, source, upstream id, archived
   version). Protocol is _provenance_, **not** structure.
 - **feed** — **strictly a syndication feed: RSS, Atom, or JSON Feed — nothing
-  else.** The `feed_*` family (`feed_url`, `feed_cache`, `feed_events`,
+  else.** The `feed_*` family (`feed_url`, `feed_cache`, `feed_jobs`,
   `source_feeds`) is syndication-only; never a synonym for publication, source,
   timeline, or actor.
 - **source** — an external thing you follow, per-protocol (`source_feeds` /
