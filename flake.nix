@@ -21,7 +21,7 @@
     flake-utils.url = "github:numtide/flake-utils";
     crane.url = "github:ipetkov/crane";
     atom-fork = {
-      url = "github:jaunder-org/atom/921118c311d2117956d86e25052918e7c549ef00";
+      url = "github:jaunder-org/atom/b0ff8adead40eb499ccbdb8098e935869f1a3f92";
       flake = false;
     };
     orgize-fork = {

@@ -39,7 +39,7 @@ pub struct FeedMeta {
 ///
 /// # Errors
 ///
-/// Returns [`AtomPubError`] if the assembled Atom model cannot be parsed or written.
+/// Returns [`AtomPubError`] if the assembled Atom model cannot be written.
 pub fn render_feed(meta: &FeedMeta, entries: &[Entry]) -> Result<String, AtomPubError> {
     let mut links = vec![rel_link("self", &meta.self_url)];
     // Pagination links emit in a fixed order: first, previous, next.
@@ -53,12 +53,10 @@ pub fn render_feed(meta: &FeedMeta, entries: &[Entry]) -> Result<String, AtomPub
         }
     }
 
-    let mut feed: Feed = format!(
-        "<feed xmlns=\"http://www.w3.org/2005/Atom\"><updated>{}</updated></feed>",
-        meta.updated
-    )
-    .parse()
-    .map_err(AtomPubError::Writer)?;
+    let mut feed = Feed {
+        updated: meta.updated.into(),
+        ..Default::default()
+    };
     feed.id = meta.id.to_string();
     feed.title = Text::plain(meta.title.to_string());
     feed.links = links;

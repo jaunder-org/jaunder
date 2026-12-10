@@ -1462,10 +1462,14 @@ regeneration promise
 The Atom feed document is built by upstream `atom_syndication` through the
 host-owned Syndication Feed renderer; RSS goes through the `rss` crate the same
 way ([ADR-0089](adr/0089-upstream-atom-document-io.md)). The renderer's public
-time seams use domain or Jiff types. `atom_syndication` and `rss` may still
-bring Chrono transitively through their upstream models; their Chrono-backed
-values convert at the protocol adapter and do not define a first-party time seam
-([Jiff time model](adr/0182-jiff-time-model.md)).
+time seams use domain or Jiff types. `rss` may still bring Chrono transitively
+through its upstream model; its Chrono-backed values convert at the protocol
+adapter and do not define a first-party time seam
+([Jiff time model](adr/0182-jiff-time-model.md)). The pinned `atom_syndication`
+fork represents dates as `jiff::ZonedDateTime`, so Atom adapters assign a
+`UtcInstant` directly (through `From<UtcInstant> for jiff::ZonedDateTime`) and
+read one back through `TryFrom<&jiff::ZonedDateTime> for UtcInstant`
+([Atom fork carries Jiff timestamps](adr/drafts/atom-fork-carries-jiff-timestamps.md)).
 
 The authenticated Collection (`server/src/atompub/router.rs:16-33`:
 `/atompub/service`, the per-user post collection and member routes, the media
@@ -1555,26 +1559,33 @@ Atom document I/O remains upstream's, not ours
 [proposed temporary Atom namespace-fork decision](adr/0172-temporary-atom-namespace-fork.md)
 qualifies ADR-0089's registry-only state without rewriting the accepted ADR.
 `jaunder-org/atom` supplies the complete breaking `atom_syndication` 0.13.0
-model at exact revision `921118c311d2117956d86e25052918e7c549ef00` until
-upstream releases the same complete namespace-aware public API and behavior. It
-provides Entry, Feed, and Source parity; represents element and attribute
-identity as namespace URI plus local name with source prefixes only as
-preferred-prefix serialization metadata; preserves namespace-qualified
+model at exact revision `b0ff8adead40eb499ccbdb8098e935869f1a3f92` until
+upstream releases the same complete namespace-aware public API and behavior,
+free of Chrono. It provides Entry, Feed, and Source parity; represents element
+and attribute identity as namespace URI plus local name with source prefixes
+only as preferred-prefix serialization metadata; preserves namespace-qualified
 attributes, ordered mixed content and duplicate children, default namespaces,
 and nested rebinding; and rejects unbound prefixes. Thus upstream still owns
 Atom serialization, including Jaunder's `app:control/app:draft` and `j:slug`
 extensions, without turning an element-scoped `xmlns:` declaration into an
 ordinary attribute.
 
-The user reviewed and accepted that revision, closed fork PR #1, and will open
-the upstream pull request from its branch. Jaunder pins the exact commit
-directly through Cargo `[patch.crates-io]`; it does not depend on a fork
-pull-request merge. The same source is a `flake = false` input and is vendored
-by the atom-only crane `overrideVendorGitCheckout` for hermetic Nix builds. The
-existing `jaunder-org` cargo-deny source allowance remains shared with the live
-lettre fork and is neither removed nor duplicated. Upstream submission, landing,
-and release remain user-owned and outside this cycle. Only after upstream
-releases that same complete namespace-aware API and behavior does Jaunder remove
+That revision builds on the user-accepted namespace-aware commit (`921118c`,
+fork PR #1) and also replaces Chrono with Jiff (fork PR #2): Atom dates are
+`jiff::ZonedDateTime`, written exactly as before, and are parsed by the
+`jaunder-org/diligent-date-parser` Jiff port at revision
+`86d54d8bcde1e60ac9118cf245c08bc44f1a2825`, which atom's own manifest pins
+([Atom fork carries Jiff timestamps](adr/drafts/atom-fork-carries-jiff-timestamps.md)).
+Each pin is a user-accepted fork pull-request commit, kept fetchable by a
+`jaunder-pin-<sha8>` tag. Jaunder pins the exact atom commit directly through
+Cargo `[patch.crates-io]`; it does not depend on a fork pull-request merge. The
+same source is a `flake = false` input and is vendored by the atom-only crane
+`overrideVendorGitCheckout` for hermetic Nix builds; crane fetches the parser
+pin as an ordinary locked git source, like lettre. The existing `jaunder-org`
+cargo-deny source allowance covers both and is shared with the live lettre fork,
+neither removed nor duplicated. Upstream submission, landing, and release remain
+user-owned and outside this cycle. Only after upstream releases that same
+complete namespace-aware API and behavior, free of Chrono, does Jaunder remove
 the atom-only Cargo patch, flake input, and crane vendoring machinery together
 and archive the fork. This is not a revival of the **superseded**
 [ADR-0043](adr/0043-quick-xml-fork-patch.md) two-crate advisory bridge: `rss`

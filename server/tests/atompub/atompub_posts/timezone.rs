@@ -48,7 +48,7 @@ async fn assert_zone_and_instant(response: Response, zone: &str, instant: &str) 
     let xml = body_string(response).await;
     assert!(xml.contains(&format!(">{zone}</")), "{xml}");
     let entry: host::atompub::Entry = xml.parse().unwrap();
-    let at: common::time::UtcInstant = entry.published().unwrap().to_rfc3339().parse().unwrap();
+    let at = common::time::UtcInstant::try_from(entry.published().unwrap()).unwrap();
     assert_eq!(at, instant.parse::<common::time::UtcInstant>().unwrap());
 }
 

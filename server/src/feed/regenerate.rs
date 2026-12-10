@@ -93,8 +93,7 @@ pub async fn render(
     };
     let body = match format {
         FeedFormat::Rss => feed::render_rss(&meta, &items),
-        FeedFormat::Atom => feed::render_atom(&meta, &items)
-            .map_err(|error| RegenerateError::Publisher(error.into()))?,
+        FeedFormat::Atom => feed::render_atom(&meta, &items),
         FeedFormat::Json => feed::render_json(&meta, &items),
     };
     let fingerprint = etag::feed_semantic_fingerprint(format, &meta, &items);

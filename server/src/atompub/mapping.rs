@@ -14,7 +14,6 @@ use common::tagged_url::{self, BaseUrl, EditUriUrl, Permalink};
 use common::time::UtcInstant;
 use common::visibility::AudienceTarget;
 use host::atompub::{self, Category, Content, Entry, Link, Text};
-use std::str::FromStr;
 use storage::{PostFormat, PostRecord};
 
 /// Invalid entry fields that must reject the entire `AtomPub` write.
@@ -147,7 +146,7 @@ pub(super) fn entry_to_post_fields(
     // `no`; only a genuinely absent marker leaves room for Org metadata.
     let published = entry
         .published()
-        .map(|published| UtcInstant::from_str(&published.to_rfc3339()))
+        .map(UtcInstant::try_from)
         .transpose()
         .map_err(|_| InvalidPostFields::PublishedTime)?;
     let lifecycle = match atompub::draft_marker(entry) {
@@ -191,8 +190,8 @@ pub(super) fn entry_to_post_fields(
 ///
 /// # Errors
 ///
-/// Returns [`host::atompub::AtomPubError`] when the emitted Jiff timestamps cannot
-/// be represented by Atom's Chrono-backed entry model.
+/// Returns [`host::atompub::AtomPubError`] as
+/// [`post_to_entry_with_audiences`] does.
 #[cfg(test)]
 fn post_to_entry(
     post: &PostRecord,
@@ -205,9 +204,8 @@ fn post_to_entry(
 ///
 /// # Errors
 ///
-/// Returns [`host::atompub::AtomPubError`] when the emitted Jiff timestamps cannot
-/// be represented by Atom's Chrono-backed entry model, or when storage supplied
-/// an audience set that violates the canonical Atom projection.
+/// Returns [`host::atompub::AtomPubError`] when storage supplied an audience set
+/// that violates the canonical Atom projection.
 pub fn post_to_entry_with_audiences(
     post: &PostRecord,
     audiences: &[AudienceTarget],
@@ -237,17 +235,11 @@ pub fn post_to_entry_with_audiences(
         });
     }
 
-    // atom_syndication remains Chrono-backed. Build its timestamps by parsing
-    // Jiff's canonical Atom wire representation at this protocol boundary.
-    let mut entry: Entry = format!(
-        "<entry xmlns=\"http://www.w3.org/2005/Atom\"><updated>{}</updated>{}</entry>",
-        post.updated_at,
-        post.published_at
-            .map(|published| format!("<published>{published}</published>"))
-            .unwrap_or_default(),
-    )
-    .parse()
-    .map_err(host::atompub::AtomPubError::Writer)?;
+    let mut entry = Entry {
+        updated: post.updated_at.into(),
+        published: post.published_at.map(Into::into),
+        ..Default::default()
+    };
     entry.id = edit_uri.to_string();
     entry.title = Text::plain(
         post.title
@@ -1185,9 +1177,9 @@ mod tests {
                 .published()
                 .expect("published post maps to an Atom published timestamp")
                 .timestamp(),
-            now.value().as_second()
+            now.value()
         );
-        assert_eq!(entry.updated().timestamp(), now.value().as_second());
+        assert_eq!(entry.updated().timestamp(), now.value());
         Ok(())
     }
 }

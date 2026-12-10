@@ -239,17 +239,17 @@ checksum = "d48d93a31c932d58b9fd68664a904ae5b74bea37f06c5f68d5bec92f0cdd106d"
 dependencies = [
  "chrono",
  "derive_builder",
- "diligent-date-parser",
+ "diligent-date-parser 0.1.5 (registry+https://github.com/rust-lang/crates.io-index)",
  "quick-xml 0.41.0",
 ]
 
 [[package]]
 name = "atom_syndication"
 version = "0.13.0"
-source = "git+https://github.com/jaunder-org/atom?rev=921118c311d2117956d86e25052918e7c549ef00#921118c311d2117956d86e25052918e7c549ef00"
+source = "git+https://github.com/jaunder-org/atom?rev=b0ff8adead40eb499ccbdb8098e935869f1a3f92#b0ff8adead40eb499ccbdb8098e935869f1a3f92"
 dependencies = [
- "chrono",
- "diligent-date-parser",
+ "diligent-date-parser 0.1.5 (git+https://github.com/jaunder-org/diligent-date-parser?rev=86d54d8bcde1e60ac9118cf245c08bc44f1a2825)",
+ "jiff",
  "quick-xml 0.41.0",
 ]
 
@@ -1237,6 +1237,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8ede7d79366f419921e2e2f67889c12125726692a313bffb474bd5f37a581e9"
 dependencies = [
  "chrono",
+]
+
+[[package]]
+name = "diligent-date-parser"
+version = "0.1.5"
+source = "git+https://github.com/jaunder-org/diligent-date-parser?rev=86d54d8bcde1e60ac9118cf245c08bc44f1a2825#86d54d8bcde1e60ac9118cf245c08bc44f1a2825"
+dependencies = [
+ "jiff",
 ]
 
 [[package]]
