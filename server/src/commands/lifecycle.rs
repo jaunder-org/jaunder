@@ -938,17 +938,14 @@ async fn prepare_server_with_trusted_proxies(
         capture.map(|paths| paths.mail.clone()),
     )
     .await?;
-    let job_runner = job_runner(
-        &dependencies,
-        &publisher_service(
-            storage.storage_path.clone(),
-            Arc::clone(&dependencies.publisher),
-            dependencies.write_scope.clone(),
-        ),
-        Arc::clone(&mailer),
-        default_client(capture.map(|paths| paths.websub.clone())),
-        UtcInstant::now,
-    )?;
+    let publisher = publisher_service(
+        storage.storage_path.clone(),
+        Arc::clone(&dependencies.publisher),
+        dependencies.write_scope.clone(),
+    );
+    let websub = default_client(capture.map(|paths| paths.websub.clone()));
+    let mail = Arc::clone(&mailer);
+    let job_runner = job_runner(&dependencies, &publisher, mail, websub, UtcInstant::now)?;
     let worker_setup = prepare_background_worker_setup_from_dependencies(
         &dependencies,
         backup.clone(),

@@ -1892,15 +1892,17 @@ mod tests {
         /// finds the queue it enqueues feed regenerations on, as it would then.
         async fn create_job_queue(&self) {
             self.early_job_queue.store(true, Ordering::SeqCst);
+            // Chosen before the pool macro, which expands its body once per
+            // backend, so each backend runs only its own arm.
+            let sql = match &self.pool {
+                CloseablePool::Sqlite(_) => {
+                    include_str!("../migrations/sqlite/0055_create_job_queue.sql")
+                }
+                CloseablePool::Postgres(_) => {
+                    include_str!("../migrations/postgres/0055_create_job_queue.sql")
+                }
+            };
             crate::with_closeable_pool!(&self.pool, pool, {
-                let sql = match &self.pool {
-                    CloseablePool::Sqlite(_) => {
-                        include_str!("../migrations/sqlite/0055_create_job_queue.sql")
-                    }
-                    CloseablePool::Postgres(_) => {
-                        include_str!("../migrations/postgres/0055_create_job_queue.sql")
-                    }
-                };
                 sqlx::raw_sql(sql).execute(pool).await.unwrap();
             });
         }
