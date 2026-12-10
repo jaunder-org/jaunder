@@ -375,9 +375,12 @@ impl CloseablePool {
     /// Returns an error if acquiring a connection or asking for the lock fails
     /// other than by finding it held.
     pub async fn media_reference_is_locked(&self, media: &MediaRef) -> Result<bool, sqlx::Error> {
+        /// `SQLite`'s result code for a database another connection is writing.
+        const SQLITE_BUSY: &str = "5";
         match self {
             CloseablePool::Sqlite(pool) => {
-                // Detached, so that its zero busy timeout never returns to the pool.
+                // Detached, so that neither its zero busy timeout nor a transaction
+                // it begins returns to the pool: dropping it closes both.
                 let mut conn = pool.acquire().await?.detach();
                 sqlx::query("PRAGMA busy_timeout = 0")
                     .execute(&mut conn)
@@ -388,7 +391,7 @@ impl CloseablePool {
                             .as_database_error()
                             .and_then(DatabaseError::code)
                             .as_deref()
-                            == Some("5") =>
+                            == Some(SQLITE_BUSY) =>
                     {
                         Ok(true)
                     }

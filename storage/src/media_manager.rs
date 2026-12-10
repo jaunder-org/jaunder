@@ -3980,12 +3980,11 @@ mod tests {
             &compiled,
         )
         .await;
-        let locks = Arc::new(env.media_content_locks());
         let themes = ThemeManager::new(
             Arc::clone(&env.themes()),
             Arc::clone(&env.media()),
             env.write_scope().clone(),
-            Arc::clone(&locks),
+            Arc::new(env.media_content_locks()),
         );
         assert!(matches!(
             themes
@@ -4067,12 +4066,11 @@ mod tests {
             &compiled,
         )
         .await;
-        let locks = Arc::new(env.media_content_locks());
         let themes = ThemeManager::new(
             Arc::clone(&env.themes()),
             Arc::clone(&env.media()),
             env.write_scope().clone(),
-            Arc::clone(&locks),
+            Arc::new(env.media_content_locks()),
         );
         confirmed(
             themes

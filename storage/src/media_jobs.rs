@@ -4,7 +4,7 @@
 //! may go is decided, when the job performs, over every User's records and
 //! references.
 
-use common::media::{ContentHash, Filename, MediaRef, MediaSource};
+use common::media::{ContentHash, Filename, MediaRef, MediaSource, path};
 use serde::{Deserialize, Serialize};
 
 use crate::job_queue::{Job, NewJob, UnencodableJob};
@@ -29,7 +29,8 @@ impl MediaReclaim {
     ///
     /// Returns an error when the job has no JSON form.
     pub fn new_job(&self) -> Result<NewJob, UnencodableJob> {
-        Ok(NewJob::new(self)?.keyed(self.media().path()))
+        let key = path(&self.source, &self.sha256, &self.filename);
+        Ok(NewJob::new(self)?.keyed(key))
     }
 
     /// The file this job removes.
