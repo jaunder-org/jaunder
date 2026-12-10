@@ -63,4 +63,4 @@ removed and a later ADR supersedes this one.
 
 _Superseded by #2259:_ as of 2026-12-09, the crate was withdrawn once it was
 empty, without deciding the server's decision/effect shape
-([empty application crate withdrawal](drafts/withdraw-the-empty-application-crate.md)).
+([empty application crate withdrawal](0287-withdraw-the-empty-application-crate.md)).

@@ -1,14 +1,14 @@
-# ADR-DRAFT: Withdraw the empty `application` crate
+# ADR-0287: Withdraw the empty `application` crate
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-09
 - Issue: [#2259](https://github.com/jaunder-org/jaunder/issues/2259)
 
 ## Context
 
-[ADR-0284](../0284-application-core-crate.md) added a host-only `application`
-crate for application decisions, with `feed_publication` as its first module. It
-said that if milestone 7 rejected the boundary, the crate would be removed and a
+[ADR-0284](0284-application-core-crate.md) added a host-only `application` crate
+for application decisions, with `feed_publication` as its first module. It said
+that if milestone 7 rejected the boundary, the crate would be removed and a
 later ADR would supersede it.
 
 #2259 moves feed publication onto the durable job runner and deletes
