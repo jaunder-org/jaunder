@@ -1355,6 +1355,10 @@ mod tests {
 
     /// Serve's runner hands a `media.reclaim` Job to the media manager it is
     /// given: only the reclaim reaches that manager's unlink gate.
+    ///
+    /// `SQLite` only, deliberately: this checks serve's wiring, which no backend
+    /// changes. The reclaim itself runs on both backends in
+    /// `job_queue::media::tests`.
     #[tokio::test]
     async fn serve_runs_media_reclaim_jobs() {
         let temp = TempDir::new().expect("temp dir");
