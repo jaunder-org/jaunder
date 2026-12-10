@@ -316,6 +316,7 @@ convention). See the Status column below for each ADR's current status.
 | [0284](adr/0284-application-core-crate.md)                               | Put application decisions in a host-only core crate                                                          | superseded |
 | [0285](adr/0285-host-floor-admits-workspace-leaves.md)                   | The host floor admits workspace leaf crates                                                                  | accepted   |
 | [0286](adr/0286-durable-job-queue-in-the-application-database.md)        | Durable job queue in the application database                                                                | accepted   |
+| [0287](adr/0287-withdraw-the-empty-application-crate.md)                 | Withdraw the empty `application` crate                                                                       | accepted   |
 
 <!-- adr-table:end -->
 

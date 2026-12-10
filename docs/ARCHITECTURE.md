@@ -50,7 +50,7 @@ from all three, in `macros`
 There is no `application` crate. The host-only decision crate of
 [ADR-0284](adr/0284-application-core-crate.md) was withdrawn when its only
 module, `feed_publication`, was removed and left it empty
-([empty application crate withdrawal](adr/drafts/withdraw-the-empty-application-crate.md)).
+([empty application crate withdrawal](adr/0287-withdraw-the-empty-application-crate.md)).
 Whether a decision crate or boundary returns is
 [#2218](https://github.com/jaunder-org/jaunder/issues/2218)'s decision.
 
