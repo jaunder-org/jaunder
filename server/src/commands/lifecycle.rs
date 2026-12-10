@@ -950,7 +950,8 @@ async fn prepare_server_with_trusted_proxies(
     );
     let websub = default_client(capture.map(|paths| paths.websub.clone()));
     let media = compose_media_services(&factory, Arc::clone(&storage_path), instance_id.clone())?;
-    let (mail, reclaims) = (Arc::clone(&mailer), Arc::clone(&media.manager));
+    let mail = Arc::clone(&mailer);
+    let reclaims = Arc::clone(&media.manager);
     let job_runner = job_runner(&dependencies, &publisher, mail, websub, reclaims, UtcInstant::now)?;
     let worker_setup = prepare_background_worker_setup_from_dependencies(
         &dependencies,

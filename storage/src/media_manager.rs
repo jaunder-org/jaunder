@@ -1602,6 +1602,13 @@ mod tests {
                 .media()
                 .is_empty()
         );
+        let toggling = TogglingForeignResolver::default();
+        assert!(
+            crate::resolve_local_media_references(&toggling, &[], &instance_id, None)
+                .await
+                .media()
+                .is_empty()
+        );
 
         let (started_tx, _started_rx) = tokio::sync::oneshot::channel();
         let (_release_tx, release_rx) = tokio::sync::oneshot::channel();
