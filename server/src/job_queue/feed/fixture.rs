@@ -24,7 +24,7 @@ use tokio::sync::Semaphore;
 use super::{PublicationHandler, RegenerationHandler};
 use crate::{
     job_queue::Handler,
-    publisher::PublisherService,
+    publisher::{PublisherFinalizationGuard, PublisherService},
     websub::{WebSubClient, WebSubError},
 };
 
@@ -83,7 +83,12 @@ impl ScriptedHub {
 
 #[async_trait]
 impl WebSubClient for ScriptedHub {
-    async fn send_publish(&self, hub_url: &HubUrl, feed_url: &FeedUrl) -> Result<(), WebSubError> {
+    async fn send_publish(
+        &self,
+        _guard: &PublisherFinalizationGuard,
+        hub_url: &HubUrl,
+        feed_url: &FeedUrl,
+    ) -> Result<(), WebSubError> {
         let ping = (hub_url.to_string(), feed_url.to_string());
         self.pings.lock().expect("pings").push(ping);
         self.started.add_permits(1);

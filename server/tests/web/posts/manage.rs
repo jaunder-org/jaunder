@@ -13,8 +13,8 @@ use web::posts::{
 };
 
 use crate::helpers::{
-    confirmed_created_post, create_post_json, create_user_and_session, make_app, post_form,
-    post_json, take_feed_regenerations,
+    confirmed_created_post, create_post_json, create_user_and_session, make_app, post_feeds,
+    post_form, post_json, take_feed_regenerations,
 };
 
 async fn create_draft(app: Router, cookie: &str, title: &str) -> PostId {
@@ -370,13 +370,10 @@ async fn bulk_delete_of_a_public_post_enqueues_its_feed_regenerations(#[case] ba
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    let mut expected: Vec<String> =
-        host::feed::affected_feed_urls(&owner.username, std::iter::empty())
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-    expected.sort();
-    assert_eq!(take_feed_regenerations(&env).await, expected);
+    assert_eq!(
+        take_feed_regenerations(&env).await,
+        post_feeds(&owner.username, [])
+    );
 }
 
 #[apply(backends)]

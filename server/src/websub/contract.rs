@@ -2,6 +2,8 @@ use async_trait::async_trait;
 use common::tagged_url::{FeedUrl, HubUrl};
 use thiserror::Error;
 
+use crate::publisher::PublisherFinalizationGuard;
+
 /// The publication disposition supplied by a [`WebSubClient`].
 ///
 /// The client classifies the HTTP exchange so callers never need to inspect
@@ -47,25 +49,37 @@ pub enum TerminalWebSubError {
 pub trait WebSubClient: Send + Sync {
     /// Ping a `WebSub` hub, announcing that `feed_url` has new content.
     ///
-    /// The two parameters carry distinct roles, so transposing them is a compile
-    /// error rather than a ping sent to the feed about the hub (#875):
+    /// The caller holds the publisher gate for the whole ping, so the hub cannot
+    /// change under it (ADR-0173). The guard is the proof: a ping compiles only
+    /// with one. An implementation has no use for it beyond that.
     ///
-    /// ```compile_fail
-    /// # use jaunder::websub::{NoopWebSubClient, WebSubClient};
+    /// ```
+    /// # use jaunder::{publisher::PublisherFinalizationGuard, websub::{NoopWebSubClient, WebSubClient}};
     /// # use common::tagged_url::{FeedUrl, HubUrl};
-    /// # async fn f(client: &NoopWebSubClient, hub: &HubUrl, feed: &FeedUrl) {
-    /// let _ = client.send_publish(feed, hub).await;
+    /// # async fn f(client: &NoopWebSubClient, guard: &PublisherFinalizationGuard, hub: &HubUrl, feed: &FeedUrl) {
+    /// let _ = client.send_publish(guard, hub, feed).await;
     /// # }
     /// ```
     ///
-    /// The correct order compiles — same fixture, so the negative above can only be
-    /// failing for the transposition:
+    /// Without the guard it does not compile — same fixture, so this fails only
+    /// for the missing guard:
     ///
-    /// ```
-    /// # use jaunder::websub::{NoopWebSubClient, WebSubClient};
+    /// ```compile_fail
+    /// # use jaunder::{publisher::PublisherFinalizationGuard, websub::{NoopWebSubClient, WebSubClient}};
     /// # use common::tagged_url::{FeedUrl, HubUrl};
-    /// # async fn f(client: &NoopWebSubClient, hub: &HubUrl, feed: &FeedUrl) {
+    /// # async fn f(client: &NoopWebSubClient, guard: &PublisherFinalizationGuard, hub: &HubUrl, feed: &FeedUrl) {
     /// let _ = client.send_publish(hub, feed).await;
+    /// # }
+    /// ```
+    ///
+    /// The hub and feed carry distinct roles, so transposing them is a compile
+    /// error rather than a ping sent to the feed about the hub (#875):
+    ///
+    /// ```compile_fail
+    /// # use jaunder::{publisher::PublisherFinalizationGuard, websub::{NoopWebSubClient, WebSubClient}};
+    /// # use common::tagged_url::{FeedUrl, HubUrl};
+    /// # async fn f(client: &NoopWebSubClient, guard: &PublisherFinalizationGuard, hub: &HubUrl, feed: &FeedUrl) {
+    /// let _ = client.send_publish(guard, feed, hub).await;
     /// # }
     /// ```
     ///
@@ -75,5 +89,10 @@ pub trait WebSubClient: Send + Sync {
     /// retryable hub responses; its optional delay is the already-validated
     /// `Retry-After` value. Returns [`WebSubError::Terminal`] for a final hub
     /// response the caller must not retry.
-    async fn send_publish(&self, hub_url: &HubUrl, feed_url: &FeedUrl) -> Result<(), WebSubError>;
+    async fn send_publish(
+        &self,
+        guard: &PublisherFinalizationGuard,
+        hub_url: &HubUrl,
+        feed_url: &FeedUrl,
+    ) -> Result<(), WebSubError>;
 }

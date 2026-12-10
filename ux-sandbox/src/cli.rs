@@ -49,7 +49,6 @@ impl Cli {
                 "user-invite",
                 "smtp-test",
                 "backup",
-                "websub",
                 "job-queue",
             ];
             if !self.command[0]

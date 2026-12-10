@@ -1,7 +1,7 @@
 //! The job queue's SQL, shared by both backends. The rules it keeps are in the
 //! [parent module](super).
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, slice::from_ref, time::Duration};
 
 use async_trait::async_trait;
 use common::{
@@ -830,7 +830,7 @@ where
         cursor: Option<DeadLetterCursor>,
         page_size: PageSize,
     ) -> Result<DeadLetterPage, JobError> {
-        let kinds = kind.as_ref().map(std::slice::from_ref);
+        let kinds = kind.as_ref().map(from_ref);
         let page = self.dead_letter_page(kinds, cursor, page_size).await?;
         Ok(page.into_page())
     }
@@ -857,11 +857,25 @@ where
         skip_all,
         fields(db.system = DB::DB_SYSTEM)
     )]
-    async fn due_count(&self, kinds: &[JobKind], now: UtcInstant) -> Result<u64, JobError> {
+    async fn due_count(
+        &self,
+        kinds: &[JobKind],
+        lease: Duration,
+        now: UtcInstant,
+    ) -> Result<u64, JobError> {
+        let time = ClaimTime::new(lease, now);
+        // A lapsed claim that a pending job replaces gives way to it, so the
+        // two are counted once.
         let mut query = QueryBuilder::<DB>::new(
-            "SELECT COUNT(*) FROM job_queue WHERE status = 'pending' AND next_attempt_at <= ",
+            "SELECT COUNT(*) FROM job_queue WHERE ((status = 'pending' AND next_attempt_at <= ",
         );
-        query.push_storage_bind(now).push(" AND ");
+        query
+            .push_storage_bind(time.now)
+            .push(") OR (status = 'claimed' AND claimed_at < ")
+            .push_storage_bind(time.lapsed_before)
+            .push(" AND NOT ")
+            .push(same_key("pending"))
+            .push(")) AND ");
         push_kinds(&mut query, kinds);
         let count: i64 = query.build_query_scalar().fetch_one(&self.pool).await?;
         Ok(count.unsigned_abs())
@@ -1620,25 +1634,31 @@ mod tests {
 
     #[apply(backends)]
     #[tokio::test]
-    async fn only_due_pending_jobs_of_the_given_kinds_are_counted(#[case] backend: Backend) {
+    async fn only_claimable_jobs_of_the_given_kinds_are_counted(#[case] backend: Backend) {
         let jobs = Fixture::new(backend).await;
         let parcel = NewJob::new(&Parcel {}).unwrap();
         jobs.enqueue(vec![letter("waiting"), parcel], at(0)).await;
         let waiting = jobs.claim_letter(at(0)).await;
         jobs.retry(&waiting, at(100), at(0)).await.unwrap();
         jobs.bury("dead", "dead", 1).await;
-        jobs.enqueue(vec![letter("claimed")], at(2)).await;
-        jobs.claim_letter(at(2)).await;
+        let replaced = letter("replaced").keyed("replaced");
+        jobs.enqueue(vec![letter("lapsing"), replaced], at(2)).await;
+        assert_eq!(jobs.claim_letters(at(2)).await.len(), 2);
         jobs.enqueue(vec![letter("due")], at(3)).await;
         jobs.enqueue(vec![letter("later")], at(50)).await;
+        let replacing = letter("replacing").keyed("replaced");
+        jobs.enqueue(vec![replacing], at(60)).await;
 
-        let count = async |kinds: &[JobKind], now| jobs.queue.due_count(kinds, now).await.unwrap();
+        let count =
+            async |kinds: &[JobKind], now| jobs.queue.due_count(kinds, LEASE, now).await.unwrap();
         let (letters, parcels) = (JobKind::of::<Letter>(), JobKind::of::<Parcel>());
-        assert_eq!(count(std::slice::from_ref(&letters), at(3)).await, 1);
+        assert_eq!(count(from_ref(&letters), at(3)).await, 1, "claims are live");
         assert_eq!(count(&[letters.clone(), parcels.clone()], at(3)).await, 2);
-        assert_eq!(count(std::slice::from_ref(&parcels), at(3)).await, 1);
-        assert_eq!(count(std::slice::from_ref(&letters), at(100)).await, 3);
-        assert_eq!(count(&[], at(100)).await, 0);
+        assert_eq!(count(from_ref(&parcels), at(3)).await, 1);
+        assert_eq!(count(from_ref(&letters), at(100)).await, 4);
+        // The claim that a pending job replaces is counted in that job.
+        assert_eq!(count(from_ref(&letters), lapsed(2)).await, 5);
+        assert_eq!(count(&[], lapsed(2)).await, 0);
     }
 
     #[apply(backends)]
@@ -1690,7 +1710,7 @@ mod tests {
         let selection = job_selection::<Letter>();
         let read = jobs
             .queue
-            .has_work(std::slice::from_ref(&selection), LEASE, at(0))
+            .has_work(from_ref(&selection), LEASE, at(0))
             .await;
         assert!(matches!(read, Err(JobError::Db(_))));
         let read = jobs
@@ -1700,7 +1720,7 @@ mod tests {
         assert!(matches!(read, Err(JobError::Db(_))));
         let read = jobs
             .queue
-            .due_count(&[JobKind::of::<Letter>()], at(0))
+            .due_count(&[JobKind::of::<Letter>()], LEASE, at(0))
             .await;
         assert!(matches!(read, Err(JobError::Db(_))));
         assert_db(&jobs.run(jobs.enqueuing(vec![letter("b")], at(0))).await);

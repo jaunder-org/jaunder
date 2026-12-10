@@ -625,6 +625,13 @@ pub trait DeadLetterQueue: Send + Sync {
         page_size: PageSize,
     ) -> Result<DeadLetterPage<FeedDeadLetter>, JobError>;
 
-    /// How many pending jobs of `kinds` are due at `now`.
-    async fn due_count(&self, kinds: &[JobKind], now: UtcInstant) -> Result<u64, JobError>;
+    /// How many jobs of `kinds` a claim could take at `now`: the pending jobs
+    /// that are due, and the claims older than `lease` that no pending job of
+    /// their key replaces.
+    async fn due_count(
+        &self,
+        kinds: &[JobKind],
+        lease: Duration,
+        now: UtcInstant,
+    ) -> Result<u64, JobError>;
 }

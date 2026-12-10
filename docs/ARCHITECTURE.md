@@ -1369,7 +1369,7 @@ Every URL that crosses a protocol boundary carries a **role** in its type —
 `FeedUrl`, `HubUrl`, `CanonicalUrl`, `ServiceDocUrl`, `HomepageUrl`,
 `PermalinkUrl`, … , each a `TaggedUrl<Role>` alias
 ([ADR-0112](adr/0112-role-tagged-site-urls.md)). This is what stops two adjacent
-same-typed URLs being transposed: `send_publish(hub, feed)`,
+same-typed URLs being transposed: `send_publish(guard, hub, feed)`,
 `render_rsd_document(service, homepage)`, and the `FeedMetadata`
 `canonical_url`/`self_url`/`hub_url` fields were all live hazards before the
 roles existed.
@@ -1616,18 +1616,18 @@ with a diagnostic naming the hub's status. A transport failure, timeout, 408,
 429 or 5xx is retried; a hub's `Retry-After`, capped at 24 hours by the client,
 replaces the next wait.
 
-**The gate is enforced by the guard's API.** The fenced cache commit in the
-caller's transaction (`PublisherFinalizationGuard::commit_cache_in`) and the
-ping (`PublisherFinalizationGuard::ping`) are methods of the guard, so neither
-compiles without the gate held; compile-fail doctests in
-`server/src/publisher.rs` show it. Each handler takes the gate after its reads
-and before any transaction of its own, and holds it through the commit or the
-ping it guards
-([publisher generation gate](adr/0173-publisher-generation-gate.md)). The
-guarantee covers the server API: `storage::PublisherStorage::commit_cache` and
-`WebSubClient::send_publish` (`server/src/websub/contract.rs`) stay public.
-`HttpWebSubClient` runs in production; noop and file-capture implementations
-back tests.
+**The gate is enforced by the guard's API.** Every ping takes the guard:
+`WebSubClient::send_publish` (`server/src/websub/contract.rs`) has a
+`&PublisherFinalizationGuard` parameter, so no ping in the server compiles
+without the gate held, and a compile-fail doctest there shows a call without the
+guard does not compile. The fenced cache commit in the caller's transaction is
+the guard's own method, `PublisherFinalizationGuard::commit_cache_in`, its only
+route in the server API. Each handler takes the gate after its reads and before
+any transaction of its own, and holds it through the commit or the ping it
+guards ([publisher generation gate](adr/0173-publisher-generation-gate.md)). The
+guarantee covers the server API, not storage: `storage::PublisherStorage`, which
+performs the fenced commit, stays public. `HttpWebSubClient` runs in production;
+noop and file-capture implementations back tests.
 
 **Retries and keys.** Regeneration has seven attempts over about six and a half
 hours, and publication ten over about three days. A newer enqueue for a feed

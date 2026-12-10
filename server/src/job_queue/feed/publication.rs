@@ -17,7 +17,7 @@ use storage::{
     job_queue::{Failure, FailureClass, JobAttempts, JobQueue},
 };
 
-use super::{enqueue, failure, write};
+use super::steps::{enqueue, failure, gate_failure, snapshot_failure, write};
 use crate::{
     job_queue::{Backoffs, Handler},
     publisher::PublisherService,
@@ -88,11 +88,7 @@ impl Handler for PublicationHandler {
     };
 
     async fn perform(&self, job: &FeedPublication, attempt: JobAttempts) -> Result<(), Failure> {
-        let snapshot = self.publisher.snapshot().await.map_err(|error| {
-            let context = "server.feed.publisher_snapshot";
-            let what = "publisher snapshot read failed";
-            failure(FailureClass::Storage, context, what, error)
-        })?;
+        let snapshot = self.publisher.snapshot().await.map_err(snapshot_failure)?;
         let cached = self.feed_cache.get(&job.path).await.map_err(|error| {
             let context = "server.feed.publication_cache_read";
             let what = "publication cache read failed";
@@ -102,11 +98,11 @@ impl Handler for PublicationHandler {
             return self.regenerate_instead(&job.path).await;
         }
         // Held until the ping ends, so the hub cannot change under it.
-        let gate = self.publisher.finalization_guard().await.map_err(|error| {
-            let context = "server.feed.finalization_guard";
-            let what = "publisher finalization unavailable";
-            failure(FailureClass::Internal, context, what, error)
-        })?;
+        let gate = self
+            .publisher
+            .finalization_guard()
+            .await
+            .map_err(gate_failure)?;
         let current = gate
             .is_current(snapshot.generation)
             .await
@@ -129,7 +125,7 @@ impl Handler for PublicationHandler {
             return Err(FailureClass::MissingBaseUrl.diagnosed("site.base_url is unset"));
         };
         let feed: FeedUrl = tagged_url::compose(base, &job.path);
-        match gate.ping(self.websub.as_ref(), hub, &feed).await {
+        match self.websub.send_publish(&gate, hub, &feed).await {
             Ok(()) => {
                 metrics::websub_ping(PingOutcome::Success);
                 Ok(())
@@ -391,12 +387,21 @@ mod tests {
     #[tokio::test]
     async fn a_hub_change_waits_for_an_open_ping(#[case] backend: Backend) {
         let feeds = hubbed(backend, ScriptedHub::held()).await;
+        let stored_hub = async || {
+            let snapshot = feeds.env.publisher().snapshot().await.expect("snapshot");
+            snapshot.feeds.websub_hub_url.map(|hub| hub.to_string())
+        };
         let during_ping = async {
             feeds.hub.started().await;
-            // The change takes the gate first, which the ping holds.
-            assert!(feeds.publisher.gate_is_held(), "the ping holds the gate");
             let changer = Arc::clone(&feeds.publisher);
-            let change = tokio::spawn(async move { changer.mutate_hub(None).await });
+            let mut change = tokio::spawn(async move { changer.mutate_hub(None).await });
+            // Either the change is held at the gate, or it has finished, which
+            // a change that skipped the gate would have done.
+            tokio::select! {
+                () = feeds.publisher.until_gate_contended() => {}
+                _ = &mut change => panic!("the hub changed while the ping held the gate"),
+            }
+            assert_eq!(stored_hub().await.as_deref(), Some(HUB));
             feeds.hub.release();
             change.await.expect("join").expect("hub removed");
         };
@@ -404,8 +409,7 @@ mod tests {
         published.expect("announced");
 
         assert_eq!(feeds.hub.pings()[0].0, HUB);
-        let snapshot = feeds.publisher.snapshot().await.expect("snapshot");
-        assert!(snapshot.feeds.websub_hub_url.is_none());
+        assert_eq!(stored_hub().await, None);
     }
 
     #[apply(backends)]

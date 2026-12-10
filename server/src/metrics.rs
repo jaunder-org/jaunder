@@ -19,6 +19,7 @@ use storage::{
 use tokio::time::Instant;
 
 use crate::backup;
+use crate::job_queue::LEASE;
 use crate::scheduled_worker::{self, ScheduledWorkerGuard};
 
 const SATURATION_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
@@ -194,7 +195,7 @@ impl SaturationSources {
         match &self.inner {
             SaturationSourcesInner::Real(real) => real
                 .jobs
-                .due_count(&feed_jobs::kinds(), UtcInstant::now())
+                .due_count(&feed_jobs::kinds(), LEASE, UtcInstant::now())
                 .await
                 .map_err(Into::into),
             #[cfg(test)]

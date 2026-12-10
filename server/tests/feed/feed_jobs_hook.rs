@@ -4,6 +4,7 @@ use axum::{
 };
 use common::{
     test_support::{parse_post_body, parse_tag_label},
+    username::Username,
     visibility::DefaultAudience,
 };
 use server_fn::ServerFn;
@@ -15,7 +16,8 @@ use tower::ServiceExt;
 
 use crate::helpers::{
     atompub, atompub_post_xml, atompub_put_xml, confirmed_created_post, create_post_json,
-    create_user_and_session, make_app, post_form, take_feed_regenerations, update_post_json,
+    create_user_and_session, make_app, post_feeds, post_form, take_feed_regenerations,
+    update_post_json,
 };
 use storage::test_support::{Backend, backends, backends_matrix};
 use web::posts::PostInputs;
@@ -42,14 +44,9 @@ async fn use_public_default(
     );
 }
 
-fn assert_public_atom_paths(paths: &[String], username: &common::username::Username) {
+fn assert_public_atom_paths(paths: &[String], username: &Username) {
     let tag = "rust".parse().expect("valid Tag");
-    let mut expected = host::feed::affected_feed_urls(username, std::iter::once(&tag))
-        .into_iter()
-        .map(|path| path.to_string())
-        .collect::<Vec<_>>();
-    expected.sort_unstable();
-    assert_eq!(paths, expected);
+    assert_eq!(paths, post_feeds(username, [&tag]));
 }
 
 fn atom_entry(title: &str, draft: bool) -> String {

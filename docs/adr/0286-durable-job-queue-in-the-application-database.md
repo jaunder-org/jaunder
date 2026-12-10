@@ -132,8 +132,8 @@ Feed regeneration and WebSub publication ran on this queue, as the kinds
   got about six and a half, and WebSub publication about three days.
 - It added no phase that wrote in the completing transaction, no outcome carried
   into it, and no decline that spared the attempt, which the Decision above had
-  deferred to it. Each feed handler wrote in a short write scope of its own while
-  it held the publisher gate
+  deferred to it. Each feed handler wrote in a short write scope of its own
+  while it held the publisher gate
   ([ADR-0173](0173-publisher-generation-gate.md)). A crash after that write and
   before completion ran the Job again; ADR-0137 accepted the repeated ping. A
   commit phase would have made the write and completion exactly-once, but only

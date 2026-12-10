@@ -37,7 +37,7 @@ pub use http::{
     post_server_fn_with_media_ownership_resolver, post_server_fn_with_secure_flag,
     post_server_fn_with_ua, prepare_app,
 };
-pub use job_queue::{assert_nothing_enqueued, enqueued, take_feed_regenerations};
+pub use job_queue::{assert_nothing_enqueued, enqueued, post_feeds, take_feed_regenerations};
 pub use posts::{create_post_json, update_post_json};
 pub use registrar::{REGISTERED_SERVER_FN_COUNT, ensure_server_fns_registered};
 pub use session::{

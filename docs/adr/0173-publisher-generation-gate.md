@@ -54,23 +54,25 @@ panic, and process exit.
 ## Addendum (2026-12-09): job handlers held the gate, enforced by its guard (#2259)
 
 When feed work moved onto the
-[durable job queue](0286-durable-job-queue-in-the-application-database.md),
-the worker's guarded region was split between two job handlers, and each held
-the gate through its own work. A regeneration read its snapshot and rendered
-with neither the gate nor a transaction held. It then took the gate and, in one
-short write scope of its own, committed the cache fenced by the snapshot's
-generation and enqueued the feed's publication. A stale generation released the
-gate and rendered again within the same attempt, through the loop the read
-path's cache-miss render shared. A publication read its snapshot and the cached
-feed, took the gate, checked the generation, and held the gate through the ping.
-The gate still came before any write transaction, and no database transaction
+[durable job queue](0286-durable-job-queue-in-the-application-database.md), the
+worker's guarded region was split between two job handlers, and each held the
+gate through its own work. A regeneration read its snapshot and rendered with
+neither the gate nor a transaction held. It then took the gate and, in one short
+write scope of its own, committed the cache fenced by the snapshot's generation
+and enqueued the feed's publication. A stale generation released the gate and
+rendered again within the same attempt, through the loop the read path's
+cache-miss render shared. A publication read its snapshot and the cached feed,
+took the gate, checked the generation, and held the gate through the ping. The
+gate still came before any write transaction, and no database transaction
 spanned rendering, a gate wait or HTTP.
 
 The rule that only a gate holder commits the cache or pings became a
-compile-time property of the server API. The fenced commit in the caller's
-transaction (`PublisherFinalizationGuard::commit_cache_in`) and the ping
-(`PublisherFinalizationGuard::ping`) were methods of the guard, and compile-fail
-doctests showed that neither compiled without one. The guarantee covered the
-server API only: `storage::PublisherStorage::commit_cache` and
-`WebSubClient::send_publish` stayed public. Current state:
-[Syndication feeds](../ARCHITECTURE.md#syndication-feeds).
+compile-time property of the server API. Every ping took the guard:
+`WebSubClient::send_publish` gained a `&PublisherFinalizationGuard` parameter,
+so no ping in the server compiled without holding the gate, and a compile-fail
+doctest showed that a call without the guard did not compile. The fenced commit
+in the caller's transaction was the guard's own method,
+`PublisherFinalizationGuard::commit_cache_in`, the only route to it in the
+server API. The guarantee covered the server API, not storage:
+`storage::PublisherStorage`, which performs the fenced commit, stayed public.
+Current state: [Syndication feeds](../ARCHITECTURE.md#syndication-feeds).

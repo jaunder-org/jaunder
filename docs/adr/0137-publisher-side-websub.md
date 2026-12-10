@@ -84,9 +84,9 @@ That deviation is implementation debt, not policy.
 ## Addendum (2026-12-09): feed work moved onto the durable job queue (#2259)
 
 The outbox moved from `feed_events` to the
-[durable job queue](0286-durable-job-queue-in-the-application-database.md).
-Two job kinds, `feed.regenerate` and `feed.publish`, each keyed by its feed
-path, replaced the event row's two phases. Every producer that had inserted feed
+[durable job queue](0286-durable-job-queue-in-the-application-database.md). Two
+job kinds, `feed.regenerate` and `feed.publish`, each keyed by its feed path,
+replaced the event row's two phases. Every producer that had inserted feed
 events (Post mutations, AtomPub, profile and licence changes, the Post
 projection refresh and the rendered-post code migration) enqueued
 `feed.regenerate` in its own transaction instead. The feed worker kept only its

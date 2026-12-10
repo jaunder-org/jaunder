@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use common::time::UtcInstant;
+use common::{tag::Tag, time::UtcInstant, username::Username};
+use host::feed::affected_feed_urls;
 use storage::{
     feed_jobs::FeedRegeneration,
     job_queue::Job,
@@ -44,5 +45,16 @@ pub async fn take_feed_regenerations(env: &TestEnv) -> Vec<String> {
     let paths = pending_keys::<FeedRegeneration>(env).await;
     env.execute_raw_sql("DELETE FROM job_queue WHERE kind = 'feed.regenerate'")
         .await;
+    paths
+}
+
+/// The feeds a public post by `username` with `tags` appears on, in path order,
+/// as [`take_feed_regenerations`] lists them.
+pub fn post_feeds<'a>(username: &Username, tags: impl IntoIterator<Item = &'a Tag>) -> Vec<String> {
+    let mut paths: Vec<String> = affected_feed_urls(username, tags)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    paths.sort();
     paths
 }

@@ -11,8 +11,8 @@ use storage::{
 };
 
 use super::{
-    BACKOFFS,
     courier::{self, Courier},
+    schedule::BACKOFFS,
 };
 use crate::job_queue::{Backoffs, Handler};
 

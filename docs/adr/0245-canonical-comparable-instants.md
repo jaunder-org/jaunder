@@ -166,9 +166,9 @@ its first migration. Current state: [Storage](../ARCHITECTURE.md#storage).
 ## Addendum (2026-12-09): `feed_events` left the closed population (#2259)
 
 Migration 0057 dropped `feed_events` when feed work moved onto the
-[durable job queue](0286-durable-job-queue-in-the-application-database.md).
-Its row in the table above was removed from `normalize_comparable_instants_v1`
-and from the enforcement it checks, which fell from 26 to 24 SQLite triggers and
+[durable job queue](0286-durable-job-queue-in-the-application-database.md). Its
+row in the table above was removed from `normalize_comparable_instants_v1` and
+from the enforcement it checks, which fell from 26 to 24 SQLite triggers and
 from 13 to 12 PostgreSQL constraints. Dropping the table dropped its triggers
 and constraints with it, so a database that had completed the operation still
 matched the exact set after the upgrade. Code migrations run after every SQL

@@ -39,9 +39,9 @@ guardrails:
 ## Addendum (2026-12-09): the feed-event claim and its purge were removed (#2259)
 
 Feed work moved onto the
-[durable job queue](0286-durable-job-queue-in-the-application-database.md),
-and migration 0057 dropped `feed_events`. The feed-event claim, its diversion to
-a purge list and the destructive purge went with it, so the column-scoped
+[durable job queue](0286-durable-job-queue-in-the-application-database.md), and
+migration 0057 dropped `feed_events`. The feed-event claim, its diversion to a
+purge list and the destructive purge went with it, so the column-scoped
 diversion guardrail no longer had a site. On the job queue, a payload that would
 not decode made its job a dead letter rather than stopping the queue, and a feed
 dead letter whose key was not a feed path was still listed, without one. The

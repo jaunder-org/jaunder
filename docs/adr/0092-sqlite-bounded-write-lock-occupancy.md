@@ -69,8 +69,8 @@ both dimensions:
 ## Addendum (2026-12-09): the reference fan-out moved to the job queue (#2259)
 
 Feed work moved onto the
-[durable job queue](0286-durable-job-queue-in-the-application-database.md),
-and `FeedEventStorage`, with its `enqueue` and `enqueue_many`, was removed. The
+[durable job queue](0286-durable-job-queue-in-the-application-database.md), and
+`FeedEventStorage`, with its `enqueue` and `enqueue_many`, was removed. The
 reference fan-out became `storage::feed_jobs::enqueue_regenerations`, one
 `JobQueue::enqueue_many` call in the caller's transaction. Post mutations called
 it inside their own write scope, and the feed worker's go-live pass in chunks of

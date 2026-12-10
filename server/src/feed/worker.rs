@@ -138,11 +138,12 @@ mod tests {
 
     use super::*;
     use crate::test_support::{trace_capture, trace_text};
+    use common::test_support::parse_username;
     use rstest::*;
     use rstest_reuse::*;
     use sqlx::Error as SqlxError;
     use storage::{
-        MockPostStorage,
+        GoLivePost, MockPostStorage,
         feed_jobs::FeedRegeneration,
         job_queue::MockJobQueue,
         test_support::{
@@ -188,8 +189,8 @@ mod tests {
             .times(1)
             .returning(|_, _| {
                 Ok(["alice", "bob"]
-                    .map(|username| storage::GoLivePost {
-                        username: common::test_support::parse_username(username),
+                    .map(|username| GoLivePost {
+                        username: parse_username(username),
                         tag_slugs: vec![],
                     })
                     .to_vec())

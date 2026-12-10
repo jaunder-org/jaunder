@@ -14,7 +14,7 @@ use storage::{
     job_queue::{JobError, MockJobQueue},
 };
 
-use crate::helpers::take_feed_regenerations;
+use crate::helpers::{post_feeds, take_feed_regenerations};
 
 async fn create_named_audience(
     env: &storage::test_support::TestEnv,
@@ -148,12 +148,7 @@ async fn account_mutation_fanout_is_complete_distinct_and_public_only(#[case] ba
         "rust".parse().expect("tag"),
         "testing".parse().expect("tag"),
     ];
-    let mut expected: Vec<String> = host::feed::affected_feed_urls(&user.username, tags.iter())
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    expected.sort();
-    assert_eq!(actual, expected);
+    assert_eq!(actual, post_feeds(&user.username, &tags));
     assert_eq!(
         actual.len(),
         18,
@@ -333,12 +328,7 @@ async fn account_mutation_noops_and_no_public_posts_enqueue_nothing(#[case] back
         .expect("changed content license with public posts");
     let actual = take_feed_regenerations(&env).await;
     let tags = ["rights".parse().expect("tag")];
-    let mut expected: Vec<String> = host::feed::affected_feed_urls(&user.username, tags.iter())
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    expected.sort();
-    assert_eq!(actual, expected);
+    assert_eq!(actual, post_feeds(&user.username, &tags));
 }
 
 #[apply(backends)]

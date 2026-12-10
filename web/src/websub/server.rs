@@ -166,7 +166,7 @@ mod tests {
     use leptos::prelude::{Owner, provide_context};
     use storage::{
         EmailVerified, MockUserStorage, OperatorStatus, UserRecord, UserStorage,
-        feed_jobs::{FeedDeadLetter, FeedPublication},
+        feed_jobs::{self, FeedDeadLetter, FeedPublication},
         job_queue::{
             DeadLetter, FailureClass, Job, JobAttempts, JobDiagnostic, JobError, JobKind,
             JobRedriveRejected, MockDeadLetterQueue,
@@ -467,8 +467,7 @@ mod tests {
         queue
             .expect_redrive()
             .withf(|_, ids, kinds, _| {
-                ids == [JobId::from(4), JobId::from(5)]
-                    && *kinds == Some(&storage::feed_jobs::kinds()[..])
+                ids == [JobId::from(4), JobId::from(5)] && *kinds == Some(&feed_jobs::kinds()[..])
             })
             .returning(|_, _, _, _| Ok(()));
         provide_dead_letters(queue);

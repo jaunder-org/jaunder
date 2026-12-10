@@ -11,7 +11,7 @@ use storage::{
     job_queue::{Failure, FailureClass, JobAttempts, JobQueue},
 };
 
-use super::{enqueue, failure, write};
+use super::steps::{enqueue, failure, gate_failure, snapshot_failure, write};
 use crate::{
     feed::regenerate::{self, RegenerationFailed},
     job_queue::{Backoffs, Handler},
@@ -49,24 +49,14 @@ impl RegenerationHandler {
 /// The failure a step of the regeneration ends in.
 fn failure_of(failed: RegenerationFailed<Failure>) -> Failure {
     match failed {
-        RegenerationFailed::Snapshot(error) => failure(
-            FailureClass::Storage,
-            "server.feed.publisher_snapshot",
-            "publisher snapshot read failed",
-            error,
-        ),
+        RegenerationFailed::Snapshot(error) => snapshot_failure(error),
         RegenerationFailed::Render(error) => failure(
             FailureClass::Internal,
             "server.feed.regenerate",
             "feed render failed",
             error,
         ),
-        RegenerationFailed::Gate(error) => failure(
-            FailureClass::Internal,
-            "server.feed.finalization_guard",
-            "publisher finalization unavailable",
-            error,
-        ),
+        RegenerationFailed::Gate(error) => gate_failure(error),
         RegenerationFailed::Commit(failure) => failure,
     }
 }

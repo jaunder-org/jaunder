@@ -365,7 +365,7 @@ The backend exports these asynchronous gauge instruments through
 
 | Instrument                              | Unit | Meaning                                                                                 |
 | --------------------------------------- | ---- | --------------------------------------------------------------------------------------- |
-| `jaunder.feed.queue_depth`              | —    | Pending `feed.regenerate` and `feed.publish` Jobs that are due now                      |
+| `jaunder.feed.queue_depth`              | —    | `feed.regenerate` and `feed.publish` Jobs claimable now: due pending plus lapsed claims |
 | `jaunder.backup.last_success_timestamp` | `s`  | Unix timestamp of the newest successful backup artifact                                 |
 | `jaunder.db.pool.used`                  | —    | Database pool connections currently checked out                                         |
 | `jaunder.db.pool.idle`                  | —    | Database pool connections currently idle                                                |
@@ -380,17 +380,19 @@ absence rather than a misleading zero. An unconfigured backup destination is
 normal and therefore clears `jaunder.backup.last_success_timestamp` without a
 diagnostic.
 
-`jaunder.feed.queue_depth` counts only pending feed Jobs whose next attempt is
-due. It does not count a claimed Job, even one whose lease has lapsed, nor a Job
-waiting out a backoff.
+`jaunder.feed.queue_depth` counts the feed Jobs a runner could claim now: due
+pending Jobs plus lapsed claims of the two feed kinds. A lapsed claim that a
+pending Job of its feed replaces is counted once, in that Job. It does not count
+a claim whose lease is live, nor a Job waiting out a backoff.
 
 ### Feed and WebSub Counters
 
 These keep their names and labels:
 
-- `jaunder.feed.regenerations{result=ok|error|exhausted}`;
-- `jaunder.feed.regeneration_duration`, the render time of a regeneration that
-  committed;
+- `jaunder.feed.regenerations{result=ok|error|exhausted}`, where `ok` counts one
+  per committed regeneration, not one per render: a render made stale and
+  rendered again within the attempt counts once;
+- `jaunder.feed.regeneration_duration`, the time of the render that committed;
 - `jaunder.feed.websub_pings{outcome=success|no_hub|terminal|failed|exhausted}`.
 
 The handlers count them, so `error` and `exhausted` do not count an attempt that

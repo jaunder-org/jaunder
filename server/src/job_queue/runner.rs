@@ -28,7 +28,7 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How long a claim holds. A job still claimed after this is taken to have been
 /// abandoned.
-const LEASE: Duration = Duration::from_mins(5);
+pub(crate) const LEASE: Duration = Duration::from_mins(5);
 
 /// How long one `perform` may take. It is shorter than the lease, so that a job is
 /// not claimed again while it is still being performed.

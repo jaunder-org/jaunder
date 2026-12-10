@@ -11,7 +11,7 @@
 //! content-shaped slugs/bodies that the module helper's fixed `seed-{i}` /
 //! `# Post {i}` scheme cannot give.
 
-use std::{fmt::Write as _, path::Path, sync::Arc};
+use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use common::display_name::DisplayName;
@@ -330,7 +330,7 @@ pub async fn seed_dead_letters(
             Box::pin(async move {
                 jobs.enqueue_many(transaction, letters, due).await?;
                 let now = UtcInstant::now();
-                let lease = std::time::Duration::from_mins(5);
+                let lease = Duration::from_mins(5);
                 let selection = [phase.selection()];
                 let claimed = runner
                     .claim(transaction, &selection, count, lease, now)

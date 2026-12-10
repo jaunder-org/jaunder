@@ -6,6 +6,7 @@ use std::{
 };
 
 use super::{RetryableWebSubError, WebSubClient, WebSubError};
+use crate::publisher::PublisherFinalizationGuard;
 use common::tagged_url::{FeedUrl, HubUrl};
 
 type OpenOperation<W> = fn(&Path) -> io::Result<W>;
@@ -62,7 +63,12 @@ impl FileCapturingWebSubClient {
 
 #[async_trait]
 impl WebSubClient for FileCapturingWebSubClient {
-    async fn send_publish(&self, hub_url: &HubUrl, feed_url: &FeedUrl) -> Result<(), WebSubError> {
+    async fn send_publish(
+        &self,
+        _guard: &PublisherFinalizationGuard,
+        hub_url: &HubUrl,
+        feed_url: &FeedUrl,
+    ) -> Result<(), WebSubError> {
         self.send_publish_with(hub_url, feed_url, open_capture)
     }
 }
@@ -154,11 +160,19 @@ mod tests {
 
             let client = FileCapturingWebSubClient::new(&path);
             client
-                .send_publish(&hub_url(), &feed_url("alice"))
+                .send_publish(
+                    &PublisherFinalizationGuard::unshared().await,
+                    &hub_url(),
+                    &feed_url("alice"),
+                )
                 .await
                 .expect("first ping");
             client
-                .send_publish(&hub_url(), &feed_url("bob"))
+                .send_publish(
+                    &PublisherFinalizationGuard::unshared().await,
+                    &hub_url(),
+                    &feed_url("bob"),
+                )
                 .await
                 .expect("second ping");
 
@@ -199,7 +213,11 @@ mod tests {
                 let path = fixture.path().join("websub.jsonl");
                 let client = FileCapturingWebSubClient::new(&path);
                 client
-                    .send_publish(&hub_url(), &feed_url("alice"))
+                    .send_publish(
+                        &PublisherFinalizationGuard::unshared().await,
+                        &hub_url(),
+                        &feed_url("alice"),
+                    )
                     .await
                     .expect("capture ping before unwind");
                 assert!(fixture.path().is_dir());
@@ -225,7 +243,11 @@ mod tests {
         // append, so the open fails and the error is surfaced.
         let client = FileCapturingWebSubClient::new("/nonexistent-dir-xyz/websub.jsonl");
         let err = client
-            .send_publish(&hub_url(), &feed_url("alice"))
+            .send_publish(
+                &PublisherFinalizationGuard::unshared().await,
+                &hub_url(),
+                &feed_url("alice"),
+            )
             .await
             .expect_err("open should fail");
         assert!(matches!(err, WebSubError::Retryable { .. }));
@@ -238,7 +260,11 @@ mod tests {
     async fn returns_error_when_write_fails() {
         let client = FileCapturingWebSubClient::new("/dev/full");
         let err = client
-            .send_publish(&hub_url(), &feed_url("alice"))
+            .send_publish(
+                &PublisherFinalizationGuard::unshared().await,
+                &hub_url(),
+                &feed_url("alice"),
+            )
             .await
             .expect_err("write should fail");
         assert!(matches!(err, WebSubError::Retryable { .. }));
