@@ -50,6 +50,7 @@ instead of panicking.
 
   Such an address could never be delivered to.
 
-- Keeping two parsers in step is no longer a concern. The test sample in
-  `server/src/mailer/smtp.rs` still checks that every `Email` survives lettre's
-  display-form parser and message builder.
+- `Email` no longer has to track `email_address`; only `Mailbox`'s display-form
+  parsing still uses it, and it defers the address to `Email`. The test sample
+  in `server/src/mailer/smtp.rs` still checks that every `Email` survives
+  lettre's display-form parser and message builder.

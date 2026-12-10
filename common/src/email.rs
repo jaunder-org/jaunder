@@ -99,16 +99,20 @@ mod tests {
     }
 
     #[test]
-    fn email_preserves_domain_literal_verbatim() {
-        let e: Email = "user@[127.0.0.1]".parse().unwrap();
-        assert_eq!(e, "user@[127.0.0.1]");
+    fn email_preserves_ip_address_literals_verbatim() {
+        for raw in [
+            "user@[127.0.0.1]",
+            "user@[192.0.2.1]",
+            "user@[IPv6:2001:db8::1]",
+        ] {
+            assert_eq!(raw.parse::<Email>().unwrap(), raw);
+        }
     }
 
     #[test]
-    fn email_accepts_ip_address_literals() {
-        for raw in ["user@[192.0.2.1]", "user@[IPv6:2001:db8::1]"] {
-            assert_eq!(raw.parse::<Email>().unwrap(), raw);
-        }
+    fn email_accepts_an_internationalized_domain() {
+        let raw = "user@münchen.de";
+        assert_eq!(raw.parse::<Email>().unwrap(), raw);
     }
 
     #[test]
@@ -125,8 +129,8 @@ mod tests {
 
     #[test]
     fn email_accepts_a_quoted_local_part_containing_an_angle_bracket() {
-        // `email_address` reads ` <` as the start of display text; lettre does
-        // not, and sends it.
+        // A display-form parser can read ` <` as the start of display text; in a
+        // quoted local part it is not, and lettre sends it.
         let raw = r#""a <b"@example.com"#;
         assert_eq!(raw.parse::<Email>().unwrap(), raw);
     }

@@ -33,10 +33,11 @@ To move the rev:
 
 1. Push the fork.
 2. Update the rev in `Cargo.toml` and `tools/Cargo.toml`.
-3. Re-resolve both lockfiles. In the root workspace, run
-   `cargo update -p lettre`. In `tools`, run `cargo update --workspace`, because
-   lettre can be recorded there only as a `[[patch.unused]]` entry, which `-p`
-   cannot name.
+3. Re-resolve both lockfiles with `cargo update -p lettre` (in `tools`, add
+   `--manifest-path tools/Cargo.toml`). `tools` resolves lettre through
+   `common`. If nothing there ever depends on lettre again, the patch becomes a
+   `[[patch.unused]]` entry, which `-p` cannot name; use
+   `cargo update --workspace` then.
 
 Drop the patch once a lettre release bounds async `QUIT`: lettre/lettre#1191, or
 lettre/lettre#1157 (per-operation async timeouts) if that lands first. Remove

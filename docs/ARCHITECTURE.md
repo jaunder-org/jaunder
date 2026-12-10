@@ -1590,9 +1590,9 @@ and archive the fork. This is not a revival of the **superseded**
 [ADR-0043](adr/0043-quick-xml-fork-patch.md) two-crate advisory bridge: `rss`
 remains a registry dependency, `quick-xml` remains a direct host dependency for
 non-Atom Service Document, RSD, and shared XML helpers, and lettre's separately
-pinned revision is unchanged
-([ADR-0119](adr/0119-lettre-fork-pinned-by-rev.md)). `CONTEXT.md` remains
-unchanged because no domain vocabulary changes.
+pinned revision is governed on its own
+([lettre fork for the QUIT timeout](adr/drafts/lettre-fork-for-the-quit-timeout.md)).
+`CONTEXT.md` remains unchanged because no domain vocabulary changes.
 
 Applicable Collections declare open-set `app:categories` terms with `fixed="no"`
 in the Service Document. Jaunder does not advertise `app:categories href` or

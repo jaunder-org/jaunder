@@ -31,11 +31,9 @@ or IANA-registered tags, and `IPv6:` is the only tag registered.
 
 - **The pin.** Update the lettre `rev` in `[patch.crates-io]` in `Cargo.toml`
   and `tools/Cargo.toml`.
-  - In the root workspace, re-resolve with `cargo update -p lettre`.
-  - The tools workspace never resolves lettre: `tools/Cargo.lock` holds it only
-    as a `[[patch.unused]]` entry, so `cargo update -p lettre` fails there.
-    Re-resolve it with `cargo update --workspace` instead, and check that the
-    entry's rev changed.
+  - Re-resolve both workspaces with `cargo update -p lettre`. (Before this
+    change `tools` held lettre only as `[[patch.unused]]`, which `-p` cannot
+    name; once `common` depends on lettre, `tools` resolves it.)
 - **`Email` defers to lettre.** `Email::from_str` parses with
   `lettre::Address::from_str` and keeps its current normalization: the ASCII
   domain is lowercased, and a literal is left verbatim.
