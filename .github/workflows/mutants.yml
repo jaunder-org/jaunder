@@ -63,23 +63,26 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Shard counts from mutant totals (`cargo mutants --list`) and mean
-          # seconds per mutant sampled on hosted runners, 2026-11-28 (#2183):
+          # Shard counts from the mean seconds per mutant of the full scan
+          # 46709650307 on main, 2026-12-01 (#2183):
           #
-          #   package  mutants  s/mutant (sample)          shards  min/shard
-          #   common       899  110 (116)                      12        138
-          #   storage     2318  165, up to 237 (75)            48    135-194
-          #   host        1451  114 (131)                      16        173
-          #   jaunder     1154  69, up to 95 (136)             12    111-153
-          #   macros       122  165 (122)                       4         84
+          #   package  mutants  s/mutant  shards  min/shard
+          #   common       902       169      16        159
+          #   storage     2321       247      64        149
+          #   host        1452       178      32        134
+          #   jaunder     1149       142      16        170
+          #   macros       122       166       4         84
           #
           #   min/shard = mutants / shards * s/mutant / 60
           #
-          # Upper figures assume every sampled 300 s timeout runs to 900 s. Add
-          # about 25 minutes for setup and the baseline; keep the sum well
-          # under the job's 330. The matrix limit is 256 jobs.
+          # Each width is the smallest power of two, at least 4, keeping
+          # min/shard at or under about 170. Shards differ mostly by runner
+          # speed: the slowest runs up to about 1.6 times its package's mean,
+          # an estimated 245 min at p95. With 10-25 minutes of setup and
+          # baseline that stays well under the job's 330. Resize when a
+          # package's mutant count or rate grows. The matrix limit is 256 jobs.
           declare -A SIZED=(
-            [common]=12 [storage]=48 [jaunder]=12 [macros]=4 [host]=16
+            [common]=16 [storage]=64 [jaunder]=16 [macros]=4 [host]=32
           )
 
           selected="${INPUT_PACKAGE:-all}"
