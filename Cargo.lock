@@ -747,6 +747,7 @@ dependencies = [
  "html-escape",
  "jiff",
  "jiff-sqlx",
+ "lettre",
  "macros",
  "orgize",
  "percent-encoding",
@@ -1331,9 +1332,9 @@ dependencies = [
 
 [[package]]
 name = "email-encoding"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f690ae2169f2ceb3f45b28b6fcd8fa16839f2f5c8818546774b9425f5f71004"
+checksum = "3a39e1f97267413d1585683852a5abb1dd99046e53ad175512f193565a1edc2b"
 dependencies = [
  "base64 0.23.1",
  "memchr",
@@ -2771,8 +2772,8 @@ dependencies = [
 
 [[package]]
 name = "lettre"
-version = "0.11.24"
-source = "git+https://github.com/jaunder-org/lettre?rev=0dab75d5fd5a1cdac0416c5b489e315a2b2eff8b#0dab75d5fd5a1cdac0416c5b489e315a2b2eff8b"
+version = "0.11.26"
+source = "git+https://github.com/jaunder-org/lettre?rev=b09947884fe3bb634e69f01a870fae6f223d9b0a#b09947884fe3bb634e69f01a870fae6f223d9b0a"
 dependencies = [
  "async-trait",
  "base64 0.23.1",

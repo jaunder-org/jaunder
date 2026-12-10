@@ -68,11 +68,10 @@ impl FromStr for Mailbox {
             .map_err(|e: email_address::Error| InvalidMailbox::Address(e.to_string()))?;
         let display = parsed.display_part();
         let display_name = decode_display_name(display)?;
-        // `parsed.email()` is the bare addr-spec `email_address` just validated; the
-        // `Email` re-parse only normalizes its domain and cannot fail here.
-        let Ok(address) = Email::from_str(&parsed.email()) else {
-            unreachable!("an email_address-validated addr-spec must re-parse as Email")
-        };
+        // `parsed.email()` is the bare addr-spec. `Email` is stricter than
+        // `email_address` (it is lettre's rule, #2287), so this can refuse it.
+        let address =
+            Email::from_str(&parsed.email()).map_err(|e| InvalidMailbox::Address(e.to_string()))?;
         Ok(Self {
             display_name,
             address,
@@ -168,6 +167,16 @@ mod tests {
             Err(InvalidMailbox::Address(_))
         ));
         assert!("bare-not-an-email".parse::<Mailbox>().is_err());
+    }
+
+    #[test]
+    fn mailbox_rejects_an_address_email_address_accepts_but_email_does_not() {
+        // `email_address` takes any bracketed literal; `Email` takes only an IP
+        // address (#2287), so the address half is refused, not a panic.
+        assert!(matches!(
+            "Name <user@[example.com]>".parse::<Mailbox>(),
+            Err(InvalidMailbox::Address(_))
+        ));
     }
 
     #[test]

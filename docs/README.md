@@ -151,7 +151,7 @@ convention). See the Status column below for each ADR's current status.
 | [0116](adr/0116-coverage-probe-dirty-tree-workaround.md)                 | The coverage probe dirties an excluded file to defeat shallow-clone eval failures                            | accepted   |
 | [0117](adr/0117-labelled-takes-erased-signals.md)                        | `Labelled` takes erased validity signals, not `Field<T>`                                                     | accepted   |
 | [0118](adr/0118-leptosfmt-pinned-past-release.md)                        | leptosfmt is pinned past its last release                                                                    | accepted   |
-| [0119](adr/0119-lettre-fork-pinned-by-rev.md)                            | lettre is patched to a jaunder-org fork, pinned by rev                                                       | accepted   |
+| [0119](adr/0119-lettre-fork-pinned-by-rev.md)                            | lettre is patched to a jaunder-org fork, pinned by rev                                                       | superseded |
 | [0120](adr/0120-no-endpoint-drift-check.md)                              | The server-fn snapshot gate carries no endpoint-drift check                                                  | accepted   |
 | [0121](adr/0121-no-wasm-preload.md)                                      | No `<link rel="preload">` for the wasm bundle                                                                | accepted   |
 | [0122](adr/0122-one-bad-row-must-not-stop-the-scan.md)                   | One bad row must not stop the scan                                                                           | accepted   |
