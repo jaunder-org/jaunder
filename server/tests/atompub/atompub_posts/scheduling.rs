@@ -414,7 +414,7 @@ async fn update_with_future_published_schedules_post(#[case] backend: Backend) {
         .seed_post()
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -462,7 +462,7 @@ async fn update_with_explicit_draft_no_preserves_published_instant(#[case] backe
         .seed_post()
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;

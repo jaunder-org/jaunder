@@ -28,12 +28,10 @@ use common::{
 };
 use host::{
     config_key::{SiteConfigKey, UserConfigKey},
-    feed::FeedEventPhase,
     password::Password,
 };
 use jaunder::cli::{
-    Cli, Commands, DeadLetterAction, JobDeadLetterAction, JobQueueAction, SiteConfigAction,
-    StorageArgs, WebsubAction,
+    Cli, Commands, JobDeadLetterAction, JobQueueAction, SiteConfigAction, StorageArgs,
 };
 use jaunder::commands::{
     CommandOutput, ServeCapturePaths, app_password_create, cmd_backup, cmd_init, cmd_restore,
@@ -623,125 +621,6 @@ async fn command_source_chain_cmd_smtp_test_send(#[case] backend: Backend) {
     );
 }
 
-#[apply(backends)]
-#[tokio::test]
-async fn websub_dispatch_lists_and_redrives_the_exact_terminal_selection(#[case] backend: Backend) {
-    let env = InitializedCommandEnv::new(backend).await;
-    let args = env.args.clone();
-    let factory = open_existing_database(&args.db, &storage::StorageRuntimeConfig::default())
-        .await
-        .expect("open initialized database");
-    let path = "/feed.rss".parse().expect("feed path");
-    let feed_events = factory.feed_events();
-    let id = confirmed(
-        factory
-            .write_scope()
-            .run(move |transaction| {
-                Box::pin(async move { feed_events.enqueue(transaction, &path).await })
-            })
-            .await
-            .expect("enqueue terminal fixture"),
-    );
-    let feed_events = factory.feed_events();
-    confirmed(
-        factory
-            .write_scope()
-            .run(move |transaction| {
-                Box::pin(async move {
-                    feed_events
-                        .dead_letter_publication(
-                            transaction,
-                            &[id],
-                            "publication terminal fixture",
-                            UtcInstant::now(),
-                        )
-                        .await
-                })
-            })
-            .await
-            .expect("terminalize fixture"),
-    );
-
-    let (telemetry, _) = default_host_config();
-    let output = Commands::Websub {
-        action: WebsubAction::DeadLetters {
-            action: DeadLetterAction::List {
-                storage: args.clone(),
-                phase: FeedEventPhase::Publication,
-                cursor: None,
-                page_size: PageSize::default(),
-            },
-        },
-    }
-    .execute(&telemetry, false, None)
-    .await
-    .expect("list terminal events");
-    assert!(matches!(output, CommandOutput::None));
-
-    let page = factory
-        .feed_events()
-        .dead_letters(FeedEventPhase::Publication, None, PageSize::default())
-        .await
-        .expect("inspect terminal events");
-    assert_eq!(
-        page.events.iter().map(|event| event.id).collect::<Vec<_>>(),
-        [id]
-    );
-
-    let output = Commands::Websub {
-        action: WebsubAction::DeadLetters {
-            action: DeadLetterAction::Redrive {
-                storage: args,
-                ids: vec![id],
-            },
-        },
-    }
-    .execute(&telemetry, false, None)
-    .await
-    .expect("redrive exact terminal event");
-    assert!(matches!(output, CommandOutput::None));
-    assert!(
-        factory
-            .feed_events()
-            .dead_letters(FeedEventPhase::Publication, None, PageSize::default())
-            .await
-            .expect("inspect redriven terminal events")
-            .events
-            .is_empty(),
-        "the requested terminal event was redriven"
-    );
-}
-
-#[apply(backends)]
-#[tokio::test]
-async fn websub_dispatch_preserves_database_open_errors(#[case] backend: Backend) {
-    let base = TempDir::new().expect("temp dir");
-    let args = uninitialized_storage_args(backend, &base);
-    let (telemetry, _) = default_host_config();
-
-    let error = Commands::Websub {
-        action: WebsubAction::DeadLetters {
-            action: DeadLetterAction::List {
-                storage: args,
-                phase: FeedEventPhase::Regeneration,
-                cursor: None,
-                page_size: PageSize::default(),
-            },
-        },
-    }
-    .execute(&telemetry, false, None)
-    .await
-    .err()
-    .expect("uninitialized storage rejects the command");
-
-    assert!(
-        error
-            .chain()
-            .any(|source| source.downcast_ref::<sqlx::Error>().is_some()),
-        "websub dead-letters list must retain its typed SQLx source: {error:#}"
-    );
-}
-
 fn job_queue(action: JobDeadLetterAction) -> Commands {
     Commands::JobQueue {
         action: JobQueueAction::DeadLetters { action },
@@ -1170,7 +1049,6 @@ async fn cmd_backup_covers_every_table_or_deliberately_excludes_it(#[case] backe
             "audiences",
             "channels",
             "email_verifications",
-            "feed_events",
             "idempotency_keys",
             "instance_identity",
             "invites",
@@ -1249,8 +1127,8 @@ async fn cmd_backup_covers_every_table_or_deliberately_excludes_it(#[case] backe
     // SQLite's Post ID allocator is a migration-seeded table; PostgreSQL
     // reserves IDs through a sequence instead.
     let expected_table_count = match &args.db {
-        storage::DbConnectOptions::Sqlite(_) => 56,
-        storage::DbConnectOptions::Postgres { .. } => 55,
+        storage::DbConnectOptions::Sqlite(_) => 55,
+        storage::DbConnectOptions::Postgres { .. } => 54,
     };
     assert_eq!(
         live_table_count, expected_table_count,

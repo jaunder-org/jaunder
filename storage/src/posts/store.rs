@@ -3156,7 +3156,7 @@ mod tests {
         let second = media_url_for("second-lock.jpg");
         let first_post = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&format!("<img src=\"{first}\">")),
@@ -3164,7 +3164,7 @@ mod tests {
         .await;
         let second_post = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&format!("<img src=\"{second}\">")),
@@ -3174,40 +3174,26 @@ mod tests {
         let barrier = Arc::new(Barrier::new(3));
         let first_update = tokio::spawn({
             let posts = env.posts();
-            let feed_events = env.feed_events();
+            let jobs = env.jobs();
             let write_scope = env.write_scope();
             let barrier = Arc::clone(&barrier);
             let body = parse_post_body(&format!("<img src=\"{second}\">"));
             async move {
                 barrier.wait().await;
-                update_post_body_via_service(
-                    posts,
-                    feed_events,
-                    write_scope,
-                    first_post,
-                    user,
-                    body,
-                )
-                .await;
+                update_post_body_via_service(posts, jobs, write_scope, first_post, user, body)
+                    .await;
             }
         });
         let second_update = tokio::spawn({
             let posts = env.posts();
-            let feed_events = env.feed_events();
+            let jobs = env.jobs();
             let write_scope = env.write_scope();
             let barrier = Arc::clone(&barrier);
             let body = parse_post_body(&format!("<img src=\"{first}\">"));
             async move {
                 barrier.wait().await;
-                update_post_body_via_service(
-                    posts,
-                    feed_events,
-                    write_scope,
-                    second_post,
-                    user,
-                    body,
-                )
-                .await;
+                update_post_body_via_service(posts, jobs, write_scope, second_post, user, body)
+                    .await;
             }
         });
         barrier.wait().await;
@@ -5871,7 +5857,7 @@ mod tests {
 
         let post_id = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&body),
@@ -5912,7 +5898,7 @@ mod tests {
 
         let post_id = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&body),
@@ -5948,7 +5934,7 @@ mod tests {
 
         let post_id = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body("just some prose"),
@@ -5974,7 +5960,7 @@ mod tests {
         let b = media_url_for("b.jpg");
         let post_id = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&format!("<img src=\"{a}\">")),
@@ -5983,7 +5969,7 @@ mod tests {
 
         update_post_body_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             post_id,
             user,
@@ -6007,7 +5993,7 @@ mod tests {
 
         update_post_body_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             post_id,
             user,
@@ -6035,7 +6021,7 @@ mod tests {
         let body = format!("<img src=\"{}\">", media_url_for("photo.jpg"));
         let post_id = create_draft_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&body),
@@ -6078,7 +6064,7 @@ mod tests {
 
         let first = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             owner,
             parse_post_body(&embed),
@@ -6086,7 +6072,7 @@ mod tests {
         .await;
         let second = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             owner,
             parse_post_body(&embed),
@@ -6094,7 +6080,7 @@ mod tests {
         .await;
         let deleted = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             owner,
             parse_post_body(&embed),
@@ -6102,7 +6088,7 @@ mod tests {
         .await;
         let foreign = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             stranger,
             parse_post_body(&embed),
@@ -6110,7 +6096,7 @@ mod tests {
         .await;
         let unrelated = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             owner,
             parse_post_body("no media"),
@@ -6173,7 +6159,7 @@ mod tests {
         let media_url = media_url_for("mixed-origin.jpg");
         let post_id = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&format!(
@@ -6300,7 +6286,7 @@ mod tests {
         let evidence = MediaReferenceEvidence::new(env.base.instance_id().clone());
         create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body("no media"),

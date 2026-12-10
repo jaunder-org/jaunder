@@ -1230,7 +1230,6 @@ mod tests {
             "user-invite",
             "smtp-test",
             "backup",
-            "websub",
             "job-queue",
         ] {
             let arguments = [mode, "space here", "", "--", "$(touch injected); *"];
@@ -1261,6 +1260,7 @@ mod tests {
             vec!["writing", "--", "init"],
             vec!["writing", "--", "restore"],
             vec!["writing", "--", "create-pg-db"],
+            vec!["writing", "--", "websub"],
             vec!["writing", "--", "backup", "--db=x"],
             vec![
                 "writing",

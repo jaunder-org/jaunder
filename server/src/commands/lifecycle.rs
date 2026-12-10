@@ -29,6 +29,7 @@ use crate::create_router_with_trusted_proxies;
 use crate::feed::worker::FeedWorker;
 use crate::job_queue::{
     self, JobRunner, JobRunnerGuard, Registration,
+    feed::{PublicationHandler, RegenerationHandler},
     mail::{Courier, InvitationHandler, TokenMailHandler},
 };
 use crate::maintenance::{self, DatabaseMaintenance};
@@ -37,14 +38,15 @@ use crate::password_reset::PasswordResetAdmissions;
 use crate::publisher::PublisherService;
 use crate::runtime_file::{self, RuntimeGuard, StartupCheck, StartupLockGuard};
 use crate::scheduled_worker::ScheduledWorkerGuard;
+use crate::websub::{WebSubClient, default_client};
 #[cfg(test)]
 use host::config_key::SiteConfigKey;
 use storage::{
     AudienceStorage, DatabaseLockGuard, DbPoolObserver, EmailVerificationStorage, FeedCacheStorage,
-    FeedEventStorage, InstanceId, InviteStorage, MediaContentLocks, MediaManager, MediaStorage,
-    PasswordResetStorage, PostMediaOwnership, PostStorage, PublisherStorage, SessionStorage,
-    SiteConfigStorage, StorageRuntimeConfig, SubscriptionStorage, ThemeAssetManager, ThemeManager,
-    ThemeStorage, UserConfigStorage, UserStorage, WriteScope,
+    InstanceId, InviteStorage, MediaContentLocks, MediaManager, MediaStorage, PasswordResetStorage,
+    PostMediaOwnership, PostStorage, PublisherStorage, SessionStorage, SiteConfigStorage,
+    StorageRuntimeConfig, SubscriptionStorage, ThemeAssetManager, ThemeManager, ThemeStorage,
+    UserConfigStorage, UserStorage, WriteScope,
     job_queue::{DeadLetterQueue, JobQueue, RunnerQueue},
     mail_jobs::{PasswordResetMail, VerificationMail},
 };
@@ -67,7 +69,6 @@ struct ServeStorage {
     media: Arc<dyn MediaStorage>,
     user_config: Arc<dyn UserConfigStorage>,
     feed_cache: Arc<dyn FeedCacheStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
     job_queue: Arc<dyn JobQueue>,
     runner_queue: Arc<dyn RunnerQueue>,
     dead_letter_queue: Arc<dyn DeadLetterQueue>,
@@ -92,7 +93,6 @@ impl ServeStorage {
             media: factory.media(),
             user_config: factory.user_config(),
             feed_cache: factory.feed_cache(),
-            feed_events: factory.feed_events(),
             job_queue: factory.job_queue(),
             runner_queue: factory.runner_queue(),
             dead_letter_queue: factory.dead_letter_queue(),
@@ -396,7 +396,7 @@ impl PreparedSaturationMetrics {
 
 async fn prepare_saturation_metrics(
     site_config: Arc<dyn SiteConfigStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    dead_letters: Arc<dyn DeadLetterQueue>,
     media: Arc<dyn MediaStorage>,
     pool_observer: DbPoolObserver,
     media_root: PathBuf,
@@ -413,7 +413,7 @@ async fn prepare_saturation_metrics(
     let snapshot = Arc::new(RwLock::new(SaturationSnapshot::default()));
     let observables = host::metrics::register_saturation_observables(snapshot.clone());
     let sources = SaturationSources::real(
-        feed_events,
+        dead_letters,
         media,
         media_root,
         backup_destination_root,
@@ -530,36 +530,19 @@ fn database_maintenance(
     invites: Arc<dyn storage::InviteStorage>,
     email_verifications: Arc<dyn storage::EmailVerificationStorage>,
     password_resets: Arc<dyn storage::PasswordResetStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
     passkeys: Arc<dyn storage::PasskeyStorage>,
     write_scope: WriteScope,
 ) -> DatabaseMaintenance {
-    DatabaseMaintenance::new(invites, email_verifications, password_resets, feed_events)
+    DatabaseMaintenance::new(invites, email_verifications, password_resets)
         .with_passkeys(passkeys, write_scope)
-}
-
-fn feed_worker(
-    posts: Arc<dyn PostStorage>,
-    feed_cache: Arc<dyn FeedCacheStorage>,
-    write_scope: WriteScope,
-    publisher: Arc<PublisherService>,
-    feed_events: Arc<dyn FeedEventStorage>,
-    websub: Arc<dyn crate::websub::WebSubClient>,
-) -> FeedWorker {
-    FeedWorker::new(
-        posts,
-        feed_cache,
-        Arc::new(write_scope),
-        publisher,
-        feed_events,
-        websub,
-    )
 }
 
 /// Registers every kind of job this server runs.
 fn job_runner(
     dependencies: &ServeStorage,
+    publisher: &Arc<PublisherService>,
     mailer: Arc<dyn MailSender>,
+    websub: Arc<dyn WebSubClient>,
     clock: fn() -> UtcInstant,
 ) -> anyhow::Result<JobRunner> {
     let courier = Courier::new(Arc::clone(&dependencies.site_config), mailer);
@@ -578,6 +561,21 @@ fn job_runner(
         clock,
     );
     let invitations = InvitationHandler::new(courier, Arc::clone(&dependencies.invites));
+    let regenerations = RegenerationHandler::new(
+        Arc::clone(&dependencies.posts),
+        Arc::clone(publisher),
+        Arc::clone(&dependencies.job_queue),
+        dependencies.write_scope.clone(),
+        clock,
+    );
+    let publications = PublicationHandler::new(
+        Arc::clone(publisher),
+        Arc::clone(&dependencies.feed_cache),
+        websub,
+        Arc::clone(&dependencies.job_queue),
+        dependencies.write_scope.clone(),
+        clock,
+    );
     JobRunner::new(
         Arc::clone(&dependencies.runner_queue),
         dependencies.write_scope.clone(),
@@ -586,6 +584,8 @@ fn job_runner(
             Registration::new(Arc::new(password_resets)),
             Registration::new(Arc::new(verifications)),
             Registration::new(Arc::new(invitations)),
+            Registration::new(Arc::new(regenerations)),
+            Registration::new(Arc::new(publications)),
         ],
     )
 }
@@ -718,7 +718,7 @@ fn compose_server_router(
             dependencies.write_scope.clone(),
             Arc::clone(&dependencies.subscriptions),
             Arc::clone(&dependencies.audiences),
-            Arc::clone(&dependencies.feed_events),
+            Arc::clone(&dependencies.dead_letter_queue),
         ),
         crate::context::media_configuration_context_provider(
             Arc::clone(&dependencies.media),
@@ -771,7 +771,7 @@ fn compose_server_router(
     let app = crate::context::with_publisher_extensions(
         app,
         publisher,
-        Arc::clone(&dependencies.feed_events),
+        Arc::clone(&dependencies.job_queue),
         Arc::clone(&dependencies.sessions),
         dependencies.write_scope.clone(),
     );
@@ -825,7 +825,6 @@ async fn install_and_reconcile_system_artifacts(
 
 fn prepare_background_worker_setup_from_dependencies(
     dependencies: &ServeStorage,
-    storage: &StorageArgs,
     backup: BackupRunner,
     job_runner: JobRunner,
     capture: Option<&ServeCapturePaths>,
@@ -834,7 +833,6 @@ fn prepare_background_worker_setup_from_dependencies(
         Arc::clone(&dependencies.invites),
         Arc::clone(&dependencies.email_verifications),
         Arc::clone(&dependencies.password_resets),
-        Arc::clone(&dependencies.feed_events),
         Arc::clone(&dependencies.passkeys),
         dependencies.write_scope.clone(),
     )
@@ -843,19 +841,11 @@ fn prepare_background_worker_setup_from_dependencies(
         Arc::clone(&dependencies.dead_letter_queue),
         dependencies.write_scope.clone(),
     );
-    let websub_capture = capture.map(|paths| paths.websub.clone());
-    let feed_interval = poll_interval(websub_capture.is_some(), FEED_POLL_INTERVAL);
-    let feed_worker = feed_worker(
+    let feed_interval = poll_interval(capture.is_some(), FEED_POLL_INTERVAL);
+    let feed_worker = FeedWorker::new(
         Arc::clone(&dependencies.posts),
-        Arc::clone(&dependencies.feed_cache),
+        Arc::clone(&dependencies.job_queue),
         dependencies.write_scope.clone(),
-        publisher_service(
-            storage.storage_path.clone(),
-            Arc::clone(&dependencies.publisher),
-            dependencies.write_scope.clone(),
-        ),
-        Arc::clone(&dependencies.feed_events),
-        crate::websub::default_client(websub_capture),
     );
     BackgroundWorkerSetup {
         maintenance,
@@ -948,17 +938,23 @@ async fn prepare_server_with_trusted_proxies(
         capture.map(|paths| paths.mail.clone()),
     )
     .await?;
-    let job_runner = job_runner(&dependencies, Arc::clone(&mailer), UtcInstant::now)?;
+    let publisher = publisher_service(
+        storage.storage_path.clone(),
+        Arc::clone(&dependencies.publisher),
+        dependencies.write_scope.clone(),
+    );
+    let websub = default_client(capture.map(|paths| paths.websub.clone()));
+    let mail = Arc::clone(&mailer);
+    let job_runner = job_runner(&dependencies, &publisher, mail, websub, UtcInstant::now)?;
     let worker_setup = prepare_background_worker_setup_from_dependencies(
         &dependencies,
-        storage,
         backup.clone(),
         job_runner,
         capture,
     );
     let saturation_metrics = prepare_saturation_metrics(
         Arc::clone(&dependencies.site_config),
-        Arc::clone(&dependencies.feed_events),
+        Arc::clone(&dependencies.dead_letter_queue),
         Arc::clone(&dependencies.media),
         pool_observer,
         storage.storage_path.join("media"),
@@ -1680,35 +1676,16 @@ mod tests {
         let invites = factory.invites();
         let email_verifications = factory.email_verifications();
         let password_resets = factory.password_resets();
-        let feed_events = factory.feed_events();
-        let feed_cache = factory.feed_cache();
-        let publisher = factory.publisher();
         let write_scope = factory.write_scope();
         BackgroundWorkerSetup {
-            maintenance: DatabaseMaintenance::new(
-                invites,
-                email_verifications,
-                password_resets,
-                Arc::clone(&feed_events),
-            ),
+            maintenance: DatabaseMaintenance::new(invites, email_verifications, password_resets),
             backup: BackupRunner::new(
                 backup_site_config,
                 storage.db.clone(),
                 StorageRuntimeConfig::default(),
                 &storage.storage_path,
             ),
-            feed_worker: FeedWorker::new(
-                posts,
-                feed_cache,
-                Arc::new(write_scope.clone()),
-                Arc::new(PublisherService::new(
-                    storage.storage_path.clone(),
-                    publisher,
-                    write_scope,
-                )),
-                feed_events,
-                crate::websub::default_client(None),
-            ),
+            feed_worker: FeedWorker::new(posts, factory.job_queue(), write_scope),
             feed_interval,
             job_runner,
             job_runner_interval,

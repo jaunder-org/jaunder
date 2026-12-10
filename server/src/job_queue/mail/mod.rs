@@ -7,6 +7,7 @@
 
 mod courier;
 mod invitation;
+mod schedule;
 mod token;
 
 #[cfg(test)]

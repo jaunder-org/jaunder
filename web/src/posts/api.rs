@@ -63,10 +63,10 @@ use {
     leptos::prelude::*,
     std::sync::Arc,
     storage::{
-        self, AudienceStorage, CurrentPostRevisionSummary, FeedEventStorage, MediaContentLocks,
-        PerformUpdateError, PostBookkeepingExpectation, PostCreation, PostLifecycle, PostRecord,
-        PostRevisionDetail, PostRevisionMetadata, PostStorage, PostUpdate, PublishUpdate,
-        SiteConfigStorage, ThemeStorage, UserConfigStorage, WriteScope,
+        self, AudienceStorage, CurrentPostRevisionSummary, MediaContentLocks, PerformUpdateError,
+        PostBookkeepingExpectation, PostCreation, PostLifecycle, PostRecord, PostRevisionDetail,
+        PostRevisionMetadata, PostStorage, PostUpdate, PublishUpdate, SiteConfigStorage,
+        ThemeStorage, UserConfigStorage, WriteScope, job_queue::JobQueue,
     },
 };
 
@@ -749,14 +749,14 @@ pub async fn create(post: PostInputs) -> WebResult<MutationOutcome<ClassifiedSav
     };
 
     let write_scope = expect_context::<WriteScope>();
-    let feed_events = expect_context::<Arc<dyn FeedEventStorage>>();
+    let jobs = expect_context::<Arc<dyn JobQueue>>();
     let content_locks = expect_context::<Arc<MediaContentLocks>>();
     let media_ownership = expect_context::<storage::PostMediaOwnership>();
     let outcome = storage::perform_post_creation_with_media_ownership(
         &write_scope,
         content_locks.as_ref(),
         Arc::clone(&posts),
-        Arc::clone(&feed_events),
+        Arc::clone(&jobs),
         &media_ownership,
         request_clock,
         PostCreation {
@@ -1036,14 +1036,14 @@ pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutc
     };
 
     let write_scope = expect_context::<WriteScope>();
-    let feed_events = expect_context::<Arc<dyn FeedEventStorage>>();
+    let jobs = expect_context::<Arc<dyn JobQueue>>();
     let content_locks = expect_context::<Arc<MediaContentLocks>>();
     let media_ownership = expect_context::<storage::PostMediaOwnership>();
     let outcome = storage::perform_post_update_with_media_ownership(
         &write_scope,
         content_locks.as_ref(),
         Arc::clone(&posts),
-        Arc::clone(&feed_events),
+        Arc::clone(&jobs),
         &media_ownership,
         PostUpdate {
             timezone,
@@ -1204,12 +1204,12 @@ pub async fn list_scheduled(
 pub async fn publish(post_id: PostId) -> WebResult<MutationOutcome<SavedPost>> {
     let auth = auth::require_auth().await?;
     let posts = expect_context::<Arc<dyn PostStorage>>();
-    let feed_events = expect_context::<Arc<dyn FeedEventStorage>>();
+    let jobs = expect_context::<Arc<dyn JobQueue>>();
     let write_scope = expect_context::<WriteScope>();
     let outcome = storage::publish_post(
         &write_scope,
         posts,
-        feed_events,
+        jobs,
         post_id,
         auth.user_id,
         UtcInstant::now(),
@@ -1240,12 +1240,12 @@ pub async fn publish(post_id: PostId) -> WebResult<MutationOutcome<SavedPost>> {
 pub async fn delete(post_id: PostId) -> WebResult<MutationOutcome<()>> {
     let auth = auth::require_auth().await?;
     let posts = expect_context::<Arc<dyn PostStorage>>();
-    let feed_events = expect_context::<Arc<dyn FeedEventStorage>>();
+    let jobs = expect_context::<Arc<dyn JobQueue>>();
     let write_scope = expect_context::<WriteScope>();
     let outcome = storage::soft_delete_post(
         &write_scope,
         posts,
-        feed_events,
+        jobs,
         post_id,
         auth.user_id,
         UtcInstant::now(),
@@ -1263,12 +1263,12 @@ pub async fn delete(post_id: PostId) -> WebResult<MutationOutcome<()>> {
 pub async fn unpublish(post_id: PostId) -> WebResult<MutationOutcome<SavedPost>> {
     let auth = auth::require_auth().await?;
     let posts = expect_context::<Arc<dyn PostStorage>>();
-    let feed_events = expect_context::<Arc<dyn FeedEventStorage>>();
+    let jobs = expect_context::<Arc<dyn JobQueue>>();
     let write_scope = expect_context::<WriteScope>();
     let outcome = storage::unpublish_post(
         &write_scope,
         posts,
-        feed_events,
+        jobs,
         post_id,
         auth.user_id,
         UtcInstant::now(),
@@ -1834,10 +1834,10 @@ mod server_tests {
     use leptos::reactive::owner::Owner;
     use std::sync::Arc;
     use storage::{
-        AudienceStorage, CreatedPost, CurrentPostRevisionSummary, FeedEventStorage,
-        MediaContentLocks, MockAudienceStorage, MockFeedEventStorage, MockPostStorage, PostFormat,
-        PostMutation, PostRecord, PostRevisionMetadata, PostRevisionPage, PostStorage,
-        UpdatePostError,
+        AudienceStorage, CreatedPost, CurrentPostRevisionSummary, MediaContentLocks,
+        MockAudienceStorage, MockPostStorage, PostFormat, PostMutation, PostRecord,
+        PostRevisionMetadata, PostRevisionPage, PostStorage, UpdatePostError,
+        job_queue::{JobQueue, MockJobQueue},
         test_support::{
             fixture_media_content_locks, fixture_post_media_ownership, mock_write_scope,
         },
@@ -1895,11 +1895,10 @@ mod server_tests {
             });
         provide_context(Arc::new(posts) as Arc<dyn PostStorage>);
         provide_context(mock_write_scope());
-        let mut events = MockFeedEventStorage::new();
-        events
-            .expect_enqueue_many()
-            .returning(|_transaction, _paths| Ok(()));
-        provide_context(Arc::new(events) as Arc<dyn FeedEventStorage>);
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many()
+            .returning(|_transaction, _jobs, _now| Ok(()));
+        provide_context(Arc::new(jobs) as Arc<dyn JobQueue>);
         owner
     }
 
@@ -2206,11 +2205,10 @@ mod server_tests {
         provide_context(mock_write_scope());
         provide_context(Arc::new(fixture_media_content_locks()) as Arc<MediaContentLocks>);
         provide_context(fixture_post_media_ownership());
-        let mut events = MockFeedEventStorage::new();
-        events
-            .expect_enqueue_many()
-            .returning(|_transaction, _paths| Ok(()));
-        provide_context(Arc::new(events) as Arc<dyn FeedEventStorage>);
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many()
+            .returning(|_transaction, _jobs, _now| Ok(()));
+        provide_context(Arc::new(jobs) as Arc<dyn JobQueue>);
         owner
     }
 

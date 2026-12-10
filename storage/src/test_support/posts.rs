@@ -9,7 +9,7 @@ use crate::posts::{
         UpdatePostInput,
     },
 };
-use crate::{FeedEventStorage, PostStorage, WriteScope};
+use crate::{PostStorage, WriteScope, job_queue::JobQueue};
 
 use common::ids::{PostId, UserId};
 use common::post_body::PostBody;
@@ -81,7 +81,7 @@ pub async fn create_posts_confirmed(
 /// way — the same service-layer path production uses (renders the body, generates a
 /// unique slug via collision-retry, re-reads the row). Aggressively defaulted: a
 /// **published, public, Markdown** post with a fixed non-empty body, so the
-/// overwhelming majority of call sites pass their exact post, feed-event, and
+/// overwhelming majority of call sites pass their exact post, job-queue, and
 /// write-scope dependencies to a bare `SeedPost::new(user_id).seed(...)`; a
 /// setter appears only where a test asserts on (or requires) that field — the
 /// [`SeedUser`](super::SeedUser) discipline.
@@ -148,14 +148,14 @@ impl SeedPost {
     pub async fn seed(
         self,
         posts: Arc<dyn PostStorage>,
-        feed_events: Arc<dyn FeedEventStorage>,
+        jobs: Arc<dyn JobQueue>,
         write_scope: WriteScope,
     ) -> PostRecord {
         let outcome = crate::perform_post_creation(
             &write_scope,
             &fixture_media_content_locks(),
             posts,
-            feed_events,
+            jobs,
             crate::PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id: self.user_id,
@@ -690,7 +690,7 @@ mod tests {
         let env = backend.setup().await;
         let user = SeedUser::new().seed(env.users(), env.write_scope()).await;
         let post = SeedPost::new(user.user_id)
-            .seed(env.posts(), env.feed_events(), env.write_scope())
+            .seed(env.posts(), env.jobs(), env.write_scope())
             .await;
         assert!(
             post.published_at.is_some(),
@@ -714,7 +714,7 @@ mod tests {
             .title(parse_post_title("Custom Title"))
             .body(parse_post_body("Custom body text"))
             .audiences(vec![AudienceTarget::Public])
-            .seed(env.posts(), env.feed_events(), env.write_scope())
+            .seed(env.posts(), env.jobs(), env.write_scope())
             .await;
         assert_eq!(post.title.as_ref().map(AsRef::as_ref), Some("Custom Title"));
         assert!(post.body.as_ref().contains("Custom body text"));
@@ -728,10 +728,10 @@ mod tests {
         let env = backend.setup().await;
         let user = SeedUser::new().seed(env.users(), env.write_scope()).await;
         let a = SeedPost::new(user.user_id)
-            .seed(env.posts(), env.feed_events(), env.write_scope())
+            .seed(env.posts(), env.jobs(), env.write_scope())
             .await;
         let b = SeedPost::new(user.user_id)
-            .seed(env.posts(), env.feed_events(), env.write_scope())
+            .seed(env.posts(), env.jobs(), env.write_scope())
             .await;
         assert_ne!(a.slug, b.slug, "bare seeds should get distinct slugs");
     }

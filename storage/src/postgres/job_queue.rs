@@ -840,7 +840,7 @@ mod tests {
         let queue = Arc::clone(&jobs.queue);
         let redrive = jobs
             .hold::<_, JobError>(Box::new(move |transaction| {
-                Box::pin(async move { Ok(queue.redrive(transaction, &[dead], at(1)).await) })
+                Box::pin(async move { Ok(queue.redrive(transaction, &[dead], None, at(1)).await) })
             }))
             .await;
         // The expired pending job is buried, replacing the key's dead letter.

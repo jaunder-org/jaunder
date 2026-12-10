@@ -11,8 +11,10 @@ use common::{
     time::UtcInstant,
     visibility::AudienceTarget,
 };
+use host::feed::FeedPath;
 use jaunder::{
     feed::regenerate::render,
+    job_queue::{Handler, feed::RegenerationHandler},
     publisher::{PublisherService, SiteIdentityMutation},
 };
 
@@ -27,9 +29,13 @@ use tokio::sync::Barrier;
 use storage::{
     CacheCommitOutcome, FeedCacheRow, ProfileUpdate, PublisherGeneration, PublisherStorage,
     WriteScope,
+    feed_jobs::FeedRegeneration,
+    job_queue::JobAttempts,
     sql::QueryStorageExt,
     test_support::{Backend, SeedRawPost, SeedUser, backends, backends_matrix, confirmed_for, fp},
 };
+
+use crate::helpers::{enqueued, take_feed_regenerations};
 
 async fn render_feed(
     publisher: Arc<dyn PublisherStorage>,
@@ -344,6 +350,85 @@ async fn existing_org_post_rebuild_refreshes_rss_atom_json_feed_and_validator(
     }
 }
 
+/// A projection refresh that changes how a public post renders enqueues the
+/// regeneration of its feeds, and those jobs re-render each cached feed under a
+/// new validator.
+#[apply(backends)]
+#[tokio::test]
+async fn refreshed_highlighting_is_regenerated_into_feed_caches_with_new_validators(
+    #[case] backend: Backend,
+) {
+    let env = backend.setup().await;
+    let user = SeedUser::new().seed(env.users(), env.write_scope()).await;
+    SeedRawPost::new(user.user_id)
+        .body(parse_post_body("```elisp\n(message \"refreshed\")\n```"))
+        .seed(env.posts(), env.write_scope())
+        .await;
+    env.execute_raw_sql("UPDATE posts SET rendered_html = '<p>old presentation</p>'")
+        .await;
+    let publisher = PublisherService::new(
+        env.base.path().to_path_buf(),
+        env.publisher(),
+        env.write_scope(),
+    );
+    let handler = RegenerationHandler::new(
+        env.posts(),
+        Arc::new(publisher),
+        env.jobs(),
+        env.write_scope(),
+        UtcInstant::now,
+    );
+    let regenerate = async |job: &FeedRegeneration| {
+        handler
+            .perform(job, JobAttempts::saturating(1))
+            .await
+            .expect("regenerated");
+    };
+    let paths = ["atom", "rss", "json"].map(|extension| {
+        let path = fp(&format!("/~{}/feed.{extension}", user.username));
+        FeedRegeneration { path }
+    });
+    let mut before = Vec::new();
+    for job in &paths {
+        regenerate(job).await;
+        let cached = env
+            .feed_cache()
+            .get(&job.path)
+            .await
+            .expect("feed cache lookup");
+        let cached = cached.expect("stale feed cached");
+        assert!(cached.representation().body().contains("old presentation"));
+        before.push(cached);
+    }
+    take_feed_regenerations(&env).await;
+
+    env.refresh_current_post_projections()
+        .await
+        .expect("atomic presentation refresh");
+    let refreshed = enqueued::<FeedRegeneration>(&env).await;
+    for job in &refreshed {
+        regenerate(job).await;
+    }
+
+    let refreshed: Vec<&FeedPath> = refreshed.iter().map(|job| &job.path).collect();
+    for (job, previous) in paths.iter().zip(before) {
+        let path = &job.path;
+        assert!(
+            refreshed.contains(&path),
+            "{path} is enqueued: {refreshed:?}"
+        );
+        let current = env.feed_cache().get(path).await.expect("feed cache lookup");
+        let current = current.expect("regenerated feed cached");
+        let body = current.representation().body();
+        assert!(body.contains("j-syn-"), "{path}: {body}");
+        assert!(!body.contains("old presentation"), "{path}: {body}");
+        assert_ne!(
+            current.etag, previous.etag,
+            "{path}: a changed representation changes its validator"
+        );
+    }
+}
+
 #[apply(backends)]
 #[tokio::test]
 async fn code_quality_rebuild_changes_public_feed_bytes_and_validators_without_duplicate_events(
@@ -414,11 +499,11 @@ async fn code_quality_rebuild_changes_public_feed_bytes_and_validators_without_d
     assert_eq!(
         env.base
             .pool()
-            .scalar_i64("SELECT COUNT(*) FROM feed_events")
+            .scalar_i64("SELECT COUNT(*) FROM job_queue WHERE kind = 'feed.regenerate'")
             .await
             .unwrap(),
         6,
-        "the bounded pass does not duplicate offline rebuild feed events"
+        "the offline rebuild and the bounded pass each leave one pending regeneration per feed"
     );
 }
 

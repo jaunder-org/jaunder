@@ -15,7 +15,7 @@ use crate::source_contracts::scan::run_source_scan;
 
 const POLICED_ROOTS: &[&str] = &["storage/src", "server/src", "web/src"];
 
-/// The authoritative, closed application-mutation census. Counts add to 110.
+/// The authoritative, closed application-mutation census. Counts add to 97.
 const AUDITED_TRAITS: &[(&str, &[&str])] = &[
     (
         "AudienceStorage",
@@ -37,23 +37,6 @@ const AUDITED_TRAITS: &[(&str, &[&str])] = &[
         ],
     ),
     ("FeedCacheStorage", &["upsert", "delete"]),
-    (
-        "FeedEventStorage",
-        &[
-            "enqueue",
-            "enqueue_many",
-            "claim_pending_batch",
-            "mark_regenerated",
-            "mark_pinged",
-            "retry_regeneration",
-            "dead_letter_regeneration",
-            "retry_publication",
-            "dead_letter_publication",
-            "redrive_dead_letters",
-            "restart_regeneration",
-            "reset_regeneration",
-        ],
-    ),
     ("InviteStorage", &["create_invite", "claim_invite"]),
     ("JobQueue", &["enqueue_many"]),
     ("MediaStorage", &["create_media", "try_delete_media"]),
@@ -189,13 +172,8 @@ const INTERNAL_CAPABILITY_EXCLUSIONS: &[(&str, &str)] = &[
 /// Non-application capability bridges. Dialects execute the audited trait's
 /// work; `Backend` provides its sealed connection bridge. None is a callable
 /// compatibility mutation API.
-const INTERNAL_CAPABILITY_TRAITS: &[&str] = &[
-    "Backend",
-    "FeedEventDialect",
-    "PasskeyDialect",
-    "PostDialect",
-    "SessionDialect",
-];
+const INTERNAL_CAPABILITY_TRAITS: &[&str] =
+    &["Backend", "PasskeyDialect", "PostDialect", "SessionDialect"];
 
 const BYPASS_EXCLUDED_PATHS: &[&str] = &[
     // The sole application transaction factory. Test-only raw-SQL lock fixtures
@@ -601,7 +579,7 @@ mod tests {
                 .iter()
                 .map(|(_, names)| names.len())
                 .sum::<usize>(),
-            109
+            97
         );
         for method in methods {
             assert!(expected.contains(&method));

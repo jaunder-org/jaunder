@@ -19,11 +19,13 @@ use host::{
 };
 use thiserror::Error;
 
+use crate::feed_jobs::{enqueue_failure, enqueue_regenerations};
+use crate::job_queue::JobQueue;
 use crate::users;
 use crate::{
-    CreateUserError, FeedEventError, FeedEventStorage, InviteStorage, OperatorStatus,
-    PasskeyCredentialId, PasskeyStorage, PasswordResetStorage, PostStorage, ProfileUpdate,
-    SessionStorage, UserConfigStorage, UserStorage, WriteTransaction,
+    CreateUserError, InviteStorage, OperatorStatus, PasskeyCredentialId, PasskeyStorage,
+    PasswordResetStorage, PostStorage, ProfileUpdate, SessionStorage, UserConfigStorage,
+    UserStorage, WriteTransaction,
 };
 
 /// Errors returned by the cross-store Passkey mutation primitives.
@@ -31,11 +33,12 @@ use crate::{
 #[error(transparent)]
 pub struct PasskeyMutationError(#[from] pub sqlx::Error);
 
-/// Enqueues every feed affected by a changed User-level public projection.
-async fn enqueue_user_feed_events(
+/// Enqueues the regeneration of every feed affected by a changed User-level
+/// public projection.
+async fn enqueue_user_feed_regenerations(
     transaction: &mut WriteTransaction,
     posts: &dyn PostStorage,
-    feed_events: &dyn FeedEventStorage,
+    jobs: &dyn JobQueue,
     user_id: UserId,
     username: &Username,
     now: common::time::UtcInstant,
@@ -47,25 +50,23 @@ async fn enqueue_user_feed_events(
         return Ok(());
     };
     let paths = feed::affected_feed_urls(username, tags.0.iter());
-    feed_events
-        .enqueue_many(transaction, &paths)
+    enqueue_regenerations(jobs, transaction, &paths, now)
         .await
-        .map_err(|error| match error {
-            FeedEventError::Db(error) => error,
-        })
+        .map_err(enqueue_failure)
 }
 
-/// Updates a profile and atomically enqueues events when its Display Name changes.
+/// Updates a profile and atomically enqueues feed regenerations when its Display
+/// Name changes.
 ///
 /// # Errors
 ///
 /// Returns an error if the locked User read, profile update, affected-Post read,
-/// or feed-event enqueue fails. The caller's write scope then rolls back the mutation.
-pub async fn update_profile_with_feed_events(
+/// or job enqueue fails. The caller's write scope then rolls back the mutation.
+pub async fn update_profile_with_feed_regenerations(
     transaction: &mut WriteTransaction,
     users: &dyn UserStorage,
     posts: &dyn PostStorage,
-    feed_events: &dyn FeedEventStorage,
+    jobs: &dyn JobQueue,
     user_id: UserId,
     update: &ProfileUpdate<'_>,
     now: common::time::UtcInstant,
@@ -77,15 +78,8 @@ pub async fn update_profile_with_feed_events(
     let changed = user.display_name != update.display_name.cloned();
     users.update_profile(transaction, user_id, update).await?;
     if changed {
-        enqueue_user_feed_events(
-            transaction,
-            posts,
-            feed_events,
-            user_id,
-            &user.username,
-            now,
-        )
-        .await?;
+        enqueue_user_feed_regenerations(transaction, posts, jobs, user_id, &user.username, now)
+            .await?;
     }
     Ok(())
 }
@@ -97,19 +91,20 @@ pub struct ContentLicenseUpdate {
     pub license: ContentLicense,
 }
 
-/// Updates Content License and atomically enqueues events when it semantically changes.
+/// Updates Content License and atomically enqueues feed regenerations when it
+/// semantically changes.
 ///
 /// # Errors
 ///
 /// Returns an error if the locked User/configuration read, configuration update,
-/// affected-Post read, or feed-event enqueue fails. The caller's write scope then
-/// rolls back the mutation.
-pub async fn update_content_license_with_feed_events(
+/// affected-Post read, or job enqueue fails. The caller's write scope then rolls
+/// back the mutation.
+pub async fn update_content_license_with_feed_regenerations(
     transaction: &mut WriteTransaction,
     users: &dyn UserStorage,
     user_config: &dyn UserConfigStorage,
     posts: &dyn PostStorage,
-    feed_events: &dyn FeedEventStorage,
+    jobs: &dyn JobQueue,
     update: ContentLicenseUpdate,
     now: common::time::UtcInstant,
 ) -> Result<(), sqlx::Error> {
@@ -129,10 +124,10 @@ pub async fn update_content_license_with_feed_events(
         )
         .await?;
     if current != update.license {
-        enqueue_user_feed_events(
+        enqueue_user_feed_regenerations(
             transaction,
             posts,
-            feed_events,
+            jobs,
             update.user_id,
             &user.username,
             now,

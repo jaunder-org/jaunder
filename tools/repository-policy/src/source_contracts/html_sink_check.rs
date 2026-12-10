@@ -54,7 +54,6 @@ use crate::source_contracts::ident_gate::{Gate, Report};
 /// [`crate::source_contracts::raw_html_door_check`] polices because the population is defined
 /// by the tree, not by where we expect a sink to appear.
 const POLICED_ROOTS: &[&str] = &[
-    "application/src",
     "common/src",
     "host/src",
     "storage/src",

@@ -16,9 +16,9 @@ use storage::test_support::{
     seed_local_subscription,
 };
 use storage::{
-    AudienceStorage, DraftPostCursor, FeedEventStorage, GoLivePost, ListByTagError,
-    PostBookkeepingExpectation, PostCursor, PostFormat, PostRecord, PostStorage, ProfileUpdate,
-    RenderedPostContent, WriteScope, create_rendered_post,
+    AudienceStorage, DraftPostCursor, GoLivePost, ListByTagError, PostBookkeepingExpectation,
+    PostCursor, PostFormat, PostRecord, PostStorage, ProfileUpdate, RenderedPostContent,
+    WriteScope, create_rendered_post, job_queue::JobQueue,
 };
 
 use rstest::*;
@@ -148,7 +148,7 @@ async fn drafts_of(posts: Arc<dyn PostStorage>, user_id: UserId, limit: &str) ->
 /// below pin the publication instant relative to the injected `now`.
 async fn seed_post_published_at(
     posts: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     write_scope: WriteScope,
     user_id: UserId,
     slug: &str,
@@ -159,7 +159,7 @@ async fn seed_post_published_at(
             &write_scope,
             &storage::test_support::fixture_media_content_locks(),
             posts,
-            feed_events,
+            jobs,
             RenderedPostContent {
                 timezone: PublicationTimezone::utc(),
                 user_id,
@@ -196,7 +196,7 @@ async fn permalink_hides_scheduled_until_due(#[case] backend: Backend) {
     let user = SeedUser::new().seed(env.users(), env.write_scope()).await;
     seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user.user_id,
         "live-one",
@@ -205,7 +205,7 @@ async fn permalink_hides_scheduled_until_due(#[case] backend: Backend) {
     .await;
     seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user.user_id,
         "sched-one",
@@ -270,7 +270,7 @@ async fn list_published_by_user_hides_scheduled_until_due(#[case] backend: Backe
     let user = SeedUser::new().seed(env.users(), env.write_scope()).await;
     let live = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user.user_id,
         "live-one",
@@ -279,7 +279,7 @@ async fn list_published_by_user_hides_scheduled_until_due(#[case] backend: Backe
     .await;
     let sched = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user.user_id,
         "sched-one",
@@ -338,7 +338,7 @@ async fn list_published_hides_scheduled_until_due(#[case] backend: Backend) {
         .user_id;
     let live = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user_id,
         "live-one",
@@ -347,7 +347,7 @@ async fn list_published_hides_scheduled_until_due(#[case] backend: Backend) {
     .await;
     let sched = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user_id,
         "sched-one",
@@ -445,7 +445,7 @@ async fn list_posts_by_tag_hides_scheduled_until_due(#[case] backend: Backend) {
         .user_id;
     let live = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user_id,
         "live-one",
@@ -454,7 +454,7 @@ async fn list_posts_by_tag_hides_scheduled_until_due(#[case] backend: Backend) {
     .await;
     let sched = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user_id,
         "sched-one",
@@ -532,7 +532,7 @@ async fn list_user_posts_by_tag_hides_scheduled_until_due(#[case] backend: Backe
         .user_id;
     let live = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user_id,
         "live-one",
@@ -541,7 +541,7 @@ async fn list_user_posts_by_tag_hides_scheduled_until_due(#[case] backend: Backe
     .await;
     let sched = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user_id,
         "sched-one",
@@ -1129,7 +1129,7 @@ async fn drafts_list_includes_scheduled_excludes_live(#[case] backend: Backend) 
     // Scheduled post (published_at in the future).
     seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user_id,
         "a-sched",
@@ -1139,7 +1139,7 @@ async fn drafts_list_includes_scheduled_excludes_live(#[case] backend: Backend) 
     // Live post (published_at in the past).
     seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user_id,
         "a-live",
@@ -1184,7 +1184,7 @@ async fn list_posts_gone_live_between_returns_only_window_with_tags(#[case] back
     // Inside the window (after, upto], tagged: must be returned with its tag.
     let inside = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         alice.user_id,
         "in-window",
@@ -1203,7 +1203,7 @@ async fn list_posts_gone_live_between_returns_only_window_with_tags(#[case] back
     // Exactly at the inclusive upper bound: must be returned (untagged).
     seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         bob.user_id,
         "at-upto",
@@ -1213,7 +1213,7 @@ async fn list_posts_gone_live_between_returns_only_window_with_tags(#[case] back
     // Exactly at the exclusive lower bound: must be excluded.
     seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         alice.user_id,
         "at-after",
@@ -1223,7 +1223,7 @@ async fn list_posts_gone_live_between_returns_only_window_with_tags(#[case] back
     // Past the window: must be excluded.
     seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         alice.user_id,
         "out-window",
@@ -1319,7 +1319,7 @@ async fn feed_urls_needing_catchup_returns_stale_feeds(#[case] backend: Backend)
     // on the site-tag and user-tag feeds too.
     let post = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         alice.user_id,
         "live-one",
@@ -1856,7 +1856,7 @@ async fn published_timeline_orders_and_paginates_in_both_directions(#[case] back
         .user_id;
     let early = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user,
         "early",
@@ -1865,7 +1865,7 @@ async fn published_timeline_orders_and_paginates_in_both_directions(#[case] back
     .await;
     let tied_first = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user,
         "tied-first",
@@ -1874,7 +1874,7 @@ async fn published_timeline_orders_and_paginates_in_both_directions(#[case] back
     .await;
     let tied_second = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user,
         "tied-second",
@@ -1883,7 +1883,7 @@ async fn published_timeline_orders_and_paginates_in_both_directions(#[case] back
     .await;
     let late = seed_post_published_at(
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         env.write_scope(),
         user,
         "late",

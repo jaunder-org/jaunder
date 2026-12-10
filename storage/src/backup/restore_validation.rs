@@ -23,7 +23,6 @@ use common::token::TokenHash;
 use common::username::Username;
 use common::visibility::{Channel, SubscriptionStatus, TargetKind};
 use host::config_key::{SiteConfigKey, UserConfigKey};
-use host::feed::{FeedEventPhase, FeedEventStatus, FeedPath};
 use host::invite::InviteCode;
 use host::stored_password_hash::StoredPasswordHash;
 
@@ -95,7 +94,6 @@ pub(crate) fn validate_restore_row(
         "email_verifications" => {
             validate_typed_restore_row::<EmailVerificationsRestoreRow>(row, report);
         }
-        "feed_events" => validate_typed_restore_row::<FeedEventsRestoreRow>(row, report),
         "idempotency_keys" => {
             validate_typed_restore_row::<IdempotencyKeysRestoreRow>(row, report);
         }
@@ -281,12 +279,6 @@ typed_restore_row!(ChannelsRestoreRow, "channels" {
 typed_restore_row!(EmailVerificationsRestoreRow, "email_verifications" {
     token_hash: TokenHash => ("token_hash", "token hash"),
     email: Email => ("email", "email"),
-});
-
-typed_restore_row!(FeedEventsRestoreRow, "feed_events" {
-    feed_url: FeedPath => ("feed_url", "feed path"),
-    status: FeedEventStatus => ("status", "feed event status"),
-    phase: FeedEventPhase => ("phase", "feed event phase"),
 });
 
 struct IdempotencyKeysRestoreRow {
@@ -545,13 +537,6 @@ pub(crate) const RESTORE_COLUMN_COVERAGE: &[RestoreColumnCoverage] = &[
         "email",
         RestoreBadValue::Text("not-email"),
     ),
-    covered(
-        "feed_events",
-        "feed_url",
-        RestoreBadValue::Text("not a feed"),
-    ),
-    covered("feed_events", "status", RestoreBadValue::Text("sideways")),
-    covered("feed_events", "phase", RestoreBadValue::Text("sideways")),
     covered("idempotency_keys", "key", RestoreBadValue::Text("")),
     covered("invites", "code", RestoreBadValue::Text("!")),
     covered("job_queue", "kind", RestoreBadValue::Text(" ")),
@@ -721,9 +706,6 @@ const BACKED_UP_DOMAIN_COLUMNS: &[(&str, &str)] = &[
     ("channels", "name"),
     ("email_verifications", "email"),
     ("email_verifications", "token_hash"),
-    ("feed_events", "feed_url"),
-    ("feed_events", "status"),
-    ("feed_events", "phase"),
     ("idempotency_keys", "key"),
     ("invites", "code"),
     ("job_queue", "kind"),

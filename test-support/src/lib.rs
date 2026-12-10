@@ -11,11 +11,11 @@
 //! content-shaped slugs/bodies that the module helper's fixed `seed-{i}` /
 //! `# Post {i}` scheme cannot give.
 
-use std::{fmt::Write as _, path::Path, sync::Arc};
+use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use common::display_name::DisplayName;
-use common::ids::{FeedEventId, PostId, UserId};
+use common::ids::{JobId, PostId, UserId};
 use common::media::{ContentType, MediaReference};
 use common::post_body::PostBody;
 use common::post_title::PostTitle;
@@ -27,14 +27,19 @@ use common::time::UtcInstant;
 use common::username::Username;
 use common::visibility::AudienceTarget;
 use host::config_key::SiteConfigKey;
-use host::feed::{FeedEventPhase, FeedPath};
+use host::feed::FeedPath;
 use jiff::{Timestamp, ToSpan};
 use storage::{
-    FeedEventStorage, ForeignEvidenceSink, InstanceId, LocalMediaSink, MediaManager,
-    MediaReferenceEvidence, MediaReferenceOwnershipResolver, OperatorStatus,
-    PersistedMediaReference, PostBookkeepingExpectation, PostFormat, PostStorage, PreparedPassword,
-    ProvenLocalMediaRefs, RenderedPostContent, SessionStorage, SiteConfigStorage,
-    ThemeAssetManager, ThemeOwner, ThemeRoleBinding, ThemeStorage, UserStorage, WriteScope,
+    ForeignEvidenceSink, InstanceId, LocalMediaSink, MediaManager, MediaReferenceEvidence,
+    MediaReferenceOwnershipResolver, OperatorStatus, PersistedMediaReference,
+    PostBookkeepingExpectation, PostFormat, PostStorage, PreparedPassword, ProvenLocalMediaRefs,
+    RenderedPostContent, SessionStorage, SiteConfigStorage, ThemeAssetManager, ThemeOwner,
+    ThemeRoleBinding, ThemeStorage, UserStorage, WriteScope,
+    feed_jobs::{FeedPublication, FeedRegeneration},
+    job_queue::{
+        ClaimedJob, FailureClass, Job, JobAttempts, JobError, JobKind, JobQueue, JobVersion,
+        NewJob, RunnerQueue, Selection,
+    },
     render_post_inputs_for_create, seed_post_input,
 };
 
@@ -265,63 +270,84 @@ pub async fn seed_published_author_theme(
     confirmed_fixture_outcome(selection, "select fixture author theme")?;
     Ok(())
 }
-/// Seed terminal feed events through the same storage lifecycle used by the
-/// worker. This is e2e-only fixture setup; it deliberately avoids queue SQL.
+/// Which of a feed's jobs a seeded dead letter stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum FeedJobPhase {
+    Regeneration,
+    Publication,
+}
+
+impl FeedJobPhase {
+    fn job(self, path: FeedPath) -> NewJob {
+        match self {
+            Self::Regeneration => FeedRegeneration { path }.new_job(),
+            Self::Publication => FeedPublication { path }.new_job(),
+        }
+    }
+
+    /// Selects this phase's jobs with a budget that buries none of them.
+    fn selection(self) -> Selection {
+        fn of<J: Job>() -> Selection {
+            Selection {
+                kind: JobKind::of::<J>(),
+                version: JobVersion::of::<J>(),
+                attempt_budget: JobAttempts::saturating(usize::MAX),
+            }
+        }
+        match self {
+            Self::Regeneration => of::<FeedRegeneration>(),
+            Self::Publication => of::<FeedPublication>(),
+        }
+    }
+}
+
+/// Seed dead feed jobs through the queue's own lifecycle: enqueued, claimed and
+/// given up on, each with a diagnostic, and return their ids, oldest first. This
+/// is e2e-only fixture setup; it deliberately avoids queue SQL.
 ///
 /// # Errors
 ///
-/// Returns an error if a generated feed path or any storage transition fails.
+/// Returns an error if a generated feed path or any queue operation fails.
 pub async fn seed_dead_letters(
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
+    runner: Arc<dyn RunnerQueue>,
     write_scope: WriteScope,
-    phase: FeedEventPhase,
+    phase: FeedJobPhase,
     count: usize,
-) -> anyhow::Result<Vec<FeedEventId>> {
-    let mut ids = Vec::with_capacity(count);
+) -> anyhow::Result<Vec<JobId>> {
+    let mut letters = Vec::with_capacity(count);
     for index in 0..count {
-        let feed_path = format!("/~websub-fixture-{index}/feed.rss")
+        let path = format!("/~websub-fixture-{index}/feed.rss")
             .parse::<FeedPath>()
             .map_err(|_| anyhow::anyhow!("generated WebSub fixture feed path was invalid"))?;
-        let feed_events = Arc::clone(&feed_events);
-        let diagnostic = format!("fixture {phase:?} failure {index}");
-        let transaction_outcome = write_scope
-            .run(move |transaction| {
-                Box::pin(async move {
-                    let id = feed_events.enqueue(transaction, &feed_path).await?;
-                    match phase {
-                        FeedEventPhase::Regeneration => {
-                            feed_events
-                                .dead_letter_regeneration(
-                                    transaction,
-                                    &[id],
-                                    &diagnostic,
-                                    common::time::UtcInstant::now(),
-                                )
-                                .await?;
-                        }
-                        FeedEventPhase::Publication => {
-                            feed_events
-                                .dead_letter_publication(
-                                    transaction,
-                                    &[id],
-                                    &diagnostic,
-                                    common::time::UtcInstant::now(),
-                                )
-                                .await?;
-                        }
-                    }
-                    Ok::<FeedEventId, storage::FeedEventError>(id)
-                })
-            })
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!("atomic WebSub dead-letter fixture failed: {error}")
-            })?;
-        let id =
-            confirmed_fixture_outcome(transaction_outcome, "atomic WebSub dead-letter fixture")?;
-        ids.push(id);
+        letters.push(phase.job(path));
     }
-    Ok(ids)
+    // Due long ago, so that the claim takes these before any live job of the
+    // kind, which the server's runner may be about to run.
+    let due: UtcInstant = "2000-01-01T00:00:00Z".parse()?;
+    let outcome = write_scope
+        .run(move |transaction| {
+            Box::pin(async move {
+                jobs.enqueue_many(transaction, letters, due).await?;
+                let now = UtcInstant::now();
+                let lease = Duration::from_mins(5);
+                let selection = [phase.selection()];
+                let claimed = runner
+                    .claim(transaction, &selection, count, lease, now)
+                    .await?;
+                for (index, job) in claimed.iter().enumerate() {
+                    let diagnostic = format!("fixture {phase:?} failure {index}");
+                    let failure = FailureClass::Transient.diagnosed(diagnostic);
+                    runner.dead_letter(transaction, job, failure, now).await?;
+                }
+                let mut ids: Vec<JobId> = claimed.iter().map(ClaimedJob::id).collect();
+                ids.sort_unstable();
+                Ok::<_, JobError>(ids)
+            })
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("atomic WebSub dead-letter fixture failed: {error}"))?;
+    confirmed_fixture_outcome(outcome, "atomic WebSub dead-letter fixture")
 }
 
 /// Create a fixture user through the real `UserStorage::create_user` path — the
@@ -1838,54 +1864,86 @@ mod dead_letter_tests {
     //! supported storage dialects.
     use super::*;
     use common::pagination::PageSize;
-    use storage::test_support;
+    use storage::{job_queue::JobDiagnostic, test_support};
 
     #[tokio::test]
-    async fn seeds_terminal_events_in_each_requested_phase() {
+    async fn seeds_dead_letters_in_each_requested_phase() {
         let env = test_support::Backend::Sqlite.setup().await;
-        let feed_events = env.feed_events();
-        let write_scope = env.write_scope();
+        let (jobs, runner, dead_letters) = env.job_queue_parts();
 
-        for phase in [FeedEventPhase::Regeneration, FeedEventPhase::Publication] {
-            let ids = seed_dead_letters(Arc::clone(&feed_events), write_scope.clone(), phase, 2)
-                .await
-                .expect("seed ok");
-
-            let page = feed_events
-                .dead_letters(phase, None, PageSize::default())
-                .await
-                .expect("dead-letter page");
-            assert_eq!(page.events.len(), 2);
-            assert!(page.next_cursor.is_none());
-            for event in page.events {
-                assert!(ids.contains(&event.id));
-                assert_eq!(event.phase, phase);
-                assert_eq!(event.attempts, 1);
-                assert!(
-                    event
-                        .diagnostic
-                        .as_deref()
-                        .is_some_and(|diagnostic| diagnostic.contains("fixture"))
-                );
-            }
+        let mut seeded = Vec::new();
+        for (phase, kind) in [
+            (FeedJobPhase::Regeneration, FeedRegeneration::KIND),
+            (FeedJobPhase::Publication, FeedPublication::KIND),
+        ] {
+            let ids = seed_dead_letters(
+                Arc::clone(&jobs),
+                Arc::clone(&runner),
+                env.write_scope(),
+                phase,
+                2,
+            )
+            .await
+            .expect("seed ok");
+            assert!(ids.is_sorted(), "{ids:?}");
+            seeded.extend(ids.into_iter().map(|id| (id, kind)));
         }
+
+        let page = dead_letters
+            .feed_dead_letters(None, PageSize::default())
+            .await
+            .expect("dead-letter page");
+        assert_eq!(page.jobs.len(), 4);
+        for dead in page.jobs {
+            let letter = dead.letter;
+            assert!(seeded.contains(&(letter.id, letter.kind.as_ref())));
+            assert!(dead.feed_path.is_some());
+            assert_eq!(letter.attempts, JobAttempts::saturating(1));
+            let diagnostic = letter.diagnostic.as_ref().map(JobDiagnostic::as_str);
+            assert!(diagnostic.is_some_and(|text| text.contains("fixture")));
+        }
+    }
+
+    #[tokio::test]
+    async fn seeding_leaves_live_feed_jobs_alone() {
+        let env = test_support::Backend::Sqlite.setup().await;
+        let (jobs, runner, _) = env.job_queue_parts();
+        let live = FeedRegeneration {
+            path: "/feed.rss".parse().expect("feed path"),
+        };
+        let queue = Arc::clone(&jobs);
+        test_support::run_confirmed(&env.write_scope(), "a live job", move |transaction| {
+            Box::pin(async move {
+                queue
+                    .enqueue_many(transaction, vec![live.new_job()], UtcInstant::now())
+                    .await
+            })
+        })
+        .await;
+
+        seed_dead_letters(
+            jobs,
+            runner,
+            env.write_scope(),
+            FeedJobPhase::Regeneration,
+            1,
+        )
+        .await
+        .expect("seed ok");
+        let pending = test_support::pending_keys::<FeedRegeneration>(&env).await;
+        assert_eq!(pending, ["/feed.rss"]);
     }
 
     #[tokio::test]
     async fn reports_atomic_seed_transaction_failures() {
         let env = test_support::Backend::Sqlite.setup().await;
-        let feed_events = env.feed_events();
+        let (jobs, runner, _) = env.job_queue_parts();
         let write_scope = env.write_scope();
         env.base.close_pool().await;
 
-        let error = seed_dead_letters(
-            Arc::clone(&feed_events),
-            write_scope.clone(),
-            FeedEventPhase::Regeneration,
-            1,
-        )
-        .await
-        .expect_err("closed storage must reject the atomic fixture");
+        let error = seed_dead_letters(jobs, runner, write_scope, FeedJobPhase::Regeneration, 1)
+            .await
+            .expect_err("closed storage must reject the atomic fixture");
 
         assert!(
             error

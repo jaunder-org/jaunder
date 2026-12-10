@@ -65,3 +65,17 @@ both dimensions:
   fixtures; new fan-outs must not loop it.
 - Builds on ADR-0021 (transaction shape) and ADR-0022 (validate before expensive
   work); changes neither.
+
+## Addendum (2026-12-09): the reference fan-out moved to the job queue (#2259)
+
+Feed work moved onto the
+[durable job queue](0286-durable-job-queue-in-the-application-database.md), and
+`FeedEventStorage`, with its `enqueue` and `enqueue_many`, was removed. The
+reference fan-out became `storage::feed_jobs::enqueue_regenerations`, one
+`JobQueue::enqueue_many` call in the caller's transaction. Post mutations called
+it inside their own write scope, and the feed worker's go-live pass in chunks of
+256 paths per transaction. Mock-counted tests pinned one `enqueue_many` call for
+a set of paths and bounded chunks for the go-live pass; the queue had no
+single-row enqueue to forbid. The rules of this decision did not change. Current
+state:
+[Query and transaction discipline](../ARCHITECTURE.md#query-and-transaction-discipline).

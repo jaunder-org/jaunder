@@ -18,7 +18,7 @@ use crate::cli::DeadLetterCursor;
 pub(super) async fn dead_letter_page(
     queue: &dyn DeadLetterQueue,
     kind: Option<JobKind>,
-    cursor: Option<DeadLetterCursor<JobId>>,
+    cursor: Option<DeadLetterCursor>,
     page_size: PageSize,
 ) -> anyhow::Result<String> {
     let cursor = cursor.map(
@@ -61,7 +61,7 @@ pub(super) async fn cmd_dead_letters_redrive(
     let (now, selected) = (UtcInstant::now(), ids.to_vec());
     let outcome = write_scope
         .run(move |transaction| {
-            Box::pin(async move { queue.redrive(transaction, &selected, now).await })
+            Box::pin(async move { queue.redrive(transaction, &selected, None, now).await })
         })
         .await?;
     support::require_confirmed_mutation(outcome, "job dead-letter redrive")?;

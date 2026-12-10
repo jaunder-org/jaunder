@@ -46,7 +46,6 @@ use crate::source_contracts::ident_gate::{Gate, Report};
 /// the door to appear: a `PreEscaped` sprouting in `server` or `csr` must fail
 /// rather than sit outside the gate's reach.
 const POLICED_ROOTS: &[&str] = &[
-    "application/src",
     "common/src",
     "host/src",
     "storage/src",

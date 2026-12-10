@@ -1200,7 +1200,7 @@ async fn delete_media_member_reports_deleted_post_and_revision_once(#[case] back
     let outcome = storage::soft_delete_post(
         &env.write_scope(),
         Arc::clone(&env.posts()),
-        Arc::clone(&env.feed_events()),
+        Arc::clone(&env.jobs()),
         post.post_id,
         session.user_id,
         common::time::UtcInstant::now(),

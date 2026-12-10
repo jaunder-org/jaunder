@@ -9,11 +9,10 @@ use crate::posts::media::PersistedMediaSubjectKind;
 use crate::posts::tags::{INSERT_POST_TAG, UPSERT_TAG_RETURNING_ID};
 use crate::sql::QueryStorageExt;
 use crate::{
-    AudienceStorage, DbConnectOptions, EmailVerificationStorage, FeedCacheStorage,
-    FeedEventStorage, InviteStorage, MediaStorage, PasskeyStorage, PasswordResetStorage,
-    PostStorage, PublisherStorage, SessionStorage, SiteConfigStorage, StorageFactory,
-    StorageRuntimeConfig, SubscriptionStorage, TaggingError, ThemeStorage, UserConfigStorage,
-    UserStorage, WriteScope, WriteScopeError,
+    AudienceStorage, DbConnectOptions, EmailVerificationStorage, FeedCacheStorage, InviteStorage,
+    MediaStorage, PasskeyStorage, PasswordResetStorage, PostStorage, PublisherStorage,
+    SessionStorage, SiteConfigStorage, StorageFactory, StorageRuntimeConfig, SubscriptionStorage,
+    TaggingError, ThemeStorage, UserConfigStorage, UserStorage, WriteScope, WriteScopeError,
 };
 
 use common::MutationOutcome;
@@ -598,10 +597,11 @@ impl TestEnv {
         self.factory.feed_cache()
     }
 
-    /// Mints Syndication Feed event storage for this test's backend.
+    /// Mints the background job queue's producer handle, as a producer receives
+    /// it, for this test's backend.
     #[must_use]
-    pub fn feed_events(&self) -> Arc<dyn FeedEventStorage> {
-        self.factory.feed_events()
+    pub fn jobs(&self) -> Arc<dyn JobQueue> {
+        self.factory.job_queue()
     }
 
     /// Mints the whole background job queue for this test's backend.

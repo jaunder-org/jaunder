@@ -3,7 +3,8 @@
 //! A migration seeds the one versioned checkpoint; this host-side operation
 //! renders only after migrations. One writer transaction locks progress, reads
 //! at most 100 ascending current Org/Markdown Posts, and commits the changed
-//! projection, its current Media references, feed events, and cursor together.
+//! projection, its current Media references, feed regeneration jobs, and cursor
+//! together.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -17,8 +18,10 @@ use sqlx::{Encode, Executor, Type};
 use super::media;
 use super::models::PostRecord;
 use super::store::PostDialect;
+use crate::feed_jobs::enqueue_regenerations;
+use crate::job_queue::{JobError, JobQueue};
 use crate::sql::{Exists, QueryStorageExt};
-use crate::{FeedEventError, FeedEventStorage, WriteScope, WriteScopeError, WriteTransaction};
+use crate::{WriteScope, WriteScopeError, WriteTransaction};
 
 // Every persisted role has its own SQLx bridge, including the zero cursor and
 // completion flag. Raw scalars cannot enter SQL or emerge from decoded rows.
@@ -89,8 +92,8 @@ pub enum PostProjectionRefreshError {
     #[error("Post projection refresh rendering failure: {0}")]
     Render(#[from] host::render::HighlightError),
     /// Feed regeneration could not be scheduled within the same transaction.
-    #[error("Post projection refresh feed-event failure: {0}")]
-    Feed(#[from] FeedEventError),
+    #[error("Post projection refresh feed regeneration enqueue failure: {0}")]
+    Feed(#[from] JobError),
     /// The migration's single progress row is missing or not this version.
     #[error("Post projection refresh checkpoint is missing or has an unsupported version")]
     Checkpoint,
@@ -115,10 +118,10 @@ struct BatchProgress {
 ///
 /// # Errors
 /// Returns a typed failure on an invalid checkpoint, render failure, CAS
-/// mismatch, or storage/feed-event failure; no batch advances on callback error.
+/// mismatch, or storage/job-enqueue failure; no batch advances on callback error.
 pub(crate) async fn run<DB>(
     scope: &WriteScope,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
 ) -> Result<(), PostProjectionRefreshError>
 where
     DB: PostDialect,
@@ -143,9 +146,9 @@ where
         if !DB::PROJECTION_REFRESH_PROGRESS_SQL.contains("FOR UPDATE") {
             pause_before_candidate_lock_for_test().await;
         }
-        let events = Arc::clone(&feed_events);
+        let jobs = Arc::clone(&jobs);
         let outcome = scope
-            .run(|transaction| Box::pin(batch::<DB>(transaction, events)))
+            .run(|transaction| Box::pin(batch::<DB>(transaction, jobs)))
             .await
             .map_err(|error| match error {
                 WriteScopeError::Begin(error) => PostProjectionRefreshError::Storage(error),
@@ -176,7 +179,7 @@ where
 
 async fn batch<DB>(
     transaction: &mut WriteTransaction,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
 ) -> Result<BatchProgress, PostProjectionRefreshError>
 where
     DB: PostDialect,
@@ -234,6 +237,7 @@ where
     let done = candidates.len() < usize::from(BATCH_SIZE);
     let mut changed = 0;
     let mut affected = HashSet::new();
+    let now = UtcInstant::now();
 
     for post_id in candidates {
         cursor = RefreshCursor(i64::from(post_id));
@@ -242,7 +246,7 @@ where
             affected.extend(crate::post_service::affected_post_feed_paths(
                 None,
                 (&record, public),
-                UtcInstant::now(),
+                now,
             ));
         }
     }
@@ -252,7 +256,7 @@ where
     let mut paths = affected.into_iter().collect::<Vec<_>>();
     paths.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
     if !paths.is_empty() {
-        feed_events.enqueue_many(transaction, &paths).await?;
+        enqueue_regenerations(jobs.as_ref(), transaction, &paths, now).await?;
     }
     let conn = DB::write_connection(transaction)?;
     // Simulate a progress-row version race inside the write transaction. The
@@ -382,7 +386,11 @@ where
 mod tests {
     use super::*;
     use crate::StorageFactory;
-    use crate::test_support::{Backend, CloseablePool, SeedRawPost, SeedUser, TestEnv, backends};
+    use crate::feed_jobs::FeedRegeneration;
+    use crate::test_support::{
+        Backend, CloseablePool, JobWrite, SeedRawPost, SeedUser, TestEnv, backends,
+        fail_job_writes, mend_job_writes, pending_keys,
+    };
     use common::test_support::parse_post_body;
     use common::visibility::ViewerIdentity;
     use rstest::*;
@@ -422,10 +430,10 @@ mod tests {
         let scope = refresh_factory
             .write_scope()
             .with_commit_acknowledgement_loss_after_commit_for_test();
-        let feed_events = refresh_factory.feed_events();
+        let jobs = refresh_factory.job_queue();
         let error = match backend {
-            Backend::Sqlite => run::<sqlx::Sqlite>(&scope, feed_events).await,
-            Backend::Postgres => run::<sqlx::Postgres>(&scope, feed_events).await,
+            Backend::Sqlite => run::<sqlx::Sqlite>(&scope, jobs).await,
+            Backend::Postgres => run::<sqlx::Postgres>(&scope, jobs).await,
         }
         .expect_err("repeated unconfirmed commits cannot report success");
         assert!(matches!(
@@ -560,13 +568,7 @@ mod tests {
             .refresh_current_post_projections()
             .await
             .expect("refresh");
-        let actual: Vec<String> = crate::with_closeable_pool!(env.base.pool(), pool, {
-            sqlx::query_scalar("SELECT feed_url FROM feed_events ORDER BY feed_url")
-                .fetch_all(pool)
-                .await
-                .expect("feed paths")
-        });
-        assert_eq!(actual, expected);
+        assert_eq!(pending_keys::<FeedRegeneration>(&env).await, expected);
     }
 
     #[apply(backends)]
@@ -882,26 +884,7 @@ mod tests {
             .execute("UPDATE posts SET rendered_html = '<p>old presentation</p>'")
             .await
             .expect("stale fixture");
-        match env.base.pool() {
-            CloseablePool::Sqlite(_) => env
-                .base
-                .pool()
-                .execute("CREATE TRIGGER reject_refresh_event BEFORE INSERT ON feed_events BEGIN SELECT RAISE(ABORT, 'blocked by test'); END")
-                .await
-                .expect("SQLite failure injection"),
-            CloseablePool::Postgres(_) => {
-                env.base
-                    .pool()
-                    .execute("CREATE FUNCTION reject_refresh_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'blocked by test'; END; $$")
-                    .await
-                    .expect("Postgres trigger function");
-                env.base
-                    .pool()
-                    .execute("CREATE TRIGGER reject_refresh_event BEFORE INSERT ON feed_events FOR EACH ROW EXECUTE FUNCTION reject_refresh_event()")
-                    .await
-                    .expect("Postgres failure injection");
-            }
-        }
+        fail_job_writes(&env, JobWrite::Insert).await;
         assert!(matches!(
             factory(&env).refresh_current_post_projections().await,
             Err(PostProjectionRefreshError::Feed(_))
@@ -921,7 +904,7 @@ mod tests {
                 .fetch_one(pool)
                 .await
                 .expect("progress");
-                let events = sqlx::query_scalar("SELECT count(*) FROM feed_events")
+                let events = sqlx::query_scalar("SELECT count(*) FROM job_queue")
                     .fetch_one(pool)
                     .await
                     .expect("feed count");
@@ -932,20 +915,7 @@ mod tests {
         assert_eq!(cursor, 0);
         assert!(!complete);
         assert_eq!(events, 0);
-        match env.base.pool() {
-            CloseablePool::Sqlite(_) => env
-                .base
-                .pool()
-                .execute("DROP TRIGGER reject_refresh_event")
-                .await
-                .expect("remove SQLite fault"),
-            CloseablePool::Postgres(_) => env
-                .base
-                .pool()
-                .execute("DROP TRIGGER reject_refresh_event ON feed_events")
-                .await
-                .expect("remove Postgres fault"),
-        }
+        mend_job_writes(&env).await;
         factory(&env)
             .refresh_current_post_projections()
             .await
@@ -1009,7 +979,7 @@ mod tests {
             .expect("Post exists");
         assert!(record.rendered_html.as_ref().contains("j-syn-"));
         let (events, complete): (i64, bool) = crate::with_closeable_pool!(env.base.pool(), pool, {
-            let events = sqlx::query_scalar("SELECT count(*) FROM feed_events")
+            let events = sqlx::query_scalar("SELECT count(*) FROM job_queue")
                 .fetch_one(pool)
                 .await
                 .expect("feed count");
@@ -1075,7 +1045,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 env.posts(),
-                env.feed_events(),
+                env.jobs(),
                 &fixture_post_media_ownership(),
                 PostUpdate {
                     timezone: None,
@@ -1098,7 +1068,7 @@ mod tests {
             soft_delete_post(
                 &env.write_scope(),
                 env.posts(),
-                env.feed_events(),
+                env.jobs(),
                 deleted.post_id,
                 owner,
                 UtcInstant::now(),
@@ -1174,16 +1144,16 @@ mod tests {
             .expect("stale fixtures");
 
         let scope = env.write_scope();
-        let events = env.feed_events();
+        let jobs = env.jobs();
         let first = match env.base.pool() {
             CloseablePool::Sqlite(_) => {
                 scope
-                    .run(|transaction| Box::pin(batch::<sqlx::Sqlite>(transaction, events)))
+                    .run(|transaction| Box::pin(batch::<sqlx::Sqlite>(transaction, jobs)))
                     .await
             }
             CloseablePool::Postgres(_) => {
                 scope
-                    .run(|transaction| Box::pin(batch::<sqlx::Postgres>(transaction, events)))
+                    .run(|transaction| Box::pin(batch::<sqlx::Postgres>(transaction, jobs)))
                     .await
             }
         }
@@ -1239,7 +1209,7 @@ mod tests {
                 .fetch_one(pool)
                 .await
                 .expect("stale Post count");
-                let events = sqlx::query_scalar("SELECT count(*) FROM feed_events")
+                let events = sqlx::query_scalar("SELECT count(*) FROM job_queue")
                     .fetch_one(pool)
                     .await
                     .expect("feed count");
@@ -1249,7 +1219,10 @@ mod tests {
         assert_eq!(cursor, i64::from(ids[204]));
         assert!(completed);
         assert_eq!(remaining, 0);
-        assert_eq!(events, 18, "six feed paths per changed batch");
+        assert_eq!(
+            events, 6,
+            "each batch enqueues the same six feeds, and a feed keeps one pending job"
+        );
     }
 
     #[apply(backends)]
@@ -1327,7 +1300,7 @@ mod tests {
                         .expect("stored projection");
                 assert_eq!(stored, "<p>old presentation</p>");
             }
-            let events: i64 = sqlx::query_scalar("SELECT count(*) FROM feed_events")
+            let events: i64 = sqlx::query_scalar("SELECT count(*) FROM job_queue")
                 .fetch_one(pool)
                 .await
                 .expect("feed count");
@@ -1422,7 +1395,7 @@ mod tests {
                 .fetch_one(pool)
                 .await
                 .expect("progress");
-                let events = sqlx::query_scalar("SELECT count(*) FROM feed_events")
+                let events = sqlx::query_scalar("SELECT count(*) FROM job_queue")
                     .fetch_one(pool)
                     .await
                     .expect("feed count");
@@ -1438,7 +1411,7 @@ mod tests {
             .await
             .expect("idempotent resume");
         let event_count: i64 = crate::with_closeable_pool!(env.base.pool(), pool, {
-            sqlx::query_scalar("SELECT count(*) FROM feed_events")
+            sqlx::query_scalar("SELECT count(*) FROM job_queue")
                 .fetch_one(pool)
                 .await
                 .expect("feed count after resume")

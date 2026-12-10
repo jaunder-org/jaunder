@@ -605,8 +605,8 @@ where
         offset: PageOffset,
     ) -> Result<Vec<MediaRecord>> {
         // Fetch raw rows so each row decodes independently: a corrupt domain
-        // column must not fail the whole `fetch_all`. Decoding per row (as the
-        // feed-event claim mapper does) lets us skip the bad one and keep the rest.
+        // column must not fail the whole `fetch_all`. Decoding per row lets us
+        // skip the bad one and keep the rest.
         let rows = if let Some(src) = source {
             sqlx::query(
                 "SELECT user_id, sha256, filename, source, content_type, size_bytes, source_url, created_at
@@ -923,7 +923,7 @@ mod tests {
             .expect("valid media reference form");
         let foreign_post = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             owner,
             parse_post_body(&format!("<img src=\"{form}\">")),
@@ -950,13 +950,12 @@ mod tests {
         let (finished_tx, mut finished_rx) = oneshot::channel();
         let writer = tokio::spawn({
             let posts = env.posts();
-            let feed_events = env.feed_events();
+            let jobs = env.jobs();
             let write_scope = env.write_scope();
             let body = parse_post_body(&format!("new reference\n\n<img src=\"{form}\">"));
             async move {
                 started_tx.send(()).expect("parent waits for writer start");
-                let post_id =
-                    create_post_via_service(posts, feed_events, write_scope, owner, body).await;
+                let post_id = create_post_via_service(posts, jobs, write_scope, owner, body).await;
                 finished_tx
                     .send(post_id)
                     .expect("parent waits for writer completion");
@@ -1156,12 +1155,12 @@ mod tests {
         checked_rx.await.expect("reclaimability decision completed");
 
         let writer_posts = env.posts();
-        let writer_feed_events = env.feed_events();
+        let writer_jobs = env.jobs();
         let writer_scope = env.write_scope();
         let mut writer = tokio::spawn(async move {
             create_post_via_service(
                 writer_posts,
-                writer_feed_events,
+                writer_jobs,
                 writer_scope,
                 user,
                 parse_post_body(&format!("<img src=\"{form}\">")),
@@ -1523,7 +1522,7 @@ mod tests {
         let embed = format!("<img src=\"{}\">", media_url_for("photo.jpg"));
         let post_id = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&embed),
@@ -1573,7 +1572,7 @@ mod tests {
             .expect("valid media reference form");
         let post_id = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&format!("<img src=\"{form}\">")),
@@ -1657,7 +1656,7 @@ mod tests {
             .expect("valid media reference form");
         let post_id = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&format!("<img src=\"{form}\">")),
@@ -1725,7 +1724,7 @@ mod tests {
             .expect("valid media reference form");
         let post_id = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             owner,
             parse_post_body(&format!("<img src=\"{form}\">")),
@@ -1876,7 +1875,7 @@ mod tests {
         let embed = format!("<img src=\"{}\">", media_url_for("photo.jpg"));
         create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&embed),
@@ -1933,7 +1932,7 @@ mod tests {
         let embed = format!("<img src=\"{}\">", media_url_for("photo.jpg"));
         create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             owner,
             parse_post_body(&embed),
@@ -2056,7 +2055,7 @@ mod tests {
         // every unforced delete from here on must refuse.
         create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&format!("reference 0\n\n{embed}")),
@@ -2065,13 +2064,13 @@ mod tests {
 
         let writer = tokio::spawn({
             let posts = env.posts();
-            let feed_events = env.feed_events();
+            let jobs = env.jobs();
             let write_scope = env.write_scope();
             async move {
                 for round in 1..=ROUNDS {
                     create_post_via_service(
                         posts.clone(),
-                        feed_events.clone(),
+                        jobs.clone(),
                         write_scope.clone(),
                         user,
                         parse_post_body(&format!("reference {round}\n\n{embed}")),

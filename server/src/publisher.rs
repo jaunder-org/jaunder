@@ -18,9 +18,14 @@ use storage::{
     BaseUrlMutationError, CacheCommitOutcome, FeedCacheRow, FeedWindowMutation,
     FeedWindowMutationOutcome, HubMutationOutcome, PasskeyStorage, PublisherGeneration,
     PublisherSnapshot, PublisherStorage, PublisherStorageError, SiteConfigStorage, WriteScope,
-    WriteScopeError, clear_base_url_with_passkey_guard, set_base_url_with_passkey_guard,
+    WriteScopeError, WriteTransaction, clear_base_url_with_passkey_guard,
+    set_base_url_with_passkey_guard,
 };
 use web::websub::{WebsubPublisher, WebsubPublisherError};
+
+/// The file, in the storage path, whose advisory lock is the publisher gate.
+const GATE_FILE: &str = "publisher.lock";
+
 ///
 /// The lock file may remain after a process exits; the kernel releases its advisory
 /// lock on close, cancellation unwinding, panic, and process death.
@@ -36,7 +41,7 @@ impl PublisherGateGuard {
                 storage_path.display()
             )
         })?;
-        let path = storage_path.join("publisher.lock");
+        let path = storage_path.join(GATE_FILE);
         loop {
             let file = OpenOptions::new()
                 .create(true)
@@ -46,6 +51,8 @@ impl PublisherGateGuard {
             match file.try_lock() {
                 Ok(()) => return Ok(Self { _file: file }),
                 Err(TryLockError::WouldBlock) => {
+                    #[cfg(test)]
+                    contention::waiting(&path);
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 // cov:ignore-start: The regular-file advisory-lock backend has no deterministic seam for this post-open OS error.
@@ -56,6 +63,38 @@ impl PublisherGateGuard {
                 } // cov:ignore-stop
             }
         }
+    }
+}
+
+/// Tells a test that an acquirer is waiting for a held gate, so that it can
+/// observe what the gate holds back without a timeout.
+#[cfg(test)]
+mod contention {
+    use std::{
+        collections::HashMap,
+        path::{Path, PathBuf},
+        sync::{Arc, LazyLock, Mutex},
+    };
+
+    use tokio::sync::Notify;
+
+    /// Keyed by gate path, so that tests with gates of their own do not wake
+    /// one another.
+    static WAITING: LazyLock<Mutex<HashMap<PathBuf, Arc<Notify>>>> = LazyLock::new(Mutex::default);
+
+    fn of(path: &Path) -> Arc<Notify> {
+        let mut waiting = WAITING.lock().expect("gate waits");
+        Arc::clone(waiting.entry(path.to_owned()).or_default())
+    }
+
+    /// Records that an acquirer found the gate at `path` held.
+    pub(super) fn waiting(path: &Path) {
+        of(path).notify_one();
+    }
+
+    /// Returns once an acquirer has found the gate at `path` held.
+    pub(super) async fn until_waiting(path: &Path) {
+        of(path).notified().await;
     }
 }
 
@@ -336,6 +375,46 @@ impl PublisherService {
         }
     }
 }
+#[cfg(test)]
+impl PublisherService {
+    /// Whether some guard holds the gate at this moment, asked without waiting.
+    pub(crate) fn gate_is_held(&self) -> bool {
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.storage_path.join(GATE_FILE))
+            .expect("publisher gate file");
+        matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+    }
+
+    /// Returns once some acquirer has found the gate held, and so is waiting
+    /// for it.
+    pub(crate) async fn until_gate_contended(&self) {
+        contention::until_waiting(&self.storage_path.join(GATE_FILE)).await;
+    }
+}
+
+#[cfg(test)]
+impl PublisherFinalizationGuard {
+    /// A guard over a gate of its own, for a test of a ping that needs no
+    /// publisher.
+    pub(crate) async fn unshared() -> Self {
+        use storage::{MockPublisherStorage, test_support::mock_write_scope};
+        use tempfile::tempdir;
+
+        let directory = tempdir().expect("temporary gate directory");
+        let service = PublisherService::new(
+            directory.path().to_owned(),
+            Arc::new(MockPublisherStorage::new()),
+            mock_write_scope(),
+        );
+        service
+            .finalization_guard()
+            .await
+            .expect("an uncontended gate")
+    }
+}
+
 /// Server-side adapter for the web site's aggregate identity capability.
 #[derive(Clone)]
 pub struct SiteIdentityPublisherOperation {
@@ -427,6 +506,36 @@ impl PublisherFinalizationGuard {
         generation: PublisherGeneration,
     ) -> Result<bool, PublisherStorageError> {
         self.publisher.is_current_generation(generation).await
+    }
+
+    /// Writes the cache, fenced by `generation`, in the caller's transaction. The
+    /// caller keeps the guard until that transaction has committed, so the gate
+    /// covers the commit.
+    ///
+    /// Within the server's API the fenced commit is reachable only through the
+    /// guard. `storage::PublisherStorage`, which performs it, stays public, so
+    /// this guarantee covers the server, not storage.
+    ///
+    /// ```
+    /// # use jaunder::publisher::PublisherFinalizationGuard;
+    /// # use storage::{FeedCacheRow, PublisherGeneration, WriteTransaction};
+    /// # async fn commit(guard: &PublisherFinalizationGuard, transaction: &mut WriteTransaction, generation: PublisherGeneration, row: FeedCacheRow) {
+    /// let _ = guard.commit_cache_in(transaction, generation, row).await;
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the database's error, on which the caller must roll back.
+    pub async fn commit_cache_in(
+        &self,
+        transaction: &mut WriteTransaction,
+        generation: PublisherGeneration,
+        row: FeedCacheRow,
+    ) -> Result<CacheCommitOutcome, PublisherStorageError> {
+        self.publisher
+            .commit_cache(transaction, generation, row)
+            .await
     }
 
     /// Performs the brief transaction containing the generation fence and cache write.

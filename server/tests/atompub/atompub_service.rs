@@ -71,7 +71,7 @@ async fn service_document_returns_200_with_app_password(#[case] backend: Backend
         .seed_post()
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;

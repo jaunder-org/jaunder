@@ -6,10 +6,11 @@ mod seed_e2e;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
 use common::display_name::DisplayName;
-use host::{capture, feed::FeedEventPhase};
+use host::capture;
 use storage::DbConnectOptions;
 use test_support::{
-    SandboxMediaOwnershipResolver, SandboxProfile, create_session_for_user, create_user,
+    FeedJobPhase, SandboxMediaOwnershipResolver, SandboxProfile, create_session_for_user,
+    create_user,
     performance::{PerformanceSeedReceipt, PerformanceSeedStorage, seed_performance_fixture},
     reset_mail, sandbox_profile_anchor, seed_dead_letters, seed_demo_sandbox_profile,
     seed_posts_for_user, seed_published_author_theme, seed_standard_sandbox_profile, seed_user,
@@ -113,15 +114,15 @@ enum Commands {
         #[arg(long)]
         author_username: String,
     },
-    /// Seed terminal `WebSub` feed events through the real storage lifecycle.
+    /// Seed dead `WebSub` feed jobs through the job queue's own lifecycle.
     SeedDeadLetters {
         /// Database URL (`sqlite:...` or `postgres://...`) — the server's `--db`.
         #[arg(long, env = "JAUNDER_DB")]
         db: DbConnectOptions,
-        /// Terminal worker phase (`regeneration` or `publication`).
-        #[arg(long)]
-        phase: FeedEventPhase,
-        /// Number of terminal events to create.
+        /// The feed job that died (`regeneration` or `publication`).
+        #[arg(long, value_enum)]
+        phase: FeedJobPhase,
+        /// Number of dead jobs to create.
         #[arg(long)]
         count: usize,
     },
@@ -602,15 +603,16 @@ async fn cmd_seed_theme(
     .await
 }
 
-/// Seed terminal `WebSub` dead letters through the storage lifecycle.
+/// Seed dead `WebSub` feed jobs through the job queue's own lifecycle.
 async fn cmd_seed_dead_letters(
     db: &DbConnectOptions,
     runtime: &storage::StorageRuntimeConfig,
-    phase: FeedEventPhase,
+    phase: FeedJobPhase,
     count: usize,
 ) -> anyhow::Result<()> {
     let factory = storage::open_existing_database(db, runtime).await?;
-    let ids = seed_dead_letters(factory.feed_events(), factory.write_scope(), phase, count).await?;
+    let (jobs, runner) = (factory.job_queue(), factory.runner_queue());
+    let ids = seed_dead_letters(jobs, runner, factory.write_scope(), phase, count).await?;
     println!("{}", serde_json::to_string(&ids)?);
     Ok(())
 }
@@ -1110,7 +1112,7 @@ mod tests {
 
         run(cli(Commands::SeedDeadLetters {
             db: db.clone(),
-            phase: FeedEventPhase::Publication,
+            phase: FeedJobPhase::Publication,
             count: 2,
         }))
         .await

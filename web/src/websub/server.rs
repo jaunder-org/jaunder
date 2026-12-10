@@ -6,18 +6,20 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use common::MutationOutcome;
-use common::ids::FeedEventId;
+use common::ids::JobId;
 use common::pagination::PageSize;
 use common::tagged_url::HubUrl;
 use common::time::UtcInstant;
-use host::feed::FeedEventPhase;
 use leptos::prelude::*;
-use storage::{FeedEventDeadLetterCursor, FeedEventRedriveError, FeedEventStorage, WriteScope};
+use storage::{
+    WriteScope, feed_jobs,
+    job_queue::{self, DeadLetterQueue, JobRedriveError},
+};
 
 use crate::auth;
 use crate::error::{InternalError, InternalResult, from_write_scope_error};
 
-use super::{DeadLetterCursor, DeadLetterPage, DeadLetterRow, WebsubPhase, WebsubSettings};
+use super::{DeadLetterCursor, DeadLetterPage, DeadLetterRow, WebsubSettings};
 
 /// Erased publisher-service failure at the web/server composition seam.
 #[derive(Debug)]
@@ -56,18 +58,9 @@ pub trait WebsubPublisher: Send + Sync {
     ) -> Result<MutationOutcome<()>, WebsubPublisherError>;
 }
 
-fn phase(phase: WebsubPhase) -> FeedEventPhase {
-    match phase {
-        WebsubPhase::Regeneration => FeedEventPhase::Regeneration,
-        WebsubPhase::Publication => FeedEventPhase::Publication,
-    }
-}
-
-fn row_phase(phase: FeedEventPhase) -> WebsubPhase {
-    match phase {
-        FeedEventPhase::Regeneration => WebsubPhase::Regeneration,
-        FeedEventPhase::Publication => WebsubPhase::Publication,
-    }
+fn dead_letter_queue() -> InternalResult<Arc<dyn DeadLetterQueue>> {
+    use_context::<Arc<dyn DeadLetterQueue>>()
+        .ok_or_else(|| InternalError::server_message("the job queue is unavailable"))
 }
 
 pub(super) async fn get_settings_impl() -> InternalResult<WebsubSettings> {
@@ -91,32 +84,33 @@ pub(super) async fn update_hub_impl(
 }
 
 pub(super) async fn list_dead_letters_impl(
-    selected_phase: WebsubPhase,
     cursor: Option<DeadLetterCursor>,
     page_size: PageSize,
 ) -> InternalResult<DeadLetterPage> {
     auth::require_operator().await?;
-    let feed_events = use_context::<Arc<dyn FeedEventStorage>>()
-        .ok_or_else(|| InternalError::server_message("feed-event storage is unavailable"))?;
-    let cursor = cursor.map(|cursor| FeedEventDeadLetterCursor {
+    let queue = dead_letter_queue()?;
+    let cursor = cursor.map(|cursor| job_queue::DeadLetterCursor {
         terminal_at: cursor.terminal_at,
         id: cursor.id,
     });
-    let page = feed_events
-        .dead_letters(phase(selected_phase), cursor, page_size)
+    let page = queue
+        .feed_dead_letters(cursor, page_size)
         .await
         .map_err(InternalError::storage)?;
     Ok(DeadLetterPage {
-        events: page
-            .events
+        jobs: page
+            .jobs
             .into_iter()
-            .map(|event| DeadLetterRow {
-                id: event.id,
-                feed_path: event.feed_path.to_string(),
-                phase: row_phase(event.phase),
-                attempts: event.attempts,
-                terminal_at: event.terminal_at,
-                diagnostic: event.diagnostic,
+            .map(|dead| DeadLetterRow {
+                id: dead.letter.id,
+                kind: dead.letter.kind.to_string(),
+                feed_path: dead.feed_path.map(|path| path.to_string()),
+                attempts: dead.letter.attempts.value(),
+                terminal_at: dead.letter.terminal_at,
+                diagnostic: dead
+                    .letter
+                    .diagnostic
+                    .map(|diagnostic| diagnostic.as_str().to_owned()),
             })
             .collect(),
         next_cursor: page.next_cursor.map(|cursor| DeadLetterCursor {
@@ -126,30 +120,32 @@ pub(super) async fn list_dead_letters_impl(
     })
 }
 
+/// Redrives exactly the selected feed dead letters, or none: an id that is not
+/// a feed job's, such as a mail job's, rejects the whole selection.
 pub(super) async fn redrive_dead_letters_impl(
-    ids: Vec<FeedEventId>,
+    ids: Vec<JobId>,
 ) -> InternalResult<MutationOutcome<()>> {
     auth::require_operator().await?;
     if ids.is_empty() {
         return Err(InternalError::validation(
-            "select at least one dead-letter event",
+            "select at least one dead-letter job",
         ));
     }
-    let feed_events = use_context::<Arc<dyn FeedEventStorage>>()
-        .ok_or_else(|| InternalError::server_message("feed-event storage is unavailable"))?;
+    let queue = dead_letter_queue()?;
     let write_scope = use_context::<WriteScope>()
         .ok_or_else(|| InternalError::server_message("write scope is unavailable"))?;
     write_scope
         .run(move |transaction| {
             Box::pin(async move {
-                feed_events
-                    .redrive_dead_letters(transaction, &ids, UtcInstant::now())
+                let kinds = feed_jobs::kinds();
+                queue
+                    .redrive(transaction, &ids, Some(&kinds), UtcInstant::now())
                     .await
                     .map_err(|error| match error {
-                        FeedEventRedriveError::Rejected(_) => InternalError::conflict(
-                            "one or more selected events are no longer dead-lettered",
-                        ),
-                        FeedEventRedriveError::Db(error) => InternalError::storage(error),
+                        JobRedriveError::Rejected(rejected) => {
+                            InternalError::conflict(rejected.to_string())
+                        }
+                        JobRedriveError::Db(error) => InternalError::storage(error),
                     })
             })
         })
@@ -169,9 +165,13 @@ mod tests {
     use host::feed::FeedPath;
     use leptos::prelude::{Owner, provide_context};
     use storage::{
-        EmailVerified, FeedEventDeadLetter, FeedEventDeadLetterError, FeedEventDeadLetterPage,
-        FeedEventRedriveError, FeedEventRedriveRejected, MockFeedEventStorage, MockUserStorage,
-        OperatorStatus, UserRecord, UserStorage, test_support::mock_write_scope,
+        EmailVerified, MockUserStorage, OperatorStatus, UserRecord, UserStorage,
+        feed_jobs::{self, FeedDeadLetter, FeedPublication},
+        job_queue::{
+            DeadLetter, FailureClass, Job, JobAttempts, JobDiagnostic, JobError, JobKind,
+            JobRedriveRejected, MockDeadLetterQueue,
+        },
+        test_support::mock_write_scope,
     };
 
     use crate::error::{ErrorKind, WebError};
@@ -251,23 +251,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn phase_conversions_are_inverse_for_wire_phases() {
-        assert_eq!(
-            phase(WebsubPhase::Regeneration),
-            FeedEventPhase::Regeneration
-        );
-        assert_eq!(phase(WebsubPhase::Publication), FeedEventPhase::Publication);
-        assert_eq!(
-            row_phase(FeedEventPhase::Regeneration),
-            WebsubPhase::Regeneration
-        );
-        assert_eq!(
-            row_phase(FeedEventPhase::Publication),
-            WebsubPhase::Publication
-        );
-    }
-
     #[tokio::test]
     async fn settings_and_hub_update_delegate_to_publisher() {
         let owner = operator_owner();
@@ -343,55 +326,68 @@ mod tests {
         drop(owner);
     }
 
+    fn provide_dead_letters(queue: MockDeadLetterQueue) {
+        provide_context(Arc::new(queue) as Arc<dyn DeadLetterQueue>);
+    }
+
+    fn dead(id: JobId, terminal_at: UtcInstant, feed_path: Option<FeedPath>) -> FeedDeadLetter {
+        FeedDeadLetter {
+            letter: DeadLetter {
+                id,
+                kind: JobKind::of::<FeedPublication>(),
+                attempts: JobAttempts::saturating(4),
+                terminal_at,
+                failure: Some(FailureClass::Transient),
+                diagnostic: Some(JobDiagnostic::bounded("publisher timed out")),
+            },
+            feed_path,
+        }
+    }
+
     #[tokio::test]
     async fn dead_letter_listing_projects_rows_cursor_and_storage_errors() {
         let owner = operator_owner();
         let terminal_at = UtcInstant::now();
-        let id = FeedEventId::from(9);
-        let next_id = FeedEventId::from(8);
-        let mut events = MockFeedEventStorage::new();
-        events
-            .expect_dead_letters()
-            .withf(move |phase, cursor, _page_size| {
-                *phase == FeedEventPhase::Publication
-                    && *cursor == Some(FeedEventDeadLetterCursor { terminal_at, id })
+        let (id, next_id, unkeyed) = (JobId::from(9), JobId::from(8), JobId::from(7));
+        let mut queue = MockDeadLetterQueue::new();
+        queue
+            .expect_feed_dead_letters()
+            .withf(move |cursor, _page_size| {
+                *cursor == Some(job_queue::DeadLetterCursor { terminal_at, id })
             })
-            .returning(move |_, _, _| {
-                Ok(FeedEventDeadLetterPage {
-                    events: vec![FeedEventDeadLetter {
-                        id,
-                        feed_path: "/feed.rss".parse::<FeedPath>().expect("valid feed path"),
-                        phase: FeedEventPhase::Publication,
-                        attempts: 4,
-                        terminal_at,
-                        diagnostic: Some("publisher timed out".to_owned()),
-                    }],
-                    next_cursor: Some(FeedEventDeadLetterCursor {
+            .returning(move |_, _| {
+                let path = "/feed.rss".parse::<FeedPath>().expect("valid feed path");
+                Ok(job_queue::DeadLetterPage {
+                    jobs: vec![
+                        dead(id, terminal_at, Some(path)),
+                        dead(unkeyed, terminal_at, None),
+                    ],
+                    next_cursor: Some(job_queue::DeadLetterCursor {
                         terminal_at,
                         id: next_id,
                     }),
                 })
             });
-        provide_context(Arc::new(events) as Arc<dyn FeedEventStorage>);
+        provide_dead_letters(queue);
 
         let page = super::super::list_dead_letters(
-            WebsubPhase::Publication,
             Some(DeadLetterCursor { terminal_at, id }),
             PageSize::default(),
         )
         .await
         .expect("dead-letter page");
+        let row = |id, feed_path: Option<&str>| DeadLetterRow {
+            id,
+            kind: FeedPublication::KIND.to_owned(),
+            feed_path: feed_path.map(str::to_owned),
+            attempts: 4,
+            terminal_at,
+            diagnostic: Some("publisher timed out".to_owned()),
+        };
         assert_eq!(
             page,
             DeadLetterPage {
-                events: vec![DeadLetterRow {
-                    id,
-                    feed_path: "/feed.rss".to_owned(),
-                    phase: WebsubPhase::Publication,
-                    attempts: 4,
-                    terminal_at,
-                    diagnostic: Some("publisher timed out".to_owned()),
-                }],
+                jobs: vec![row(id, Some("/feed.rss")), row(unkeyed, None)],
                 next_cursor: Some(DeadLetterCursor {
                     terminal_at,
                     id: next_id,
@@ -401,13 +397,13 @@ mod tests {
         drop(owner);
 
         let owner = operator_owner();
-        let mut events = MockFeedEventStorage::new();
-        events
-            .expect_dead_letters()
-            .returning(|_, _, _| Err(FeedEventDeadLetterError::CorruptRow));
-        provide_context(Arc::new(events) as Arc<dyn FeedEventStorage>);
+        let mut queue = MockDeadLetterQueue::new();
+        queue
+            .expect_feed_dead_letters()
+            .returning(|_, _| Err(JobError::Db(sqlx::Error::RowNotFound)));
+        provide_dead_letters(queue);
         assert_eq!(
-            list_dead_letters_impl(WebsubPhase::Regeneration, None, PageSize::default())
+            list_dead_letters_impl(None, PageSize::default())
                 .await
                 .expect_err("storage rejection")
                 .kind(),
@@ -420,9 +416,9 @@ mod tests {
     async fn dead_letter_context_and_redrive_rejections_are_reported() {
         let owner = operator_owner();
         assert_eq!(
-            list_dead_letters_impl(WebsubPhase::Regeneration, None, PageSize::default())
+            list_dead_letters_impl(None, PageSize::default())
                 .await
-                .expect_err("storage context is required")
+                .expect_err("job queue context is required")
                 .kind(),
             ErrorKind::Internal
         );
@@ -436,9 +432,9 @@ mod tests {
         drop(owner);
 
         let owner = operator_owner();
-        provide_context(Arc::new(MockFeedEventStorage::new()) as Arc<dyn FeedEventStorage>);
+        provide_dead_letters(MockDeadLetterQueue::new());
         assert_eq!(
-            redrive_dead_letters_impl(vec![FeedEventId::from(3)])
+            redrive_dead_letters_impl(vec![JobId::from(3)])
                 .await
                 .expect_err("write scope context is required")
                 .kind(),
@@ -447,33 +443,37 @@ mod tests {
         drop(owner);
 
         let owner = operator_owner();
-        let mut events = MockFeedEventStorage::new();
-        events
-            .expect_redrive_dead_letters()
-            .returning(|_, _, _| Err(FeedEventRedriveRejected.into()));
-        provide_context(Arc::new(events) as Arc<dyn FeedEventStorage>);
+        let mut queue = MockDeadLetterQueue::new();
+        queue
+            .expect_redrive()
+            .returning(|_, _, _, _| Err(JobRedriveRejected.into()));
+        provide_dead_letters(queue);
         provide_context(mock_write_scope());
-        assert!(matches!(
-            super::super::redrive_dead_letters(vec![FeedEventId::from(3)])
-                .await
-                .expect_err("rejected selection"),
-            WebError::Conflict { .. }
-        ));
+        let error = super::super::redrive_dead_letters(vec![JobId::from(3)])
+            .await
+            .expect_err("rejected selection");
+        assert!(matches!(error, WebError::Conflict { .. }), "{error:?}");
+        assert!(
+            error.to_string().contains(&JobRedriveRejected.to_string()),
+            "the queue's own text explains the refusal: {error}"
+        );
         drop(owner);
     }
 
     #[tokio::test]
-    async fn redrive_commits_selected_ids_and_maps_database_errors() {
+    async fn redrive_commits_selected_feed_ids_and_maps_database_errors() {
         let owner = operator_owner();
-        let mut events = MockFeedEventStorage::new();
-        events
-            .expect_redrive_dead_letters()
-            .withf(|_, ids, _| ids == [FeedEventId::from(4), FeedEventId::from(5)])
-            .returning(|_, _, _| Ok(()));
-        provide_context(Arc::new(events) as Arc<dyn FeedEventStorage>);
+        let mut queue = MockDeadLetterQueue::new();
+        queue
+            .expect_redrive()
+            .withf(|_, ids, kinds, _| {
+                ids == [JobId::from(4), JobId::from(5)] && *kinds == Some(&feed_jobs::kinds()[..])
+            })
+            .returning(|_, _, _, _| Ok(()));
+        provide_dead_letters(queue);
         provide_context(mock_write_scope());
         assert_eq!(
-            redrive_dead_letters_impl(vec![FeedEventId::from(4), FeedEventId::from(5)])
+            redrive_dead_letters_impl(vec![JobId::from(4), JobId::from(5)])
                 .await
                 .expect("valid selection is redriven"),
             MutationOutcome::Confirmed(())
@@ -481,14 +481,14 @@ mod tests {
         drop(owner);
 
         let owner = operator_owner();
-        let mut events = MockFeedEventStorage::new();
-        events
-            .expect_redrive_dead_letters()
-            .returning(|_, _, _| Err(FeedEventRedriveError::Db(sqlx::Error::RowNotFound)));
-        provide_context(Arc::new(events) as Arc<dyn FeedEventStorage>);
+        let mut queue = MockDeadLetterQueue::new();
+        queue
+            .expect_redrive()
+            .returning(|_, _, _, _| Err(JobRedriveError::Db(sqlx::Error::RowNotFound)));
+        provide_dead_letters(queue);
         provide_context(mock_write_scope());
         assert_eq!(
-            redrive_dead_letters_impl(vec![FeedEventId::from(4)])
+            redrive_dead_letters_impl(vec![JobId::from(4)])
                 .await
                 .expect_err("database failure is surfaced as storage")
                 .kind(),
@@ -497,7 +497,7 @@ mod tests {
         drop(owner);
     }
 
-    // guard:no-backend — missing operator user and deliberately absent feed-event
+    // guard:no-backend — missing operator user and deliberately absent job-queue
     // context prove authorization rejects before this endpoint reads storage.
     #[tokio::test]
     async fn dead_letter_listing_authorizes_before_storage_lookup() {
@@ -508,9 +508,9 @@ mod tests {
         users.expect_get_user().returning(|_| Ok(None));
         provide_context(Arc::new(users) as Arc<dyn UserStorage>);
 
-        let error = list_dead_letters_impl(WebsubPhase::Regeneration, None, PageSize::default())
+        let error = list_dead_letters_impl(None, PageSize::default())
             .await
-            .expect_err("unauthorized request must fail before feed-event lookup");
+            .expect_err("unauthorized request must fail before job-queue lookup");
         drop(owner);
         assert_eq!(error.kind(), crate::error::ErrorKind::Auth);
     }

@@ -11,10 +11,12 @@ use thiserror::Error;
 
 use crate::{
     BulkPostMutationError, BulkPostMutationResult, BulkPostOperation, CreatePostError,
-    CreatePostInput, CreatedPost, FeedEventStorage, ManagementSelectionSnapshot, MediaContentLocks,
+    CreatePostInput, CreatedPost, ManagementSelectionSnapshot, MediaContentLocks,
     PostBookkeepingExpectation, PostFormat, PostMediaOwnership, PostMutation, PostRecord,
     PostStorage, PublishUpdate, UpdatePostError, UpdatePostInput, WriteScope, WriteScopeError,
     WriteTransaction,
+    feed_jobs::{enqueue_failure, enqueue_regenerations},
+    job_queue::JobQueue,
 };
 use common::idempotency_key::IdempotencyKey;
 use common::ids::{PostId, UserId};
@@ -146,18 +148,6 @@ fn map_post_update_scope_error(error: WriteScopeError<UpdatePostError>) -> Perfo
     }
 }
 
-fn map_feed_event_create_error(error: crate::FeedEventError) -> CreatePostError {
-    match error {
-        crate::FeedEventError::Db(error) => CreatePostError::Internal(error),
-    }
-}
-
-fn map_feed_event_update_error(error: crate::FeedEventError) -> UpdatePostError {
-    match error {
-        crate::FeedEventError::Db(error) => UpdatePostError::Internal(error),
-    }
-}
-
 fn map_create_post_attempt_error(
     error: CreatePostError,
     is_expected_slug: bool,
@@ -209,7 +199,7 @@ pub(crate) fn affected_post_feed_paths(
 
 async fn enqueue_lifecycle_feed_paths(
     transaction: &mut WriteTransaction,
-    feed_events: &Arc<dyn FeedEventStorage>,
+    jobs: &Arc<dyn JobQueue>,
     mutation: &PostMutation,
     now: UtcInstant,
 ) -> Result<(), UpdatePostError> {
@@ -222,12 +212,9 @@ async fn enqueue_lifecycle_feed_paths(
         now,
     );
     if !feed_paths.is_empty() {
-        feed_events
-            .enqueue_many(transaction, &feed_paths)
+        enqueue_regenerations(jobs.as_ref(), transaction, &feed_paths, now)
             .await
-            .map_err(|error| match error {
-                crate::FeedEventError::Db(error) => UpdatePostError::Internal(error),
-            })?;
+            .map_err(|error| UpdatePostError::Internal(enqueue_failure(error)))?;
     }
     Ok(())
 }
@@ -238,14 +225,14 @@ async fn enqueue_lifecycle_feed_paths(
 ///
 /// # Errors
 ///
-/// Returns the Post creation failure or a feed-event enqueue failure mapped to
+/// Returns the Post creation failure or a job enqueue failure mapped to
 /// [`CreatePostError::Internal`]. A scope acquisition failure is also mapped to
 /// [`CreatePostError::Internal`].
 pub async fn create_rendered_post(
     write_scope: &WriteScope,
     content_locks: &MediaContentLocks,
     storage: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     content: RenderedPostContent,
     now: UtcInstant,
 ) -> Result<MutationOutcome<PostRecord>, CreatePostError> {
@@ -263,7 +250,7 @@ pub async fn create_rendered_post(
     let outcome = write_scope
         .run(move |transaction| {
             let storage = Arc::clone(&storage);
-            let feed_events = Arc::clone(&feed_events);
+            let jobs = Arc::clone(&jobs);
             Box::pin(async move {
                 let created = storage.create_post(transaction, &input, now).await?;
                 let feed_paths = affected_post_feed_paths(
@@ -278,10 +265,9 @@ pub async fn create_rendered_post(
                     now,
                 );
                 if !feed_paths.is_empty() {
-                    feed_events
-                        .enqueue_many(transaction, &feed_paths)
+                    enqueue_regenerations(jobs.as_ref(), transaction, &feed_paths, now)
                         .await
-                        .map_err(map_feed_event_create_error)?;
+                        .map_err(|error| CreatePostError::Internal(enqueue_failure(error)))?;
                 }
                 Ok(created)
             })
@@ -297,12 +283,12 @@ pub async fn create_rendered_post(
 /// # Errors
 ///
 /// Returns [`CreatePostError`] when identity resolution, media locking, the
-/// storage mutation, or its earned feed-event write fails.
+/// storage mutation, or its earned feed-regeneration job fails.
 pub async fn create_rendered_post_with_media_ownership(
     write_scope: &WriteScope,
     content_locks: &MediaContentLocks,
     storage: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     ownership: &PostMediaOwnership,
     content: RenderedPostContent,
     now: UtcInstant,
@@ -327,7 +313,7 @@ pub async fn create_rendered_post_with_media_ownership(
     let outcome = write_scope
         .run(move |transaction| {
             let storage = Arc::clone(&storage);
-            let feed_events = Arc::clone(&feed_events);
+            let jobs = Arc::clone(&jobs);
             Box::pin(async move {
                 let created = storage
                     .create_post_with_proven_local_media(transaction, &input, now, &local_media)
@@ -344,10 +330,9 @@ pub async fn create_rendered_post_with_media_ownership(
                     now,
                 );
                 if !feed_paths.is_empty() {
-                    feed_events
-                        .enqueue_many(transaction, &feed_paths)
+                    enqueue_regenerations(jobs.as_ref(), transaction, &feed_paths, now)
                         .await
-                        .map_err(map_feed_event_create_error)?;
+                        .map_err(|error| CreatePostError::Internal(enqueue_failure(error)))?;
                 }
                 Ok(created)
             })
@@ -606,12 +591,12 @@ pub struct PostUpdate<'a> {
 /// # Errors
 ///
 /// Returns [`PerformUpdateError`] when canonicalization, media resolution or
-/// locking, the storage mutation, or its earned feed-event write fails.
+/// locking, the storage mutation, or its earned feed-regeneration job fails.
 pub async fn perform_post_update_with_media_ownership(
     write_scope: &WriteScope,
     content_locks: &MediaContentLocks,
     storage: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     ownership: &PostMediaOwnership,
     input: PostUpdate<'_>,
 ) -> Result<MutationOutcome<PostRecord>, PerformUpdateError> {
@@ -664,7 +649,7 @@ pub async fn perform_post_update_with_media_ownership(
     write_scope
         .run(move |transaction| {
             let storage = Arc::clone(&storage);
-            let feed_events = Arc::clone(&feed_events);
+            let jobs = Arc::clone(&jobs);
             Box::pin(async move {
                 let mutation = storage
                     .update_post(transaction, post_id, editor_user_id, &input, &local_media)
@@ -678,10 +663,14 @@ pub async fn perform_post_update_with_media_ownership(
                         input.request_clock,
                     );
                     if !feed_paths.is_empty() {
-                        feed_events
-                            .enqueue_many(transaction, &feed_paths)
-                            .await
-                            .map_err(map_feed_event_update_error)?;
+                        enqueue_regenerations(
+                            jobs.as_ref(),
+                            transaction,
+                            &feed_paths,
+                            input.request_clock,
+                        )
+                        .await
+                        .map_err(|error| UpdatePostError::Internal(enqueue_failure(error)))?;
                     }
                 }
                 Ok::<PostRecord, UpdatePostError>(mutation.record)
@@ -700,7 +689,7 @@ pub async fn perform_post_update_with_media_ownership(
 pub async fn perform_bulk_post_mutation(
     write_scope: &WriteScope,
     storage: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     user_id: UserId,
     snapshot: ManagementSelectionSnapshot,
     operation: BulkPostOperation,
@@ -709,18 +698,15 @@ pub async fn perform_bulk_post_mutation(
     write_scope
         .run(move |transaction| {
             let storage = Arc::clone(&storage);
-            let feed_events = Arc::clone(&feed_events);
+            let jobs = Arc::clone(&jobs);
             Box::pin(async move {
                 let evidence = storage
                     .bulk_mutate_posts(transaction, user_id, &snapshot, &operation, now)
                     .await?;
                 if !evidence.feed_paths.is_empty() {
-                    feed_events
-                        .enqueue_many(transaction, &evidence.feed_paths)
+                    enqueue_regenerations(jobs.as_ref(), transaction, &evidence.feed_paths, now)
                         .await
-                        .map_err(|error| match error {
-                            crate::FeedEventError::Db(error) => BulkPostMutationError::Db(error),
-                        })?;
+                        .map_err(|error| BulkPostMutationError::Db(enqueue_failure(error)))?;
                 }
                 Ok(evidence.result)
             })
@@ -737,12 +723,12 @@ pub async fn perform_bulk_post_mutation(
 ///
 /// # Errors
 ///
-/// Returns the underlying ownership, liveness, storage, or feed-event enqueue
+/// Returns the underlying ownership, liveness, storage, or job enqueue
 /// failure as [`PerformUpdateError`].
 pub async fn publish_post(
     write_scope: &WriteScope,
     storage: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     post_id: PostId,
     user_id: UserId,
     now: UtcInstant,
@@ -750,12 +736,12 @@ pub async fn publish_post(
     write_scope
         .run(move |transaction| {
             let storage = Arc::clone(&storage);
-            let feed_events = Arc::clone(&feed_events);
+            let jobs = Arc::clone(&jobs);
             Box::pin(async move {
                 let mutation = storage
                     .publish_post(transaction, post_id, user_id, now)
                     .await?;
-                enqueue_lifecycle_feed_paths(transaction, &feed_events, &mutation, now).await?;
+                enqueue_lifecycle_feed_paths(transaction, &jobs, &mutation, now).await?;
                 Ok::<PostRecord, UpdatePostError>(mutation.record)
             })
         })
@@ -768,12 +754,12 @@ pub async fn publish_post(
 ///
 /// # Errors
 ///
-/// Returns the underlying ownership, liveness, storage, or feed-event enqueue
+/// Returns the underlying ownership, liveness, storage, or job enqueue
 /// failure as [`PerformUpdateError`].
 pub async fn unpublish_post(
     write_scope: &WriteScope,
     storage: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     post_id: PostId,
     user_id: UserId,
     now: UtcInstant,
@@ -781,12 +767,12 @@ pub async fn unpublish_post(
     write_scope
         .run(move |transaction| {
             let storage = Arc::clone(&storage);
-            let feed_events = Arc::clone(&feed_events);
+            let jobs = Arc::clone(&jobs);
             Box::pin(async move {
                 let mutation = storage
                     .unpublish_post(transaction, post_id, user_id, now)
                     .await?;
-                enqueue_lifecycle_feed_paths(transaction, &feed_events, &mutation, now).await?;
+                enqueue_lifecycle_feed_paths(transaction, &jobs, &mutation, now).await?;
                 Ok::<PostRecord, UpdatePostError>(mutation.record)
             })
         })
@@ -799,12 +785,12 @@ pub async fn unpublish_post(
 ///
 /// # Errors
 ///
-/// Returns the underlying ownership, liveness, storage, or feed-event enqueue
+/// Returns the underlying ownership, liveness, storage, or job enqueue
 /// failure as [`PerformUpdateError`].
 pub async fn soft_delete_post(
     write_scope: &WriteScope,
     storage: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     post_id: PostId,
     user_id: UserId,
     now: UtcInstant,
@@ -812,12 +798,12 @@ pub async fn soft_delete_post(
     write_scope
         .run(move |transaction| {
             let storage = Arc::clone(&storage);
-            let feed_events = Arc::clone(&feed_events);
+            let jobs = Arc::clone(&jobs);
             Box::pin(async move {
                 let mutation = storage
                     .soft_delete_post(transaction, post_id, user_id, now)
                     .await?;
-                enqueue_lifecycle_feed_paths(transaction, &feed_events, &mutation, now).await?;
+                enqueue_lifecycle_feed_paths(transaction, &jobs, &mutation, now).await?;
                 Ok::<(), UpdatePostError>(())
             })
         })
@@ -962,14 +948,14 @@ pub async fn perform_post_creation(
     write_scope: &WriteScope,
     content_locks: &MediaContentLocks,
     storage: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     input: PostCreation<'_>,
 ) -> Result<MutationOutcome<PostRecord>, PerformCreationError> {
     perform_post_creation_at(
         write_scope,
         content_locks,
         storage,
-        feed_events,
+        jobs,
         UtcInstant::now(),
         input,
     )
@@ -990,7 +976,7 @@ pub async fn perform_post_creation_at(
     write_scope: &WriteScope,
     content_locks: &MediaContentLocks,
     storage: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     now: UtcInstant,
     input: PostCreation<'_>,
 ) -> Result<MutationOutcome<PostRecord>, PerformCreationError> {
@@ -1037,7 +1023,7 @@ pub async fn perform_post_creation_at(
             write_scope,
             content_locks,
             Arc::clone(&storage),
-            Arc::clone(&feed_events),
+            Arc::clone(&jobs),
             RenderedPostContent {
                 timezone: timezone.clone(),
                 user_id,
@@ -1069,13 +1055,13 @@ pub async fn perform_post_creation_at(
 /// # Errors
 ///
 /// Returns [`PerformCreationError`] when canonicalization, media resolution or
-/// locking, slug selection, the storage mutation, or its earned feed-event
-/// write fails.
+/// locking, slug selection, the storage mutation, or its earned
+/// feed-regeneration job fails.
 pub async fn perform_post_creation_with_media_ownership(
     write_scope: &WriteScope,
     content_locks: &MediaContentLocks,
     storage: Arc<dyn PostStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     ownership: &PostMediaOwnership,
     now: UtcInstant,
     input: PostCreation<'_>,
@@ -1110,7 +1096,7 @@ pub async fn perform_post_creation_with_media_ownership(
             write_scope,
             content_locks,
             Arc::clone(&storage),
-            Arc::clone(&feed_events),
+            Arc::clone(&jobs),
             ownership,
             RenderedPostContent {
                 timezone: timezone.clone(),
@@ -1152,7 +1138,10 @@ mod tests {
     #[cfg(feature = "test-utils")]
     use crate::test_support::{SeedPost, mock_write_scope};
     #[cfg(feature = "test-utils")]
-    use crate::{MockFeedEventStorage, MockPostStorage};
+    use crate::{
+        MockPostStorage,
+        job_queue::{JobError, MockJobQueue},
+    };
     use common::idempotency_key::IdempotencyKey;
     use common::media::{MediaReferenceForm, MediaReferenceKind};
     use common::test_support::{
@@ -1272,7 +1261,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -1346,7 +1335,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 attempt(invalid),
             )
             .await
@@ -1357,7 +1346,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 attempt(valid),
             )
             .await
@@ -1369,7 +1358,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 &fixture_post_media_ownership(),
                 PostUpdate {
                     timezone: None,
@@ -1427,7 +1416,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -1485,7 +1474,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -1531,7 +1520,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 user_id,
                 body: parse_post_body("Hello, world!"),
@@ -1568,9 +1557,9 @@ mod tests {
             .expect_create_post_with_proven_local_media()
             .returning(|_, _, _, _| Err(CreatePostError::Internal(SqlxError::RowNotFound)));
         let write_scope = mock_write_scope();
-        let feed_events = MockFeedEventStorage::new();
+        let jobs = MockJobQueue::new();
         let storage: Arc<dyn PostStorage> = Arc::new(storage);
-        let feed_events: Arc<dyn FeedEventStorage> = Arc::new(feed_events);
+        let jobs: Arc<dyn JobQueue> = Arc::new(jobs);
         let temp = tempfile::tempdir().unwrap();
         let content_locks = MediaContentLocks::new(Arc::new(temp.path().to_path_buf()));
         let ownership = fixture_post_media_ownership();
@@ -1578,7 +1567,7 @@ mod tests {
             &write_scope,
             &content_locks,
             Arc::clone(&storage),
-            feed_events,
+            jobs,
             &ownership,
             UtcInstant::now(),
             PostCreation {
@@ -1613,11 +1602,10 @@ mod tests {
                 env.write_scope().clone(),
             )
             .await;
-        let mut feed_events = crate::MockFeedEventStorage::new();
-        feed_events
-            .expect_enqueue_many()
-            .returning(|_, _| Err(crate::FeedEventError::Db(sqlx::Error::RowNotFound)));
-        let feed_events: Arc<dyn FeedEventStorage> = Arc::new(feed_events);
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many()
+            .returning(|_, _, _| Err(JobError::Db(sqlx::Error::RowNotFound)));
+        let jobs: Arc<dyn JobQueue> = Arc::new(jobs);
         let now = UtcInstant::now();
 
         let ownership = PostMediaOwnership::new(
@@ -1629,7 +1617,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&env.posts()),
-            feed_events,
+            jobs,
             &ownership,
             now,
             PostCreation {
@@ -1675,16 +1663,15 @@ mod tests {
         let post = SeedPost::new(user.user_id)
             .seed(
                 std::sync::Arc::clone(&env.posts()),
-                std::sync::Arc::clone(&env.feed_events()),
+                std::sync::Arc::clone(&env.jobs()),
                 env.write_scope().clone(),
             )
             .await;
-        let mut feed_events = MockFeedEventStorage::new();
-        feed_events
-            .expect_enqueue_many()
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many()
             .times(3)
-            .returning(|_, _| Ok(()));
-        let feed_events: Arc<dyn FeedEventStorage> = Arc::new(feed_events);
+            .returning(|_, _, _| Ok(()));
+        let jobs: Arc<dyn JobQueue> = Arc::new(jobs);
         let storage: Arc<dyn PostStorage> = Arc::clone(&env.posts()) as Arc<dyn PostStorage>;
         let now = UtcInstant::now();
 
@@ -1692,7 +1679,7 @@ mod tests {
             unpublish_post(
                 &env.write_scope(),
                 Arc::clone(&storage),
-                Arc::clone(&feed_events),
+                Arc::clone(&jobs),
                 post.post_id,
                 user.user_id,
                 now,
@@ -1704,7 +1691,7 @@ mod tests {
             unpublish_post(
                 &env.write_scope(),
                 Arc::clone(&storage),
-                Arc::clone(&feed_events),
+                Arc::clone(&jobs),
                 post.post_id,
                 user.user_id,
                 now,
@@ -1716,7 +1703,7 @@ mod tests {
             publish_post(
                 &env.write_scope(),
                 Arc::clone(&storage),
-                Arc::clone(&feed_events),
+                Arc::clone(&jobs),
                 post.post_id,
                 user.user_id,
                 now,
@@ -1728,7 +1715,7 @@ mod tests {
             publish_post(
                 &env.write_scope(),
                 Arc::clone(&storage),
-                Arc::clone(&feed_events),
+                Arc::clone(&jobs),
                 post.post_id,
                 user.user_id,
                 now,
@@ -1740,7 +1727,7 @@ mod tests {
             soft_delete_post(
                 &env.write_scope(),
                 storage,
-                feed_events,
+                jobs,
                 post.post_id,
                 user.user_id,
                 now,
@@ -1765,13 +1752,13 @@ mod tests {
             .audiences(vec![AudienceTarget::Subscribers])
             .seed(
                 std::sync::Arc::clone(&env.posts()),
-                std::sync::Arc::clone(&env.feed_events()),
+                std::sync::Arc::clone(&env.jobs()),
                 env.write_scope().clone(),
             )
             .await;
-        let mut feed_events = MockFeedEventStorage::new();
-        feed_events.expect_enqueue_many().times(0);
-        let feed_events: Arc<dyn FeedEventStorage> = Arc::new(feed_events);
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many().times(0);
+        let jobs: Arc<dyn JobQueue> = Arc::new(jobs);
         let storage: Arc<dyn PostStorage> = Arc::clone(&env.posts()) as Arc<dyn PostStorage>;
         let now = UtcInstant::now();
 
@@ -1779,7 +1766,7 @@ mod tests {
             unpublish_post(
                 &env.write_scope(),
                 Arc::clone(&storage),
-                Arc::clone(&feed_events),
+                Arc::clone(&jobs),
                 post.post_id,
                 user.user_id,
                 now,
@@ -1791,7 +1778,7 @@ mod tests {
             publish_post(
                 &env.write_scope(),
                 Arc::clone(&storage),
-                Arc::clone(&feed_events),
+                Arc::clone(&jobs),
                 post.post_id,
                 user.user_id,
                 now,
@@ -1803,7 +1790,7 @@ mod tests {
             soft_delete_post(
                 &env.write_scope(),
                 storage,
-                feed_events,
+                jobs,
                 post.post_id,
                 user.user_id,
                 now,
@@ -1827,19 +1814,18 @@ mod tests {
         let post = SeedPost::new(user.user_id)
             .seed(
                 std::sync::Arc::clone(&env.posts()),
-                std::sync::Arc::clone(&env.feed_events()),
+                std::sync::Arc::clone(&env.jobs()),
                 env.write_scope().clone(),
             )
             .await;
-        let mut feed_events = MockFeedEventStorage::new();
-        feed_events
-            .expect_enqueue_many()
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many()
             .times(1)
-            .returning(|_, _| Err(crate::FeedEventError::Db(sqlx::Error::RowNotFound)));
+            .returning(|_, _, _| Err(JobError::Db(sqlx::Error::RowNotFound)));
         let error = unpublish_post(
             &env.write_scope(),
             Arc::clone(&env.posts()) as Arc<dyn PostStorage>,
-            Arc::new(feed_events),
+            Arc::new(jobs),
             post.post_id,
             user.user_id,
             UtcInstant::now(),
@@ -1873,14 +1859,14 @@ mod tests {
         let first = SeedPost::new(user.user_id)
             .seed(
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 env.write_scope().clone(),
             )
             .await;
         let second = SeedPost::new(user.user_id)
             .seed(
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 env.write_scope().clone(),
             )
             .await;
@@ -1892,16 +1878,15 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut feed_events = MockFeedEventStorage::new();
-        feed_events
-            .expect_enqueue_many()
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many()
             .times(1)
-            .returning(|_, _| Err(crate::FeedEventError::Db(sqlx::Error::RowNotFound)));
+            .returning(|_, _, _| Err(JobError::Db(sqlx::Error::RowNotFound)));
 
         let error = perform_bulk_post_mutation(
             &env.write_scope(),
             Arc::clone(&env.posts()) as Arc<dyn PostStorage>,
-            Arc::new(feed_events),
+            Arc::new(jobs),
             user.user_id,
             snapshot,
             BulkPostOperation::Delete,
@@ -1961,13 +1946,12 @@ mod tests {
             .tags(["rust"])
             .seed(env.posts().clone(), env.write_scope().clone())
             .await;
-        let mut feed_events = MockFeedEventStorage::new();
-        feed_events
-            .expect_enqueue_many()
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many()
             .times(3)
-            .withf(|_, paths| paths.len() == 12)
-            .returning(|_, _| Ok(()));
-        let feed_events: Arc<dyn FeedEventStorage> = Arc::new(feed_events);
+            .withf(|_, jobs, _| jobs.len() == 12)
+            .returning(|_, _, _| Ok(()));
+        let jobs: Arc<dyn JobQueue> = Arc::new(jobs);
         let update = |body: &str, publish, audiences| PostUpdate {
             timezone: None,
             post_id: post.post_id,
@@ -2016,7 +2000,7 @@ mod tests {
                     &env.write_scope(),
                     &env.media_content_locks(),
                     Arc::clone(&env.posts()),
-                    Arc::clone(&feed_events),
+                    Arc::clone(&jobs),
                     &fixture_post_media_ownership(),
                     input,
                 )
@@ -2055,21 +2039,20 @@ mod tests {
                 .audiences(audiences.clone())
                 .seed(env.posts().clone(), env.write_scope().clone())
                 .await;
-            let mut feed_events = MockFeedEventStorage::new();
+            let mut jobs = MockJobQueue::new();
             // Publishing, then editing the published Post.
-            feed_events
-                .expect_enqueue_many()
+            jobs.expect_enqueue_many()
                 .times(2 * enqueues_per_update)
-                .withf(|_, paths| !paths.is_empty())
-                .returning(|_, _| Ok(()));
-            let feed_events: Arc<dyn FeedEventStorage> = Arc::new(feed_events);
+                .withf(|_, jobs, _| !jobs.is_empty())
+                .returning(|_, _, _| Ok(()));
+            let jobs: Arc<dyn JobQueue> = Arc::new(jobs);
             for body in ["Published.", "Edited."] {
                 confirmed(
                     perform_post_update_with_media_ownership(
                         &env.write_scope(),
                         &env.media_content_locks(),
                         Arc::clone(&env.posts()),
-                        Arc::clone(&feed_events),
+                        Arc::clone(&jobs),
                         &ownership,
                         PostUpdate {
                             timezone: None,
@@ -2122,7 +2105,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 &fixture_post_media_ownership(),
                 PostUpdate {
                     timezone: None,
@@ -2177,14 +2160,21 @@ mod tests {
             )
             .await;
         let expected_tag_slugs = [parse_tag("old"), parse_tag("shared"), parse_tag("new")];
-        let expected_feed_paths =
-            feed::affected_feed_urls(&seeded_user.username, expected_tag_slugs.iter());
-        let mut feed_events = crate::MockFeedEventStorage::new();
-        feed_events
-            .expect_enqueue_many()
-            .withf(move |_, feed_paths| feed_paths == expected_feed_paths)
-            .returning(|_, _| Err(crate::FeedEventError::Db(sqlx::Error::RowNotFound)));
-        let feed_events: Arc<dyn FeedEventStorage> = Arc::new(feed_events);
+        let expected_feed_paths: Vec<_> =
+            feed::affected_feed_urls(&seeded_user.username, expected_tag_slugs.iter())
+                .iter()
+                .map(|path| Some(path.to_string()))
+                .collect();
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many()
+            .withf(move |_, jobs, _| {
+                jobs.iter()
+                    .map(|job| job.key_and_expiry().0)
+                    .collect::<Vec<_>>()
+                    == expected_feed_paths
+            })
+            .returning(|_, _, _| Err(JobError::Db(sqlx::Error::RowNotFound)));
+        let jobs: Arc<dyn JobQueue> = Arc::new(jobs);
         let post = crate::test_support::SeedRawPost::new(seeded_user.user_id)
             .tags(["old", "shared"])
             .seed(
@@ -2202,7 +2192,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&env.posts()),
-            feed_events,
+            jobs,
             &ownership,
             PostUpdate {
                 timezone: None,
@@ -2262,7 +2252,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -2305,7 +2295,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -2372,7 +2362,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -2396,7 +2386,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -2420,7 +2410,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -2479,7 +2469,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                env.feed_events(),
+                env.jobs(),
                 create_input(),
             )
             .await
@@ -2492,36 +2482,24 @@ mod tests {
             let write_scope = env.write_scope();
             let content_locks = env.media_content_locks();
             let storage = Arc::clone(&storage);
-            let feed_events = env.feed_events();
+            let jobs = env.jobs();
             let barrier = Arc::clone(&barrier);
             async move {
                 barrier.wait().await;
-                perform_post_creation(
-                    &write_scope,
-                    &content_locks,
-                    storage,
-                    feed_events,
-                    create_input(),
-                )
-                .await
+                perform_post_creation(&write_scope, &content_locks, storage, jobs, create_input())
+                    .await
             }
         });
         let second = tokio::spawn({
             let write_scope = env.write_scope();
             let content_locks = env.media_content_locks();
             let storage = Arc::clone(&storage);
-            let feed_events = env.feed_events();
+            let jobs = env.jobs();
             let barrier = Arc::clone(&barrier);
             async move {
                 barrier.wait().await;
-                perform_post_creation(
-                    &write_scope,
-                    &content_locks,
-                    storage,
-                    feed_events,
-                    create_input(),
-                )
-                .await
+                perform_post_creation(&write_scope, &content_locks, storage, jobs, create_input())
+                    .await
             }
         });
         barrier.wait().await;
@@ -2580,7 +2558,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             create(
                 first_free_user,
                 PostBookkeepingExpectation {
@@ -2606,7 +2584,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 create(
                     earlier_free_user,
                     PostBookkeepingExpectation {
@@ -2637,7 +2615,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             create(
                 conflict_before_expected_user,
                 PostBookkeepingExpectation::default(),
@@ -2649,7 +2627,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             create(
                 conflict_before_expected_user,
                 PostBookkeepingExpectation {
@@ -2674,7 +2652,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             create(
                 occupied_expected_user,
                 PostBookkeepingExpectation::default(),
@@ -2693,7 +2671,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 &ownership,
                 UtcInstant::now(),
                 create(
@@ -2755,7 +2733,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 create(
                     format_user,
                     PostBookkeepingExpectation {
@@ -2787,7 +2765,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 create(
                     publication_user,
                     PostBookkeepingExpectation {
@@ -2858,7 +2836,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             update(draft.post_id, changed_slug.clone()),
         )
@@ -2870,7 +2848,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             update(published.post_id, published.slug.clone()),
         )
@@ -2906,7 +2884,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
@@ -2984,7 +2962,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 &fixture_post_media_ownership(),
                 update(PostBookkeepingExpectation {
                     post_id: Some(PostId::from(999_999)),
@@ -2999,7 +2977,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 &fixture_post_media_ownership(),
                 update(PostBookkeepingExpectation {
                     format: Some(PostFormat::Html),
@@ -3014,7 +2992,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 &fixture_post_media_ownership(),
                 update(PostBookkeepingExpectation {
                     published_at: Some(Some("2026-08-26T12:00:00Z".parse().unwrap())),
@@ -3029,7 +3007,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 &fixture_post_media_ownership(),
                 update(PostBookkeepingExpectation {
                     content_etag: Some(host::etag::sha256_of(b"stale")),
@@ -3072,7 +3050,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -3096,7 +3074,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -3123,7 +3101,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             UtcInstant::now(),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
@@ -3154,7 +3132,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &ownership,
             UtcInstant::now(),
             PostCreation {
@@ -3197,7 +3175,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -3242,7 +3220,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 PostCreation {
                     timezone: common::time::PublicationTimezone::utc(),
                     user_id,
@@ -3276,7 +3254,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
@@ -3349,7 +3327,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -3390,7 +3368,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -3415,7 +3393,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
@@ -3487,7 +3465,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             creation("* My Title\n", PostFormat::Org),
         )
         .await
@@ -3500,7 +3478,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             creation("* My Title\n", PostFormat::Markdown),
         )
         .await
@@ -3527,7 +3505,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -3552,7 +3530,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,
@@ -3595,7 +3573,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -3639,7 +3617,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -3734,7 +3712,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             creation_with_key(
                 user_id,
                 parse_post_body(&format!("<img src=\"{}\">", media_url_for("original.jpg"))),
@@ -3757,7 +3735,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             replay,
         )
         .await
@@ -3847,7 +3825,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             creation_with_key(
                 user_id,
                 parse_post_body(
@@ -3894,7 +3872,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             creation_with_key(user_id, parse_post_body("Body"), Some(&key)),
         )
         .await
@@ -3943,7 +3921,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 created_at,
                 creation_with_key(
                     user_id,
@@ -3958,7 +3936,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             cutoff,
             creation_with_key(
                 user_id,
@@ -3980,7 +3958,7 @@ mod tests {
                 .with_commit_acknowledgement_loss_after_commit_for_test(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             RenderedPostContent {
                 timezone: common::time::PublicationTimezone::utc(),
                 user_id,
@@ -4020,7 +3998,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             cutoff,
             creation_with_key(user_id, parse_post_body("retry body"), Some(&key)),
         )
@@ -4074,7 +4052,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&storage),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 created_at,
                 creation_with_key(user_id, parse_post_body("first body"), Some(&key)),
             )
@@ -4086,7 +4064,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             "2030-08-31T12:00:00Z".parse().expect("later instant"),
             creation_with_key(user_id, parse_post_body("replacement body"), Some(&key)),
         )
@@ -4133,14 +4111,14 @@ mod tests {
             &first_scope,
             &first_locks,
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             creation_with_key(user_id, parse_post_body("first"), Some(&key)),
         );
         let second = perform_post_creation(
             &second_scope,
             &second_locks,
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             creation_with_key(user_id, parse_post_body("second"), Some(&key)),
         );
         let outcomes = tokio::join!(first, second);
@@ -4203,7 +4181,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             creation_with_key(user_a, parse_post_body("A body"), Some(&key)),
         )
         .await
@@ -4212,7 +4190,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&storage),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             creation_with_key(user_b, parse_post_body("B body"), Some(&key)),
         )
         .await
@@ -4503,7 +4481,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &ownership,
             UtcInstant::now(),
             PostCreation {
@@ -4572,7 +4550,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 &ownership,
                 UtcInstant::now(),
                 PostCreation {
@@ -4623,7 +4601,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&env.posts()),
-            Arc::clone(&env.feed_events()),
+            Arc::clone(&env.jobs()),
             &ownership,
             UtcInstant::now(),
             PostCreation {
@@ -4677,7 +4655,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 PostCreation {
                     timezone: common::time::PublicationTimezone::utc(),
                     user_id: author,
@@ -4707,7 +4685,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 &ownership,
                 PostUpdate {
                     timezone: None,
@@ -4762,7 +4740,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 PostCreation {
                     timezone: common::time::PublicationTimezone::utc(),
                     user_id: author,
@@ -4789,7 +4767,7 @@ mod tests {
             publish_post(
                 &env.write_scope(),
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 post.post_id,
                 author,
                 UtcInstant::now(),
@@ -4835,7 +4813,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 &ownership,
                 UtcInstant::now(),
                 PostCreation {
@@ -4865,7 +4843,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 &ownership,
                 PostUpdate {
                     timezone: None,
@@ -4890,7 +4868,7 @@ mod tests {
             soft_delete_post(
                 &env.write_scope(),
                 Arc::clone(&env.posts()),
-                Arc::clone(&env.feed_events()),
+                Arc::clone(&env.jobs()),
                 post.post_id,
                 author,
                 UtcInstant::now(),

@@ -2,6 +2,7 @@
 //! test starts from, and the queue operations and test kinds that `storage`'s own tests share.
 
 use super::{CloseablePool, TestEnv, run_confirmed};
+use crate::sql::QueryStorageExt;
 use crate::{
     WriteScope,
     job_queue::{
@@ -57,6 +58,25 @@ pub async fn bury<J: Job>(
         })
     })
     .await
+}
+
+/// The keys of the pending jobs of type `J`, sorted: for a feed job, its feed
+/// path. They are sorted here because the backends collate text differently.
+///
+/// # Panics
+///
+/// If the database fails.
+pub async fn pending_keys<J: Job>(env: &TestEnv) -> Vec<String> {
+    let sql = "SELECT job_key FROM job_queue WHERE kind = $1 AND status = 'pending'";
+    let mut keys: Vec<String> = crate::with_closeable_pool!(env.base.pool(), pool, {
+        sqlx::query_scalar(sql)
+            .bind_storage(JobKind::of::<J>())
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    });
+    keys.sort();
+    keys
 }
 
 /// Which writes to the jobs table [`fail_job_writes`] makes fail.
@@ -352,7 +372,7 @@ pub mod queue {
             ) -> Operation<(), JobRedriveError> {
                 let queue = Arc::clone(&self.queue);
                 Box::new(move |transaction| {
-                    Box::pin(async move { queue.redrive(transaction, &ids, now).await })
+                    Box::pin(async move { queue.redrive(transaction, &ids, None, now).await })
                 })
             }
 

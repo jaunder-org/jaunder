@@ -56,7 +56,6 @@ const POLICED_TYPES: &[PolicedType] = &[
 /// binary are easy to overlook: both pull in `common`/`web` and would otherwise be
 /// blind spots.
 const POLICED_ROOTS: &[&str] = &[
-    "application/src",
     "common/src",
     "host/src",
     "storage/src",

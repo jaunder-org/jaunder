@@ -51,7 +51,6 @@ macro_rules! password_reset_app {
             user_config = ($env).user_config(),
             themes = ($env).themes(),
             feed_cache = ($env).feed_cache(),
-            feed_events = ($env).feed_events(),
             publisher = ($env).publisher(),
             password_reset_admission = $admission.clone(),
         )

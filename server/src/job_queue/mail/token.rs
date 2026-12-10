@@ -14,8 +14,11 @@ use storage::{
     mail_jobs::{PasswordResetMail, VerificationMail},
 };
 
-use super::courier::{self, Courier};
-use crate::job_queue::Handler;
+use super::{
+    courier::{self, Courier},
+    schedule::BACKOFFS,
+};
+use crate::job_queue::{Backoffs, Handler};
 
 /// Stores a token's hash in the transaction it is given.
 pub type Mint = Box<
@@ -152,6 +155,7 @@ fn hours(lifetime: Duration) -> String {
 #[async_trait]
 impl<J: TokenMail> Handler for TokenMailHandler<J> {
     type Job = J;
+    const SCHEDULE: Backoffs = BACKOFFS;
 
     async fn perform(&self, job: &J, _attempt: JobAttempts) -> Result<(), Failure> {
         let user = self

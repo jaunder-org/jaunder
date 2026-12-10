@@ -20,6 +20,7 @@ pub fn default_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::publisher::PublisherFinalizationGuard;
     use common::tagged_url::FeedUrl;
     use common::test_support::parse_url;
     use rstest::*;
@@ -41,9 +42,10 @@ mod tests {
         // None ⇒ the live HTTP client fails on an unreachable hub. Port 1 on
         // loopback has no listener, so the connect is refused immediately — no
         // DNS lookup, no network egress, deterministic offline and in CI.
+        let guard = PublisherFinalizationGuard::unshared().await;
         let http = default_client(None);
         assert!(
-            http.send_publish(&parse_url("http://127.0.0.1:1/"), &feed_url())
+            http.send_publish(&guard, &parse_url("http://127.0.0.1:1/"), &feed_url())
                 .await
                 .is_err()
         );
@@ -52,7 +54,7 @@ mod tests {
         let path = capture_dir.path().join("websub.jsonl");
         let captured = default_client(Some(path.clone()));
         captured
-            .send_publish(&parse_url("https://hub.example.com/"), &feed_url())
+            .send_publish(&guard, &parse_url("https://hub.example.com/"), &feed_url())
             .await
             .expect("file capture write");
 

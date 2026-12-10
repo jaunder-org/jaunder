@@ -27,7 +27,7 @@ async fn member_returns_native_source_with_etag(#[case] backend: Backend) {
         .body(parse_post_body("# Markdown body"))
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -78,7 +78,7 @@ async fn member_get_serializes_empty_and_genuine_titles(#[case] backend: Backend
         .body(parse_post_body("Untitled source"))
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -86,7 +86,7 @@ async fn member_get_serializes_empty_and_genuine_titles(#[case] backend: Backend
         .seed_post()
         .title(parse_post_title("Genuine title"))
         .body(parse_post_body("Titled source"))
-        .seed(env.posts(), env.feed_events(), env.write_scope())
+        .seed(env.posts(), env.jobs(), env.write_scope())
         .await;
 
     let app = make_app!(&env, base);
@@ -165,7 +165,7 @@ async fn delete_then_get_is_404(#[case] backend: Backend) {
         .seed_post()
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -211,7 +211,7 @@ async fn member_carries_read_only_j_slug(#[case] backend: Backend) {
         .title(parse_post_title("My Post"))
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;

@@ -81,8 +81,8 @@ test("operator understands, pages, redrives, and rejects stale WebSub work", asy
   await signInAs(page, "testoperator");
   await goto(page, "/admin/websub");
 
-  const regeneration = page.locator('[data-phase="regeneration"]');
-  const publication = page.locator('[data-phase="publication"]');
+  const deadLetters = page.locator('[data-test="websub-dead-letters"]');
+  const redrive = '[data-test="websub-redrive"]';
 
   await expect(
     page.locator('[data-test="websub-recovery-guidance"]'),
@@ -92,71 +92,73 @@ test("operator understands, pages, redrives, and rejects stale WebSub work", asy
   await expect(
     page.locator('[data-test="websub-recovery-guidance"]'),
   ).toContainText("retained for seven days");
-  await expect(regeneration.locator(".j-sub")).toContainText(
-    "could not rebuild their cached public Syndication Feed representation",
+  await expect(deadLetters.locator(".j-sub")).toContainText(
+    "could not rebuild its cached public Syndication Feed representation",
   );
-  await expect(regeneration.locator(".j-sub")).toContainText(
+  await expect(deadLetters.locator(".j-sub")).toContainText(
     "correct storage, site identity, or configuration problems",
   );
-  await expect(publication.locator(".j-sub")).toContainText(
+  await expect(deadLetters.locator(".j-sub")).toContainText(
     "could not send a WebSub Publish Ping after regeneration",
   );
-  await expect(publication.locator(".j-sub")).toContainText(
+  await expect(deadLetters.locator(".j-sub")).toContainText(
     "correct the WebSub Hub, network, HTTP, or redirect problem",
   );
-  await expect(regeneration).toContainText(
-    "No regeneration work is currently dead-lettered.",
-  );
-  await expect(publication).toContainText(
-    "No publication work is currently dead-lettered.",
-  );
 
+  // Oldest first: the regenerations are older than the publication, and the
+  // two oldest regenerations fall on the second page of fifty.
   const regenerationIds = await seedDeadLettersViaTool("regeneration", 51);
   const publicationIds = await seedDeadLettersViaTool("publication", 1);
   // Leave through the Settings page and return, remounting the WebSub page so
   // it re-reads the seeded dead letters.
   await openAreaDestination(page, "/settings", {
     url: "/admin/websub",
-    ready: '[data-phase="regeneration"] tbody tr',
+    ready: '[data-test="websub-dead-letters"] tbody tr',
   });
 
-  await expect(regeneration.locator("tbody tr")).toHaveCount(50);
+  await expect(deadLetters.locator("tbody tr")).toHaveCount(50);
   await expect(
-    regeneration.getByRole("columnheader", { name: "Select" }),
+    deadLetters.getByRole("columnheader", { name: "Select" }),
   ).toBeVisible();
-  await expect(regeneration).toContainText(
+  await expect(deadLetters).toContainText(
     "Address the reported cause, then select rows to redrive.",
   );
-  await expect(regeneration).toContainText(
+  await expect(deadLetters).toContainText(
     "If any selected row is stale or no longer dead-lettered, none are redriven.",
   );
-  await expect(
-    publication.getByText(String(publicationIds[0]), { exact: true }),
-  ).toBeVisible();
+  const publicationRow = deadLetters.locator("tbody tr").filter({
+    has: page.getByLabel(`Select job ${publicationIds[0]}`, { exact: true }),
+  });
+  await expect(publicationRow).toContainText("feed.publish");
+  await expect(publicationRow).toContainText("/~websub-fixture-0/feed.rss");
 
+  // The second-oldest regeneration, whose feed is not the publication's: a
+  // regenerated feed may enqueue its own publication, which would make the
+  // stale publication below newer work rather than a redriven dead letter.
   await click(page, '[data-test="websub-next-page"]');
-  const redriveRow = regeneration.locator("tbody tr").filter({
-    has: page.getByText(String(regenerationIds[0]), { exact: true }),
+  const redriveRow = deadLetters.locator("tbody tr").filter({
+    has: page.getByLabel(`Select job ${regenerationIds[1]}`, { exact: true }),
   });
   await expect(redriveRow).toBeVisible();
+  await expect(redriveRow).toContainText("feed.regenerate");
+  await expect(redriveRow).toContainText("/~websub-fixture-1/feed.rss");
   await redriveRow.locator('input[type="checkbox"]').check();
-  await click(page, '[data-test="websub-redrive-regeneration"]');
-  await expect(regeneration.locator("p.success")).toContainText(
-    "Selected dead-letter events queued for redrive.",
+  await click(page, redrive);
+  await expect(deadLetters.locator("p.success")).toContainText(
+    "Selected dead-letter jobs queued for redrive.",
   );
-  await expect(regeneration.locator("tbody tr")).toHaveCount(50);
-  await expect(
-    regeneration.locator('[data-test="websub-redrive-regeneration"]'),
-  ).toBeDisabled();
+  await expect(deadLetters.locator("tbody tr")).toHaveCount(50);
+  await expect(deadLetters.locator(redrive)).toBeDisabled();
 
-  const staleRow = publication.locator("tbody tr").filter({
-    has: page.getByText(String(publicationIds[0]), { exact: true }),
+  const staleRow = deadLetters.locator("tbody tr").filter({
+    has: page.getByLabel(`Select job ${publicationIds[0]}`, { exact: true }),
   });
   await staleRow.locator('input[type="checkbox"]').check();
+  await expect(deadLetters.locator(redrive)).toBeEnabled();
   await redriveDeadLettersViaCli([String(publicationIds[0])]);
-  await click(page, '[data-test="websub-redrive-publication"]');
-  await expect(publication.locator("p.error")).toContainText(
-    "one or more selected events are no longer dead-lettered",
+  await click(page, redrive);
+  await expect(deadLetters.locator("p.error")).toContainText(
+    "one or more jobs are absent, expired, not dead-lettered, or have newer work under the same key",
   );
 });
 

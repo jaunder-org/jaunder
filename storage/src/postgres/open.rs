@@ -117,9 +117,7 @@ mod tests {
     // reason: Postgres-only by nature, not by omission — `SQLite` has no array type,
     // so there is no parity behaviour to match. Per ADR-0053 a dialect feature with no
     // generic home lives with its dialect code. #891: a slice of a `StrNewtype` binds
-    // as a `TEXT[]`, so a typed call site needs no strip. `feed_events` proves the
-    // `i64` case (its `= ANY($n)` binds are the only ones in `storage/`); this is the
-    // `String` one, so both halves of the bridge's array support are covered.
+    // as a `TEXT[]`, so a typed call site needs no strip.
     #[apply(postgres_only)]
     #[tokio::test]
     async fn str_newtype_slices_bind_as_a_postgres_array(#[case] backend: Backend) {

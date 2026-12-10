@@ -17,8 +17,8 @@ use host::{
     retention::{CleanupResult, Domain},
 };
 use storage::{
-    EmailVerificationStorage, FeedEventStorage, InviteStorage, PasskeyStorage,
-    PasswordResetStorage, SessionStorage, WriteScope, job_queue::DeadLetterQueue,
+    EmailVerificationStorage, InviteStorage, PasskeyStorage, PasswordResetStorage, SessionStorage,
+    WriteScope, job_queue::DeadLetterQueue,
 };
 use tokio::time::Instant;
 
@@ -32,7 +32,6 @@ pub(crate) struct DatabaseMaintenance {
     invites: Arc<dyn InviteStorage>,
     email_verifications: Arc<dyn EmailVerificationStorage>,
     password_resets: Arc<dyn PasswordResetStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
     passkeys: Option<(Arc<dyn PasskeyStorage>, WriteScope)>,
     sessions: Option<Arc<dyn SessionStorage>>,
     dead_letter_queue: Option<(Arc<dyn DeadLetterQueue>, WriteScope)>,
@@ -43,13 +42,11 @@ impl DatabaseMaintenance {
         invites: Arc<dyn InviteStorage>,
         email_verifications: Arc<dyn EmailVerificationStorage>,
         password_resets: Arc<dyn PasswordResetStorage>,
-        feed_events: Arc<dyn FeedEventStorage>,
     ) -> Self {
         Self {
             invites,
             email_verifications,
             password_resets,
-            feed_events,
             passkeys: None,
             sessions: None,
             dead_letter_queue: None,
@@ -97,10 +94,6 @@ impl DatabaseMaintenance {
         report_cleanup(
             Domain::PasswordResets,
             self.password_resets.prune_password_resets(now).await,
-        );
-        report_cleanup(
-            Domain::FeedEvents,
-            self.feed_events.prune_terminal_events(now).await,
         );
         if let Some(sessions) = &self.sessions {
             // Database diagnostics can contain tokens or row values. Report only
@@ -255,8 +248,8 @@ mod tests {
     use sqlx::Error as SqlxError;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use storage::{
-        FeedEventError, MockEmailVerificationStorage, MockFeedEventStorage, MockInviteStorage,
-        MockPasskeyStorage, MockPasswordResetStorage, MockSessionStorage, PerformCreationError,
+        MockEmailVerificationStorage, MockInviteStorage, MockPasskeyStorage,
+        MockPasswordResetStorage, MockSessionStorage, PerformCreationError,
         PostBookkeepingExpectation, PostCreation, PostFormat,
         job_queue::FailureClass,
         perform_post_creation_at,
@@ -271,13 +264,11 @@ mod tests {
         invites: MockInviteStorage,
         email_verifications: MockEmailVerificationStorage,
         password_resets: MockPasswordResetStorage,
-        feed_events: MockFeedEventStorage,
     ) -> DatabaseMaintenance {
         DatabaseMaintenance::new(
             Arc::new(invites),
             Arc::new(email_verifications),
             Arc::new(password_resets),
-            Arc::new(feed_events),
         )
     }
 
@@ -297,7 +288,7 @@ mod tests {
                 &env.write_scope(),
                 &env.media_content_locks(),
                 Arc::clone(&posts),
-                env.feed_events(),
+                env.jobs(),
                 created_at,
                 PostCreation {
                     timezone: common::time::PublicationTimezone::utc(),
@@ -331,7 +322,6 @@ mod tests {
             env.invites(),
             env.email_verifications(),
             env.password_resets(),
-            env.feed_events(),
         )
         .with_passkeys(env.passkeys(), env.write_scope())
         .run_at("2030-08-31T12:00:00Z".parse().expect("maintenance instant"))
@@ -341,7 +331,7 @@ mod tests {
             &env.write_scope(),
             &env.media_content_locks(),
             Arc::clone(&posts),
-            env.feed_events(),
+            env.jobs(),
             "2030-08-31T12:00:00Z".parse().expect("replay instant"),
             PostCreation {
                 timezone: common::time::PublicationTimezone::utc(),
@@ -470,7 +460,7 @@ mod tests {
         let (guard, output) = trace_capture();
         let now = "2026-11-08T12:00:00Z".parse().unwrap();
         let stores = successful_stores(now);
-        maintenance(stores.0, stores.1, stores.2, stores.3)
+        maintenance(stores.0, stores.1, stores.2)
             .with_job_queue(env.job_queue(), env.write_scope())
             .run_at(now)
             .await;
@@ -494,7 +484,7 @@ mod tests {
         fail_job_writes(&env, JobWrite::Delete).await;
         let now = "2026-11-30T12:00:00Z".parse().unwrap();
         let stores = successful_stores(now);
-        let service = maintenance(stores.0, stores.1, stores.2, stores.3)
+        let service = maintenance(stores.0, stores.1, stores.2)
             .with_job_queue(env.job_queue(), env.write_scope());
         let (guard, output) = trace_capture();
         service.run_at(now).await;
@@ -502,7 +492,7 @@ mod tests {
         let trace = trace_text(&output);
         assert!(trace.contains("job cleanup failed"), "{trace}");
         assert!(
-            trace.contains(r#""retention.domain":"feed_events","pruned":5"#),
+            trace.contains(r#""retention.domain":"password_resets","pruned":4"#),
             "{trace}"
         );
         assert!(!trace.contains("secret payload"), "{trace}");
@@ -525,15 +515,10 @@ mod tests {
             })
             .times(1)
             .returning(|_, _, _| Box::pin(async { Ok(3) }));
-        DatabaseMaintenance::new(
-            Arc::new(stores.0),
-            Arc::new(stores.1),
-            Arc::new(stores.2),
-            Arc::new(stores.3),
-        )
-        .with_passkeys(Arc::new(passkeys), mock_write_scope())
-        .run_at(now)
-        .await;
+        DatabaseMaintenance::new(Arc::new(stores.0), Arc::new(stores.1), Arc::new(stores.2))
+            .with_passkeys(Arc::new(passkeys), mock_write_scope())
+            .run_at(now)
+            .await;
     }
 
     #[apply(backends)]
@@ -593,7 +578,7 @@ mod tests {
             .expect_prune_ceremonies()
             .times(2)
             .returning(|_, _, _| Box::pin(async { Ok(0) }));
-        let service = maintenance(stores.0, stores.1, stores.2, stores.3)
+        let service = maintenance(stores.0, stores.1, stores.2)
             .with_sessions(env.sessions())
             .with_passkeys(Arc::new(passkeys), mock_write_scope());
         service.run_at(now).await;
@@ -642,7 +627,7 @@ mod tests {
             .expect_prune_ceremonies()
             .times(2)
             .returning(|_, _, _| Box::pin(async { Ok(0) }));
-        let service = maintenance(stores.0, stores.1, stores.2, stores.3)
+        let service = maintenance(stores.0, stores.1, stores.2)
             .with_sessions(Arc::new(sessions))
             .with_passkeys(Arc::new(passkeys), mock_write_scope());
         let (guard, output) = trace_capture();
@@ -665,7 +650,6 @@ mod tests {
         MockInviteStorage,
         MockEmailVerificationStorage,
         MockPasswordResetStorage,
-        MockFeedEventStorage,
     ) {
         let mut invites = MockInviteStorage::new();
         invites
@@ -682,12 +666,7 @@ mod tests {
             .expect_prune_password_resets()
             .withf(move |actual| *actual == expected_now)
             .returning(|_| Ok(4));
-        let mut feed_events = MockFeedEventStorage::new();
-        feed_events
-            .expect_prune_terminal_events()
-            .withf(move |actual| *actual == expected_now)
-            .returning(|_| Ok(5));
-        (invites, email_verifications, password_resets, feed_events)
+        (invites, email_verifications, password_resets)
     }
 
     // guard:no-backend — storage mocks verify composition-root time and isolation.
@@ -695,9 +674,7 @@ mod tests {
     async fn run_at_freezes_one_instant_for_every_domain() {
         let now: UtcInstant = "2026-08-31T12:00:00Z".parse().expect("fixed instant");
         let stores = successful_stores(now);
-        maintenance(stores.0, stores.1, stores.2, stores.3)
-            .run_at(now)
-            .await;
+        maintenance(stores.0, stores.1, stores.2).run_at(now).await;
     }
 
     // guard:no-backend — storage mocks prove later domains survive an earlier failure.
@@ -722,12 +699,6 @@ mod tests {
             .withf(move |actual| *actual == now)
             .times(1)
             .returning(|_| Err(SqlxError::PoolClosed));
-        let mut feed_events = MockFeedEventStorage::new();
-        feed_events
-            .expect_prune_terminal_events()
-            .withf(move |actual| *actual == now)
-            .times(1)
-            .returning(|_| Err(FeedEventError::Db(SqlxError::PoolClosed)));
 
         let mut sessions = MockSessionStorage::new();
         sessions
@@ -735,7 +706,7 @@ mod tests {
             .withf(move |actual| *actual == now)
             .times(1)
             .returning(|_| Ok(1));
-        maintenance(invites, email_verifications, password_resets, feed_events)
+        maintenance(invites, email_verifications, password_resets)
             .with_sessions(Arc::new(sessions))
             .run_at(now)
             .await;
@@ -763,12 +734,7 @@ mod tests {
             .expect_prune_password_resets()
             .times(2)
             .returning(|_| Ok(0));
-        let mut feed_events = MockFeedEventStorage::new();
-        feed_events
-            .expect_prune_terminal_events()
-            .times(2)
-            .returning(|_| Ok(0));
-        let maintenance = maintenance(invites, email_verifications, password_resets, feed_events);
+        let maintenance = maintenance(invites, email_verifications, password_resets);
 
         let first: UtcInstant = "2026-08-31T12:00:00Z".parse().expect("first instant");
         let second: UtcInstant = "2026-09-01T12:00:00Z".parse().expect("second instant");
@@ -796,13 +762,8 @@ mod tests {
             .expect_prune_password_resets()
             .times(1)
             .returning(|_| Err(SqlxError::PoolClosed));
-        let mut feed_events = MockFeedEventStorage::new();
-        feed_events
-            .expect_prune_terminal_events()
-            .times(1)
-            .returning(|_| Err(FeedEventError::Db(SqlxError::PoolClosed)));
 
-        let worker = maintenance(invites, email_verifications, password_resets, feed_events)
+        let worker = maintenance(invites, email_verifications, password_resets)
             .start(Duration::from_mins(1))
             .await
             .expect("cleanup failures must not fail worker startup");
@@ -827,12 +788,8 @@ mod tests {
         password_resets
             .expect_prune_password_resets()
             .returning(|_| Ok(0));
-        let mut feed_events = MockFeedEventStorage::new();
-        feed_events
-            .expect_prune_terminal_events()
-            .returning(|_| Ok(0));
 
-        let worker = maintenance(invites, email_verifications, password_resets, feed_events)
+        let worker = maintenance(invites, email_verifications, password_resets)
             .start(DATABASE_MAINTENANCE_INTERVAL)
             .await
             .expect("start maintenance worker");
@@ -854,7 +811,6 @@ mod tests {
             MockInviteStorage::new(),
             MockEmailVerificationStorage::new(),
             MockPasswordResetStorage::new(),
-            MockFeedEventStorage::new(),
         )
         .start(Duration::ZERO)
         .await
@@ -911,7 +867,7 @@ mod tests {
         let (guard, output) = trace_capture();
 
         report_cleanup(
-            Domain::FeedEvents,
+            Domain::PasswordResets,
             Err::<u64, _>(std::io::Error::other("cleanup storage unavailable")),
         );
 

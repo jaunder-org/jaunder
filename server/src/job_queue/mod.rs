@@ -5,10 +5,12 @@
 //! open. The runner then completes the job in a transaction of its own. Delivery
 //! is at-least-once: a job whose completion does not commit performs again.
 
+pub mod feed;
 pub mod mail;
 
 mod handler;
-pub use handler::Handler;
+pub use handler::{Backoffs, Handler};
 
 mod runner;
+pub(crate) use runner::LEASE;
 pub use runner::{JobRunner, JobRunnerGuard, POLL_INTERVAL, Registration};

@@ -33,7 +33,7 @@ async fn update_with_stale_if_match_returns_412(#[case] backend: Backend) {
         .seed_post()
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -77,7 +77,7 @@ async fn stale_org_synced_returns_412_despite_matching_if_match_without_mutation
         .body(parse_post_body("Original body"))
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -136,7 +136,7 @@ async fn matching_org_id_and_synced_bookkeeping_updates_member(#[case] backend: 
         .seed_post()
         .seed(
             std::sync::Arc::clone(&env.posts()),
-            std::sync::Arc::clone(&env.feed_events()),
+            std::sync::Arc::clone(&env.jobs()),
             env.write_scope(),
         )
         .await;
@@ -461,7 +461,7 @@ async fn canonical_slug_repair_invalidates_the_prior_etag(#[case] backend: Backe
     .await;
     let post = session
         .seed_post()
-        .seed(env.posts(), env.feed_events(), env.write_scope())
+        .seed(env.posts(), env.jobs(), env.write_scope())
         .await;
     let member = format!("posts/{}", post.post_id);
     let before = make_app!(&env, base)

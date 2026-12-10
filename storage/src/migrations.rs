@@ -36,6 +36,7 @@ struct FixturePageCount(i64);
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::{
         EnforcementFixtureName, FixturePageCount, InstantFixtureIdentity, NativeInstantHex,
@@ -64,6 +65,13 @@ mod tests {
     use sqlx::{PgPool, SqlitePool};
     use tempfile::TempDir;
 
+    /// The migration that creates the job queue.
+    const JOB_QUEUE_MIGRATION: i64 = 55;
+
+    /// Counts the feed regenerations a rebuild of rendered Posts enqueued.
+    const FEED_REGENERATIONS: &str =
+        "SELECT COUNT(*) FROM job_queue WHERE kind = 'feed.regenerate'";
+
     const SELECTED_INSTANT_FIXTURE_COLUMNS: &[(&str, &[&str])] = &[
         (
             "posts",
@@ -88,17 +96,6 @@ mod tests {
         ("password_resets", &["created_at", "expires_at", "used_at"]),
         ("media", &["created_at"]),
         ("idempotency_keys", &["created_at"]),
-        (
-            "feed_events",
-            &[
-                "next_attempt_at",
-                "claimed_at",
-                "terminal_at",
-                "created_at",
-                "regenerated_at",
-                "pinged_at",
-            ],
-        ),
         (
             "feed_cache",
             &["representation_modified_at", "generated_at"],
@@ -294,13 +291,7 @@ mod tests {
                 1
             )
         );
-        assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
-            6
-        );
+        assert_eq!(db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(), 6);
         assert_eq!(
             db.pool
                 .scalar_i64("SELECT COUNT(*) FROM pending_code_migrations")
@@ -310,8 +301,8 @@ mod tests {
         );
         let factory = match &db.pool {
             CloseablePool::Sqlite(pool) => {
-                assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM feed_events WHERE length(created_at) = 30 AND length(next_attempt_at) = 30").await.unwrap(), 6);
-                assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'canonical_instants_v1_*'").await.unwrap(), 26);
+                assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM job_queue WHERE kind = 'feed.regenerate' AND length(created_at) = 30 AND length(next_attempt_at) = 30").await.unwrap(), 6);
+                assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'canonical_instants_v1_*'").await.unwrap(), 24);
                 assert_eq!(
                     db.pool
                         .string_quintuples(
@@ -330,7 +321,7 @@ mod tests {
                 crate::StorageFactory::sqlite(pool.clone())
             }
             CloseablePool::Postgres(pool) => {
-                assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM pg_constraint WHERE conname LIKE 'canonical_instants_v1_%'").await.unwrap(), 13);
+                assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM pg_constraint WHERE conname LIKE 'canonical_instants_v1_%'").await.unwrap(), 12);
                 crate::StorageFactory::postgres(pool.clone())
             }
         };
@@ -404,7 +395,7 @@ mod tests {
         if matches!(backend, Backend::Sqlite) {
             assert!(
                 db.pool
-                    .execute("INSERT INTO feed_events (feed_url) VALUES ('/feed.atom')")
+                    .execute("INSERT INTO posts (user_id, slug, body, format, rendered_html) SELECT user_id, 'raw-default', 'body', 'markdown', '<p>body</p>' FROM users WHERE username = 'raw-instants'")
                     .await
                     .is_err(),
                 "incompatible historical defaults must reject raw omission"
@@ -652,7 +643,6 @@ mod tests {
             "password_resets",
             "media",
             "idempotency_keys",
-            "feed_events",
             "feed_cache",
             "passkey_credentials",
             "passkey_registration_ceremonies",
@@ -718,7 +708,7 @@ mod tests {
             Backend::Postgres => postgres_cell,
         };
         let sql = format!(
-            "INSERT INTO feed_events (feed_url, next_attempt_at, created_at) VALUES ('/feed.atom', '2005-01-02T01:59:00Z', {cell})"
+            "INSERT INTO feed_cache (feed_url, body, etag, content_type, representation_modified_at, generated_at, semantic_fingerprint) VALUES ('/feed.atom', 'stale', 'old-etag', 'application/atom+xml', '2005-01-02T01:59:00Z', {cell}, 'old-fingerprint')"
         );
         crate::with_closeable_pool!(&db.pool, pool, {
             sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -733,10 +723,10 @@ mod tests {
             .expect_err("invalid legacy cell must block normalization");
         let diagnostic = error.to_string();
         db.reopen_durability_pool().await;
-        assert!(diagnostic.contains("feed_events"), "{diagnostic}");
+        assert!(diagnostic.contains("feed_cache"), "{diagnostic}");
         if matches!(backend, Backend::Sqlite) {
             assert!(
-                diagnostic.contains("created_at") && diagnostic.contains("rowid=1"),
+                diagnostic.contains("generated_at") && diagnostic.contains("rowid=1"),
                 "{diagnostic}"
             );
             assert_eq!(
@@ -756,7 +746,7 @@ mod tests {
         }
         assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM pending_code_migrations WHERE operation = 'normalize_comparable_instants_v1'").await.unwrap(), 1);
         db.pool
-            .execute("UPDATE feed_events SET created_at = '2005-01-02T01:59:00Z'")
+            .execute("UPDATE feed_cache SET generated_at = '2005-01-02T01:59:00Z'")
             .await
             .unwrap();
         db.drain_pending_code_migrations().await;
@@ -909,10 +899,6 @@ mod tests {
                             "invites" | "email_verifications" | "password_resets",
                             "used_at"
                         )
-                        | (
-                            "feed_events",
-                            "claimed_at" | "terminal_at" | "regenerated_at" | "pinged_at"
-                        )
                         | ("passkey_credentials", "last_used_at")
                         | (
                             "passkey_registration_ceremonies" | "passkey_authentication_ceremonies",
@@ -932,9 +918,7 @@ mod tests {
                     }
                     "media" => ("CAST(user_id AS TEXT)", "1", "2"),
                     "idempotency_keys" => ("key", "population", "population-null"),
-                    "feed_events" | "feed_cache" => {
-                        ("feed_url", "/feed.atom", "/~population-null/feed.atom")
-                    }
+                    "feed_cache" => ("feed_url", "/feed.atom", "/~population-null/feed.atom"),
                     "passkey_credentials" => ("credential_id", "population", "population-null"),
                     "passkey_registration_ceremonies" | "passkey_authentication_ceremonies" => {
                         ("handle_hash", "population", "population-null")
@@ -1726,72 +1710,6 @@ mod tests {
         }
     }
 
-    #[apply(backends)]
-    #[tokio::test]
-    async fn canonical_instants_upgraded_dead_letter_cursors_are_complete(
-        #[case] backend: Backend,
-    ) {
-        use crate::feed_events::FeedEventDeadLetterCursor;
-        use common::{ids::FeedEventId, pagination::PageSize};
-        use host::feed::FeedEventPhase;
-        let db = MigrationDatabase::new(backend).await;
-        db.migrate_to(53).await.unwrap();
-        let mut expected = Vec::new();
-        for phase in ["regeneration", "publication"] {
-            let mut ids = Vec::new();
-            for (index, time) in CURSOR_LEGACY_TIMES.iter().enumerate() {
-                let sql = format!(
-                    "INSERT INTO feed_events (feed_url, status, phase, terminal_at, next_attempt_at, created_at) VALUES ('/~cursor-{phase}-{index}/feed.atom', 'failed', '{phase}', '{time}', '{time}', '{time}') RETURNING id"
-                );
-                let id: FeedEventId = crate::with_closeable_pool!(&db.pool, pool, {
-                    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                        .fetch_one(pool)
-                        .await
-                        .unwrap()
-                });
-                ids.push(id);
-            }
-            ids.reverse();
-            expected.push(ids);
-        }
-        db.migrate_current().await.unwrap();
-        db.drain_pending_code_migrations().await;
-        let factory = match &db.pool {
-            CloseablePool::Sqlite(pool) => crate::StorageFactory::sqlite(pool.clone()),
-            CloseablePool::Postgres(pool) => crate::StorageFactory::postgres(pool.clone()),
-        };
-        for (phase, expected) in [FeedEventPhase::Regeneration, FeedEventPhase::Publication]
-            .into_iter()
-            .zip(expected)
-        {
-            for size in [1, 2] {
-                let mut cursor = None;
-                let mut actual = Vec::new();
-                loop {
-                    let page = factory
-                        .feed_events()
-                        .dead_letters(phase, cursor, PageSize::try_from(size).unwrap())
-                        .await
-                        .unwrap();
-                    if page.events.is_empty() {
-                        break;
-                    }
-                    assert!(
-                        actual.len() < expected.len(),
-                        "dead-letter cursor must terminate"
-                    );
-                    let last = page.events.last().unwrap();
-                    cursor = Some(FeedEventDeadLetterCursor {
-                        terminal_at: last.terminal_at,
-                        id: last.id,
-                    });
-                    actual.extend(page.events.iter().map(|event| event.id));
-                }
-                assert_eq!(actual, expected, "{phase:?}, size {size}");
-            }
-        }
-    }
-
     fn migrator_through(source: &Migrator, version: i64) -> Migrator {
         Migrator {
             migrations: Cow::Owned(
@@ -1814,6 +1732,9 @@ mod tests {
         options: DbConnectOptions,
         pool: CloseablePool,
         normalization_expected: Option<NormalizationDurabilityExpected>,
+        /// Whether [`MigrationDatabase::create_job_queue`] made the queue that
+        /// a later migration creates.
+        early_job_queue: AtomicBool,
         _sqlite: Option<TempDir>,
         _postgres: Option<PostgresDbGuard>,
     }
@@ -1835,6 +1756,7 @@ mod tests {
                         options,
                         pool: CloseablePool::Sqlite(pool),
                         normalization_expected: None,
+                        early_job_queue: AtomicBool::new(false),
                         _sqlite: Some(base),
                         _postgres: None,
                     }
@@ -1854,6 +1776,7 @@ mod tests {
                         options,
                         pool: CloseablePool::Postgres(pool),
                         normalization_expected: None,
+                        early_job_queue: AtomicBool::new(false),
                         _sqlite: None,
                         _postgres: Some(guard),
                     }
@@ -1898,7 +1821,8 @@ mod tests {
         }
 
         async fn migrate_to(&self, version: i64) -> Result<(), MigrateError> {
-            match &self.pool {
+            let early_queue = self.stash_early_job_queue(version).await;
+            let migrated = match &self.pool {
                 CloseablePool::Sqlite(pool) => {
                     migrator_through(&SQLITE_MIGRATOR, version).run(pool).await
                 }
@@ -1907,13 +1831,80 @@ mod tests {
                         .run(pool)
                         .await
                 }
-            }
+            };
+            self.restore_early_job_queue(early_queue).await;
+            migrated
         }
         async fn migrate_current(&self) -> Result<(), MigrateError> {
-            match &self.pool {
+            let early_queue = self
+                .stash_early_job_queue(self.latest_migration_version())
+                .await;
+            let migrated = match &self.pool {
                 CloseablePool::Sqlite(pool) => SQLITE_MIGRATOR.run(pool).await,
                 CloseablePool::Postgres(pool) => POSTGRES_MIGRATOR.run(pool).await,
+            };
+            self.restore_early_job_queue(early_queue).await;
+            migrated
+        }
+
+        /// Moves an early job queue aside before migrating to `version`, if that
+        /// creates the queue, so that its migration finds none. Returns whether
+        /// it did.
+        async fn stash_early_job_queue(&self, version: i64) -> bool {
+            let early_queue = version >= JOB_QUEUE_MIGRATION
+                && self.early_job_queue.swap(false, Ordering::SeqCst);
+            if early_queue {
+                self.pool
+                    .execute("CREATE TABLE early_job_queue AS SELECT * FROM job_queue")
+                    .await
+                    .unwrap();
+                self.pool.execute("DROP TABLE job_queue").await.unwrap();
             }
+            early_queue
+        }
+
+        /// Carries the jobs a test enqueued on an early queue over to the one
+        /// the migrations created.
+        async fn restore_early_job_queue(&self, early_queue: bool) {
+            if !early_queue {
+                return;
+            }
+            self.pool
+                .execute(
+                    "INSERT INTO job_queue (kind, payload_version, payload, job_key, status, \
+                     attempts, claims, next_attempt_at, claimed_at, expires_at, failure, \
+                     diagnostic, terminal_at, created_at) \
+                     SELECT kind, payload_version, payload, job_key, status, attempts, claims, \
+                     next_attempt_at, claimed_at, expires_at, failure, diagnostic, terminal_at, \
+                     created_at FROM early_job_queue",
+                )
+                .await
+                .unwrap();
+            self.pool
+                .execute("DROP TABLE early_job_queue")
+                .await
+                .unwrap();
+        }
+
+        /// Creates the job queue, without recording its migration, under a
+        /// historical schema. A real open drains code migrations only after
+        /// every SQL migration (ADR-0226), so the rebuild a test drains here
+        /// finds the queue it enqueues feed regenerations on, as it would then.
+        async fn create_job_queue(&self) {
+            self.early_job_queue.store(true, Ordering::SeqCst);
+            // Chosen before the pool macro, which expands its body once per
+            // backend, so each backend runs only its own arm.
+            let sql = match &self.pool {
+                CloseablePool::Sqlite(_) => {
+                    include_str!("../migrations/sqlite/0055_create_job_queue.sql")
+                }
+                CloseablePool::Postgres(_) => {
+                    include_str!("../migrations/postgres/0055_create_job_queue.sql")
+                }
+            };
+            crate::with_closeable_pool!(&self.pool, pool, {
+                sqlx::raw_sql(sql).execute(pool).await.unwrap();
+            });
         }
 
         fn latest_migration_version(&self) -> i64 {
@@ -2155,9 +2146,6 @@ mod tests {
                     "INSERT INTO idempotency_keys (user_id, key, post_id, created_at) SELECT user_id, 'population', post_id, '{t}' FROM posts WHERE slug = 'population'"
                 ),
                 format!(
-                    "INSERT INTO feed_events (feed_url, next_attempt_at, claimed_at, created_at, regenerated_at) VALUES ('/feed.atom', '{t}', '{t}', '{t}', '{t}')"
-                ),
-                format!(
                     "INSERT INTO feed_cache (feed_url, body, etag, content_type, representation_modified_at, generated_at, semantic_fingerprint) VALUES ('/feed.atom', 'body', 'etag', 'application/atom+xml', '{t}', '{t}', 'fingerprint')"
                 ),
                 format!(
@@ -2205,11 +2193,6 @@ mod tests {
                 ("invites", &["used_at"], "code"),
                 ("email_verifications", &["used_at"], "token_hash"),
                 ("password_resets", &["used_at"], "token_hash"),
-                (
-                    "feed_events",
-                    &["claimed_at", "terminal_at", "regenerated_at", "pinged_at"],
-                    "feed_url",
-                ),
                 ("passkey_credentials", &["last_used_at"], "credential_id"),
                 (
                     "passkey_registration_ceremonies",
@@ -2227,15 +2210,6 @@ mod tests {
                     ("population", format!("'{t}'")),
                     ("population-null", "NULL".to_owned()),
                 ] {
-                    let identity = if *table == "feed_events" {
-                        if identity == "population" {
-                            "/feed.atom"
-                        } else {
-                            "/~population-null/feed.atom"
-                        }
-                    } else {
-                        identity
-                    };
                     let assignments = columns
                         .iter()
                         .map(|column| format!("{column} = {value}"))
@@ -2800,6 +2774,7 @@ main = putStrLn "hello"
                 .unwrap(),
             47
         );
+        db.create_job_queue().await;
         assert_eq!(
             db.pool
                 .string_quintuples("SELECT operation, '', '', '', '' FROM pending_code_migrations")
@@ -2871,10 +2846,7 @@ main = putStrLn "hello"
             0
         );
         assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
+            db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(),
             6,
             "only the public Org Post queues Site and User Feeds"
         );
@@ -2902,10 +2874,7 @@ main = putStrLn "hello"
             "the bounded checkpoint follows the offline rebuild"
         );
         assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
+            db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(),
             6,
             "unchanged projections must not enqueue duplicate events"
         );
@@ -3111,6 +3080,7 @@ main = putStrLn "hello"
         let etag_before = member_etag(&before[0]);
         db.migrate_to(50).await.unwrap();
         assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM pending_code_migrations WHERE operation = 'rebuild_rendered_posts'").await.unwrap(), 1);
+        db.create_job_queue().await;
         db.drain_pending_code_migrations().await;
         let after = db.pool.string_quintuples(AUTHORED).await.unwrap();
         let rendered = db.pool.string_quintuples(RENDERED).await.unwrap();
@@ -3141,10 +3111,7 @@ main = putStrLn "hello"
             0
         );
         assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
+            db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(),
             6,
             "only changed public Post invalidates Site and User feeds"
         );
@@ -3169,10 +3136,7 @@ main = putStrLn "hello"
         );
         assert_eq!(db.pool.string_quintuples(RENDERED).await.unwrap(), rendered);
         assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
+            db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(),
             6,
             "reopen does not duplicate feed events"
         );
@@ -3298,6 +3262,7 @@ module Main where
             "a repeated startup does not enqueue twice"
         );
 
+        db.create_job_queue().await;
         db.drain_pending_code_migrations().await;
         let after = db.pool.string_quintuples(snapshot).await.unwrap();
         for (old, new) in before.iter().zip(&after) {
@@ -3331,10 +3296,7 @@ module Main where
             "historical Revision stays immutable"
         );
         assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
+            db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(),
             6,
             "only the changed public Org Post schedules Site and User feed formats"
         );
@@ -3362,21 +3324,12 @@ module Main where
         );
         assert_eq!(db.pool.string_quintuples(snapshot).await.unwrap(), after);
         assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
+            db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(),
             6,
             "completed version-1 pass must not duplicate offline rebuild events"
         );
         factory.refresh_current_post_projections().await.unwrap();
-        assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
-            6
-        );
+        assert_eq!(db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(), 6);
     }
 
     #[apply(backends)]
@@ -3552,16 +3505,15 @@ module Main where
             0
         );
         assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
+            db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(),
             12,
             "only changed public Post affects site, User, and Tag feeds in three formats"
         );
         let paths = db
             .pool
-            .string_quintuples("SELECT feed_url, '', '', '', '' FROM feed_events ORDER BY feed_url")
+            .string_quintuples(
+                "SELECT job_key, '', '', '', '' FROM job_queue WHERE kind = 'feed.regenerate' ORDER BY job_key",
+            )
             .await
             .unwrap();
         assert!(
@@ -3585,10 +3537,7 @@ module Main where
             .unwrap();
         db.drain_pending_code_migrations().await;
         assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
+            db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(),
             12,
             "byte-identical repeat rebuild produces no publish work"
         );
@@ -3666,6 +3615,7 @@ module Main where
             "SELECT rendered_html, body, CAST(updated_at AS TEXT), '', '' FROM posts WHERE post_id = 505"
         ).await.unwrap();
         db.migrate_to(45).await.unwrap();
+        db.create_job_queue().await;
         match backend {
             Backend::Sqlite => db
                 .pool
@@ -3727,10 +3677,7 @@ module Main where
             "Media Record ownership is unchanged"
         );
         assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
+            db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(),
             0,
             "non-public derivative change does not create publish work"
         );
@@ -3814,6 +3761,7 @@ module Main where
             "SELECT rendered_html, body, CAST(updated_at AS TEXT), '', '' FROM posts WHERE post_id = 505"
         ).await.unwrap();
         db.migrate_to(48).await.unwrap();
+        db.create_job_queue().await;
         match backend {
             Backend::Sqlite => db.pool.execute(
                 "CREATE TRIGGER reject_note_rebuild_delete BEFORE DELETE ON pending_code_migrations
@@ -3845,13 +3793,7 @@ module Main where
         assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM post_media WHERE subject_kind = 'current' AND filename = 'old.jpg'").await.unwrap(), 1);
         assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM post_media WHERE subject_kind = 'current' AND filename = 'new.jpg'").await.unwrap(), 0);
         assert_eq!(db.pool.scalar_i64("SELECT COUNT(*) FROM feed_cache WHERE feed_url = '/feed.rss' AND etag = 'old-etag'").await.unwrap(), 1);
-        assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
-            0
-        );
+        assert_eq!(db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(), 0);
         assert_eq!(
             db.pool
                 .scalar_i64("SELECT COUNT(*) FROM pending_code_migrations")
@@ -3901,13 +3843,7 @@ module Main where
                 .unwrap(),
             0
         );
-        assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
-            6
-        );
+        assert_eq!(db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(), 6);
         assert_eq!(
             db.pool
                 .scalar_i64("SELECT COUNT(*) FROM pending_code_migrations")
@@ -3935,10 +3871,7 @@ module Main where
             .unwrap();
         db.drain_pending_code_migrations().await;
         assert_eq!(
-            db.pool
-                .scalar_i64("SELECT COUNT(*) FROM feed_events")
-                .await
-                .unwrap(),
+            db.pool.scalar_i64(FEED_REGENERATIONS).await.unwrap(),
             6,
             "repeat rebuild emits no duplicate events"
         );
@@ -5103,15 +5036,9 @@ module Main where
             .await
             .unwrap();
 
-        db.migrate_current().await.unwrap();
+        // The last schema that has the table.
+        db.migrate_to(56).await.unwrap();
 
-        assert_eq!(
-            db.pool
-                .scalar_i64("SELECT MAX(version) FROM _sqlx_migrations")
-                .await
-                .unwrap(),
-            db.latest_migration_version()
-        );
         assert_eq!(
             db.pool
                 .scalar_i64(
@@ -5222,7 +5149,8 @@ module Main where
              ('/regeneration.rss', 'failed', 4, 'regeneration error', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL, CURRENT_TIMESTAMP), \
              ('/publication.rss', 'failed', 5, 'publication error', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
         ).await.unwrap();
-        db.migrate_current().await.unwrap();
+        // The last schema that has the table.
+        db.migrate_to(56).await.unwrap();
 
         assert_eq!(
             db.pool
@@ -5348,6 +5276,81 @@ module Main where
         assert_eq!(
             index_count, 1,
             "admission's live-reference read must avoid scanning retained history"
+        );
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn migration_0057_invalidates_feeds_with_unfinished_events_and_drops_the_queue(
+        #[case] backend: Backend,
+    ) {
+        let db = MigrationDatabase::new(backend).await;
+        db.migrate_to(56).await.unwrap();
+        let at = "2026-12-02T00:00:00.000000000Z";
+        for path in [
+            "/feed.rss",
+            "/~claimed/feed.atom",
+            "/~done/feed.rss",
+            "/~failed/feed.rss",
+            "/~unrelated/feed.json",
+        ] {
+            let sql = format!(
+                "INSERT INTO feed_cache (feed_url, body, etag, content_type, representation_modified_at, generated_at, semantic_fingerprint) VALUES ('{path}', 'cached', 'etag', 'application/rss+xml', '{at}', '{at}', 'fingerprint')"
+            );
+            crate::with_closeable_pool!(&db.pool, pool, {
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            });
+        }
+        for (path, status) in [
+            ("/feed.rss", "pending"),
+            ("/~claimed/feed.atom", "claimed"),
+            ("/~done/feed.rss", "done"),
+            ("/~failed/feed.rss", "failed"),
+        ] {
+            let sql = format!(
+                "INSERT INTO feed_events (feed_url, status, next_attempt_at, created_at) VALUES ('{path}', '{status}', '{at}', '{at}')"
+            );
+            crate::with_closeable_pool!(&db.pool, pool, {
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            });
+        }
+
+        db.migrate_to(57).await.unwrap();
+
+        let kept = db
+            .pool
+            .string_quintuples("SELECT feed_url, '', '', '', '' FROM feed_cache ORDER BY feed_url")
+            .await
+            .unwrap();
+        assert_eq!(
+            kept.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            ["/~done/feed.rss", "/~unrelated/feed.json"],
+            "feeds with pending, claimed or dead-lettered events lose their cache, so they render again on read"
+        );
+        let remaining = match backend {
+            Backend::Sqlite => "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%feed_events%'",
+            Backend::Postgres => {
+                "SELECT (SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'feed_events') + (SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname LIKE '%feed_events%')"
+            }
+        };
+        assert_eq!(
+            db.pool.scalar_i64(remaining).await.unwrap(),
+            0,
+            "the table and its indexes are gone"
+        );
+        assert_eq!(
+            db.pool
+                .scalar_i64("SELECT COUNT(*) FROM job_queue")
+                .await
+                .unwrap(),
+            0,
+            "queued feed events are not converted into jobs"
         );
     }
 }

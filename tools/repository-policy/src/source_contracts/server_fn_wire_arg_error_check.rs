@@ -914,7 +914,6 @@ fn read_sources(root: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 const WORKSPACE_SOURCE_ROOTS: &[&str] = &[
-    "application/src",
     "client/src",
     "common/src",
     "csr/src",

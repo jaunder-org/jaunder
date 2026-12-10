@@ -10,8 +10,11 @@ use storage::{
     mail_jobs::InvitationMail,
 };
 
-use super::courier::{self, Courier};
-use crate::job_queue::Handler;
+use super::{
+    courier::{self, Courier},
+    schedule::BACKOFFS,
+};
+use crate::job_queue::{Backoffs, Handler};
 
 /// Handles [`InvitationMail`].
 pub struct InvitationHandler {
@@ -29,6 +32,7 @@ impl InvitationHandler {
 #[async_trait]
 impl Handler for InvitationHandler {
     type Job = InvitationMail;
+    const SCHEDULE: Backoffs = BACKOFFS;
 
     async fn perform(&self, job: &InvitationMail, _attempt: JobAttempts) -> Result<(), Failure> {
         match self.invites.precheck_invite(&job.code).await {

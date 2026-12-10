@@ -1,6 +1,6 @@
 # ADR-0284: Put application decisions in a host-only core crate
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-11-29
 - Issue: [#2217](https://github.com/jaunder-org/jaunder/issues/2217)
 
@@ -60,3 +60,7 @@ mapping between storage records and a module's inputs is code to maintain, and a
 new field a decision needs is added in both places. A workspace crate is added
 to every build and gate. If the milestone rejects the boundary, the crate is
 removed and a later ADR supersedes this one.
+
+_Superseded by #2259:_ as of 2026-12-09, the crate was withdrawn once it was
+empty, without deciding the server's decision/effect shape
+([empty application crate withdrawal](drafts/withdraw-the-empty-application-crate.md)).

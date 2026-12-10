@@ -110,6 +110,16 @@ rebuild. The service stops gracefully and the new build migrates the database as
 it starts. A manual deployment replaces the binary and restarts it through its
 service manager. Neither path has a separate migration step.
 
+Syndication Feed regeneration and WebSub publication run as background jobs.
+Upgrading across migration 0057 drops the old `feed_events` table without
+converting its rows. Before it does, it deletes the cached copy of every feed
+that still had unfinished or dead-lettered work there, so that feed renders
+again on its next read, without a ping. The WebSub page (`/admin/websub`) lists
+feed dead letters with their kind and feed path, and redrives them. From the
+command line, `jaunder job-queue dead-letters list --kind feed.regenerate` (or
+`--kind feed.publish`) and `jaunder job-queue dead-letters redrive <id>…` do the
+same, without the feed path.
+
 ## Backup
 
 A backup holds the database and Media, not the stack's telemetry stores
@@ -158,7 +168,9 @@ version as the build doing the restore
 ([ADR-0174](adr/0174-backup-format-and-schema-compatibility.md)). A backup can
 move between SQLite and PostgreSQL, but not across a schema change: restore it
 with a build at the same schema version, such as the one that wrote it, then
-upgrade. A rejected restore is a rejection, not a recovery.
+upgrade. A backup from before migration 0057 is therefore restored with the
+release that wrote it, then upgraded as above. A rejected restore is a
+rejection, not a recovery.
 
 ## Limits
 

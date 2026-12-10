@@ -151,7 +151,7 @@ async fn web_update_preserves_separately_supplied_non_org_title(#[case] backend:
             &env.write_scope(),
             &env.media_content_locks(),
             env.posts(),
-            env.feed_events(),
+            env.jobs(),
             &fixture_post_media_ownership(),
             PostUpdate {
                 timezone: None,

@@ -13,7 +13,6 @@
 /// carries `tools/`, which the workspace run does not reach — scanning it there
 /// would manufacture `NotRun` violations for fences no reconciled run covers.
 pub const WORKSPACE: &[&str] = &[
-    "application",
     "client",
     "common",
     "csr",

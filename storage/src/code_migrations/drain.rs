@@ -45,6 +45,7 @@ async fn pause_commit(after_commit: bool) {
 
 use super::types::{CodeMigrationOperation, CodeMigrationQueueId};
 use super::{media_references, rendered_posts};
+use crate::job_queue::{JobDialect, StoredJobKey};
 use crate::posts::models::RenderedHtml;
 use crate::sql::QueryStorageExt;
 use crate::{PostDialect, helpers};
@@ -88,7 +89,7 @@ pub(crate) async fn drain_pending<DB>(
     authorize: &(dyn Fn() -> sqlx::Result<()> + Sync),
 ) -> sqlx::Result<()>
 where
-    DB: CodeMigrationDialect,
+    DB: CodeMigrationDialect + JobDialect,
     for<'r> (CodeMigrationQueueId, CodeMigrationOperation): FromRow<'r, DB::Row>,
     for<'q> CodeMigrationQueueId: Encode<'q, DB> + Type<DB>,
     (PostId, RenderedHtml): for<'r> FromRow<'r, DB::Row>,
@@ -103,6 +104,9 @@ where
     for<'q> UtcInstant: Encode<'q, DB> + Type<DB>,
     usize: sqlx::ColumnIndex<DB::Row>,
     for<'q> i64: Encode<'q, DB> + Type<DB>,
+    for<'q> i32: Encode<'q, DB> + Type<DB>,
+    for<'q> Option<StoredJobKey>: Encode<'q, DB>,
+    for<'q> Option<UtcInstant>: Encode<'q, DB>,
     String: Type<DB>,
     for<'q> String: Encode<'q, DB>,
     for<'q> &'q str: Encode<'q, DB> + Type<DB>,

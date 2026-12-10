@@ -30,7 +30,7 @@ use axum::{
 use storage::job_queue::{FailureClass, Job, NewJob};
 use storage::test_support::WholeJobQueue;
 use storage::test_support::{
-    SeedRawPost, bury, confirmed_for, fp, job_selection, passkey_credential_fixture,
+    SeedRawPost, bury, confirmed_for, job_selection, passkey_credential_fixture,
     seed_local_subscription,
 };
 use storage::{
@@ -387,14 +387,7 @@ pub async fn populate_backup_fixture(args: &StorageArgs) -> BackupFixtureIds {
         &password,
     )
     .await;
-    seed_side_tables(
-        factory.user_config(),
-        factory.media(),
-        factory.feed_events(),
-        write_scope,
-        author,
-    )
-    .await;
+    seed_side_tables(factory.user_config(), factory.media(), write_scope, author).await;
     seed_backup_jobs(factory.whole_job_queue(), factory.write_scope()).await;
     let system = install_system_backup_fixture(&factory, args).await;
     std::fs::write(args.storage_path.join("media").join("avatar.txt"), "media")
@@ -876,12 +869,10 @@ async fn seed_named_audience_post(
     (viewer, audience, subscription, named_post)
 }
 
-/// Seeds the side tables: a `user_config` row, a media-table row, and a
-/// `feed_events` row.
+/// Seeds the side tables: a `user_config` row and a media-table row.
 async fn seed_side_tables(
     user_config: Arc<dyn storage::UserConfigStorage>,
     media: Arc<dyn storage::MediaStorage>,
-    feed_events: Arc<dyn storage::FeedEventStorage>,
     write_scope: storage::WriteScope,
     author: UserId,
 ) {
@@ -925,16 +916,6 @@ async fn seed_side_tables(
             .await
             .expect("create media row"),
         "backup fixture media",
-    );
-    let feed_path = fp("/feed.rss");
-    confirmed_for(
-        write_scope
-            .run(move |transaction| {
-                Box::pin(async move { feed_events.enqueue(transaction, &feed_path).await })
-            })
-            .await
-            .expect("enqueue feed event"),
-        "backup fixture feed event",
     );
 }
 
@@ -1309,7 +1290,7 @@ async fn assert_restored_side_tables(
     args: &StorageArgs,
     ids: &BackupFixtureIds,
 ) {
-    // The side tables (`user_config`, media, `feed_events`) survived the round trip.
+    // The side tables (`user_config`, media) survived the round trip.
     assert_eq!(
         user_config
             .get(ids.author, UserConfigKey::DefaultPostFormat)

@@ -20,8 +20,8 @@ use {
     leptos::prelude::*,
     std::sync::Arc,
     storage::{
-        FeedEventStorage, PostStorage, ProfileUpdate, SiteConfigStorage, UserConfigStorage,
-        UserStorage, WriteScope,
+        PostStorage, ProfileUpdate, SiteConfigStorage, UserConfigStorage, UserStorage, WriteScope,
+        job_queue::JobQueue,
     },
 };
 
@@ -75,16 +75,16 @@ pub async fn update(
     let users = expect_context::<Arc<dyn UserStorage>>();
     let write_scope = expect_context::<WriteScope>();
     let posts = expect_context::<Arc<dyn PostStorage>>();
-    let feed_events = expect_context::<Arc<dyn FeedEventStorage>>();
+    let jobs = expect_context::<Arc<dyn JobQueue>>();
     let now = UtcInstant::now();
     write_scope
         .run(|transaction| {
             Box::pin(async move {
-                storage::update_profile_with_feed_events(
+                storage::update_profile_with_feed_regenerations(
                     transaction,
                     users.as_ref(),
                     posts.as_ref(),
-                    feed_events.as_ref(),
+                    jobs.as_ref(),
                     auth.user_id,
                     &ProfileUpdate {
                         display_name: display_name.as_ref(),
@@ -165,17 +165,17 @@ pub async fn set_content_license(license: ContentLicense) -> WebResult<MutationO
     let users = expect_context::<Arc<dyn UserStorage>>();
     let write_scope = expect_context::<WriteScope>();
     let posts = expect_context::<Arc<dyn PostStorage>>();
-    let feed_events = expect_context::<Arc<dyn FeedEventStorage>>();
+    let jobs = expect_context::<Arc<dyn JobQueue>>();
     let now = UtcInstant::now();
     write_scope
         .run(|transaction| {
             Box::pin(async move {
-                storage::update_content_license_with_feed_events(
+                storage::update_content_license_with_feed_regenerations(
                     transaction,
                     users.as_ref(),
                     config.as_ref(),
                     posts.as_ref(),
-                    feed_events.as_ref(),
+                    jobs.as_ref(),
                     storage::ContentLicenseUpdate {
                         user_id: auth.user_id,
                         license,

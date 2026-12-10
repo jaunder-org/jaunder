@@ -79,3 +79,13 @@ failed read from leaving a row claimed.
 The declaration model remains an incomplete static model by design. Its safe
 failure direction is loud rejection of a legitimate new declaration form; the
 macro audit names that omission instead of silently approving a primitive.
+
+## Addendum (2026-12-09): the feed-event claim was removed (#2259)
+
+Feed work moved onto the
+[durable job queue](0286-durable-job-queue-in-the-application-database.md), and
+migration 0057 dropped `feed_events`. The feed-event claim, which had been this
+decision's worked example of the typed intermediate-row pattern, was removed
+with its purge path. The pattern and the gate's rules did not change. Current
+state:
+[Domain types and invariants](../ARCHITECTURE.md#domain-types-and-invariants).

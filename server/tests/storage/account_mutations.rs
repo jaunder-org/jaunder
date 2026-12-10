@@ -9,62 +9,12 @@ use jiff::{Timestamp, ToSpan};
 use rstest::*;
 use rstest_reuse::*;
 use storage::test_support::{Backend, SeedRawPost, SeedUser, backends, confirmed_for};
-use storage::{FeedEventError, MockFeedEventStorage, ProfileUpdate};
+use storage::{
+    ProfileUpdate,
+    job_queue::{JobError, MockJobQueue},
+};
 
-async fn clear_feed_events(env: &storage::test_support::TestEnv) {
-    let events = env.feed_events();
-    let claimed = confirmed_for(
-        env.write_scope()
-            .run(move |transaction| {
-                Box::pin(async move {
-                    events
-                        .claim_pending_batch(transaction, 100, std::time::Duration::from_mins(1))
-                        .await
-                })
-            })
-            .await
-            .expect("claim fixture events"),
-        "claim fixture events",
-    );
-    if claimed.is_empty() {
-        return;
-    }
-    let ids = claimed
-        .into_iter()
-        .map(|event| event.id)
-        .collect::<Vec<_>>();
-    let events = env.feed_events();
-    env.write_scope()
-        .run(move |transaction| {
-            Box::pin(async move {
-                events
-                    .mark_pinged(transaction, &ids, UtcInstant::now())
-                    .await
-            })
-        })
-        .await
-        .expect("complete fixture events");
-}
-
-async fn claimed_feed_paths(env: &storage::test_support::TestEnv) -> Vec<host::feed::FeedPath> {
-    let events = env.feed_events();
-    confirmed_for(
-        env.write_scope()
-            .run(move |transaction| {
-                Box::pin(async move {
-                    events
-                        .claim_pending_batch(transaction, 100, std::time::Duration::from_mins(1))
-                        .await
-                })
-            })
-            .await
-            .expect("claim mutation events"),
-        "claim mutation events",
-    )
-    .into_iter()
-    .map(|event| event.feed_path)
-    .collect()
-}
+use crate::helpers::{post_feeds, take_feed_regenerations};
 
 async fn create_named_audience(
     env: &storage::test_support::TestEnv,
@@ -164,21 +114,21 @@ async fn account_mutation_fanout_is_complete_distinct_and_public_only(#[case] ba
         .tags(["named"])
         .seed(env.posts(), env.write_scope())
         .await;
-    clear_feed_events(&env).await;
+    take_feed_regenerations(&env).await;
 
     let display_name = parse_display_name("Changed Name");
     let users = env.users();
     let posts = env.posts();
-    let events = env.feed_events();
+    let jobs = env.jobs();
     let outcome = env
         .write_scope()
         .run(move |transaction| {
             Box::pin(async move {
-                storage::update_profile_with_feed_events(
+                storage::update_profile_with_feed_regenerations(
                     transaction,
                     users.as_ref(),
                     posts.as_ref(),
-                    events.as_ref(),
+                    jobs.as_ref(),
                     user.user_id,
                     &ProfileUpdate {
                         display_name: Some(&display_name),
@@ -193,15 +143,12 @@ async fn account_mutation_fanout_is_complete_distinct_and_public_only(#[case] ba
         .expect("display-name mutation");
     assert!(matches!(outcome, MutationOutcome::Confirmed(())));
 
-    let mut actual = claimed_feed_paths(&env).await;
+    let actual = take_feed_regenerations(&env).await;
     let tags = [
         "rust".parse().expect("tag"),
         "testing".parse().expect("tag"),
     ];
-    let mut expected = host::feed::affected_feed_urls(&user.username, tags.iter());
-    actual.sort();
-    expected.sort();
-    assert_eq!(actual, expected);
+    assert_eq!(actual, post_feeds(&user.username, &tags));
     assert_eq!(
         actual.len(),
         18,
@@ -221,15 +168,15 @@ async fn account_mutation_noops_and_no_public_posts_enqueue_nothing(#[case] back
     let display_name = parse_display_name("Same Name");
     let users = env.users();
     let posts = env.posts();
-    let events = env.feed_events();
+    let jobs = env.jobs();
     env.write_scope()
         .run(move |transaction| {
             Box::pin(async move {
-                storage::update_profile_with_feed_events(
+                storage::update_profile_with_feed_regenerations(
                     transaction,
                     users.as_ref(),
                     posts.as_ref(),
-                    events.as_ref(),
+                    jobs.as_ref(),
                     user.user_id,
                     &ProfileUpdate {
                         display_name: Some(&display_name),
@@ -242,21 +189,21 @@ async fn account_mutation_noops_and_no_public_posts_enqueue_nothing(#[case] back
         })
         .await
         .expect("unchanged display name");
-    assert!(claimed_feed_paths(&env).await.is_empty());
+    assert!(take_feed_regenerations(&env).await.is_empty());
 
     let users = env.users();
     let config = env.user_config();
     let posts = env.posts();
-    let events = env.feed_events();
+    let jobs = env.jobs();
     env.write_scope()
         .run(move |transaction| {
             Box::pin(async move {
-                storage::update_content_license_with_feed_events(
+                storage::update_content_license_with_feed_regenerations(
                     transaction,
                     users.as_ref(),
                     config.as_ref(),
                     posts.as_ref(),
-                    events.as_ref(),
+                    jobs.as_ref(),
                     storage::ContentLicenseUpdate {
                         user_id: user.user_id,
                         license: ContentLicense::AllRightsReserved,
@@ -268,21 +215,21 @@ async fn account_mutation_noops_and_no_public_posts_enqueue_nothing(#[case] back
         })
         .await
         .expect("unchanged content license");
-    assert!(claimed_feed_paths(&env).await.is_empty());
+    assert!(take_feed_regenerations(&env).await.is_empty());
 
     let users = env.users();
     let config = env.user_config();
     let posts = env.posts();
-    let events = env.feed_events();
+    let jobs = env.jobs();
     env.write_scope()
         .run(move |transaction| {
             Box::pin(async move {
-                storage::update_content_license_with_feed_events(
+                storage::update_content_license_with_feed_regenerations(
                     transaction,
                     users.as_ref(),
                     config.as_ref(),
                     posts.as_ref(),
-                    events.as_ref(),
+                    jobs.as_ref(),
                     storage::ContentLicenseUpdate {
                         user_id: user.user_id,
                         license: ContentLicense::CcBy4_0,
@@ -294,27 +241,27 @@ async fn account_mutation_noops_and_no_public_posts_enqueue_nothing(#[case] back
         })
         .await
         .expect("changed content license without public posts");
-    assert!(claimed_feed_paths(&env).await.is_empty());
+    assert!(take_feed_regenerations(&env).await.is_empty());
 
     SeedRawPost::new(user.user_id)
         .published_at(now)
         .tags(["rights"])
         .seed(env.posts(), env.write_scope())
         .await;
-    clear_feed_events(&env).await;
+    take_feed_regenerations(&env).await;
 
     let display_name = parse_display_name("Same Name");
     let users = env.users();
     let posts = env.posts();
-    let events = env.feed_events();
+    let jobs = env.jobs();
     env.write_scope()
         .run(move |transaction| {
             Box::pin(async move {
-                storage::update_profile_with_feed_events(
+                storage::update_profile_with_feed_regenerations(
                     transaction,
                     users.as_ref(),
                     posts.as_ref(),
-                    events.as_ref(),
+                    jobs.as_ref(),
                     user.user_id,
                     &ProfileUpdate {
                         display_name: Some(&display_name),
@@ -327,21 +274,21 @@ async fn account_mutation_noops_and_no_public_posts_enqueue_nothing(#[case] back
         })
         .await
         .expect("unchanged display name with a public post");
-    assert!(claimed_feed_paths(&env).await.is_empty());
+    assert!(take_feed_regenerations(&env).await.is_empty());
 
     let users = env.users();
     let config = env.user_config();
     let posts = env.posts();
-    let events = env.feed_events();
+    let jobs = env.jobs();
     env.write_scope()
         .run(move |transaction| {
             Box::pin(async move {
-                storage::update_content_license_with_feed_events(
+                storage::update_content_license_with_feed_regenerations(
                     transaction,
                     users.as_ref(),
                     config.as_ref(),
                     posts.as_ref(),
-                    events.as_ref(),
+                    jobs.as_ref(),
                     storage::ContentLicenseUpdate {
                         user_id: user.user_id,
                         license: ContentLicense::CcBy4_0,
@@ -353,21 +300,21 @@ async fn account_mutation_noops_and_no_public_posts_enqueue_nothing(#[case] back
         })
         .await
         .expect("unchanged content license with a public post");
-    assert!(claimed_feed_paths(&env).await.is_empty());
+    assert!(take_feed_regenerations(&env).await.is_empty());
 
     let users = env.users();
     let config = env.user_config();
     let posts = env.posts();
-    let events = env.feed_events();
+    let jobs = env.jobs();
     env.write_scope()
         .run(move |transaction| {
             Box::pin(async move {
-                storage::update_content_license_with_feed_events(
+                storage::update_content_license_with_feed_regenerations(
                     transaction,
                     users.as_ref(),
                     config.as_ref(),
                     posts.as_ref(),
-                    events.as_ref(),
+                    jobs.as_ref(),
                     storage::ContentLicenseUpdate {
                         user_id: user.user_id,
                         license: ContentLicense::CcBySa4_0,
@@ -379,12 +326,9 @@ async fn account_mutation_noops_and_no_public_posts_enqueue_nothing(#[case] back
         })
         .await
         .expect("changed content license with public posts");
-    let mut actual = claimed_feed_paths(&env).await;
+    let actual = take_feed_regenerations(&env).await;
     let tags = ["rights".parse().expect("tag")];
-    let mut expected = host::feed::affected_feed_urls(&user.username, tags.iter());
-    actual.sort();
-    expected.sort();
-    assert_eq!(actual, expected);
+    assert_eq!(actual, post_feeds(&user.username, &tags));
 }
 
 #[apply(backends)]
@@ -397,13 +341,13 @@ async fn account_mutation_enqueue_failure_rolls_back_profile_and_content_license
     SeedRawPost::new(user.user_id)
         .seed(env.posts(), env.write_scope())
         .await;
-    clear_feed_events(&env).await;
+    take_feed_regenerations(&env).await;
     let now = UtcInstant::now();
 
-    let mut failing_events = MockFeedEventStorage::new();
-    failing_events
+    let mut failing_jobs = MockJobQueue::new();
+    failing_jobs
         .expect_enqueue_many()
-        .returning(|_, _| Err(FeedEventError::Db(sqlx::Error::RowNotFound)));
+        .returning(|_, _, _| Err(JobError::Db(sqlx::Error::RowNotFound)));
     let display_name = parse_display_name("Not Persisted");
     let users = env.users();
     let posts = env.posts();
@@ -411,11 +355,11 @@ async fn account_mutation_enqueue_failure_rolls_back_profile_and_content_license
         .write_scope()
         .run(move |transaction| {
             Box::pin(async move {
-                storage::update_profile_with_feed_events(
+                storage::update_profile_with_feed_regenerations(
                     transaction,
                     users.as_ref(),
                     posts.as_ref(),
-                    &failing_events,
+                    &failing_jobs,
                     user.user_id,
                     &ProfileUpdate {
                         display_name: Some(&display_name),
@@ -441,10 +385,10 @@ async fn account_mutation_enqueue_failure_rolls_back_profile_and_content_license
         None
     );
 
-    let mut failing_events = MockFeedEventStorage::new();
-    failing_events
+    let mut failing_jobs = MockJobQueue::new();
+    failing_jobs
         .expect_enqueue_many()
-        .returning(|_, _| Err(FeedEventError::Db(sqlx::Error::RowNotFound)));
+        .returning(|_, _, _| Err(JobError::Db(sqlx::Error::RowNotFound)));
     let users = env.users();
     let config = env.user_config();
     let posts = env.posts();
@@ -452,12 +396,12 @@ async fn account_mutation_enqueue_failure_rolls_back_profile_and_content_license
         .write_scope()
         .run(move |transaction| {
             Box::pin(async move {
-                storage::update_content_license_with_feed_events(
+                storage::update_content_license_with_feed_regenerations(
                     transaction,
                     users.as_ref(),
                     config.as_ref(),
                     posts.as_ref(),
-                    &failing_events,
+                    &failing_jobs,
                     storage::ContentLicenseUpdate {
                         user_id: user.user_id,
                         license: ContentLicense::CcBy4_0,

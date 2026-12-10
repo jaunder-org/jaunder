@@ -1422,7 +1422,7 @@ mod reader_tests {
         );
     }
 
-    /// The hand-authored schema-55 job rows: one of each status, each with the
+    /// The hand-authored schema-57 job rows: one of each status, each with the
     /// instants that status carries.
     async fn assert_reader_job_inventory(factory: &storage::StorageFactory) {
         use std::time::Duration;
@@ -1902,9 +1902,11 @@ mod writer_tests {
         schema_51_v3_tables()
     }
 
-    // Migration 0055 adds only the jobs table.
-    fn schema_55_v3_tables() -> Vec<&'static str> {
+    // Migration 0055 adds the job queue, 0056 only an index, and 0057 drops
+    // feed_events because feed work runs on the job queue.
+    fn schema_57_v3_tables() -> Vec<&'static str> {
         let mut tables = schema_52_v3_tables();
+        tables.retain(|table| *table != "feed_events");
         tables.push("job_queue");
         tables.sort_unstable();
         tables
@@ -1982,7 +1984,7 @@ mod writer_tests {
 
     #[apply(backends)]
     #[tokio::test]
-    async fn current_writer_satisfies_independent_schema_56_v3_raw_wire_oracle(
+    async fn current_writer_satisfies_independent_schema_57_v3_raw_wire_oracle(
         #[case] backend: Backend,
     ) {
         for output in CorpusIoMode::ALL {
@@ -2015,7 +2017,7 @@ mod writer_tests {
             };
 
             assert_writer_version_is_uniquely_supported(&extracted);
-            assert_schema_56_v3_raw_wire_oracle(&extracted, output, &ids);
+            assert_schema_57_v3_raw_wire_oracle(&extracted, output, &ids);
         }
     }
 
@@ -2053,7 +2055,7 @@ mod writer_tests {
             format_compatibility_diagnostic("format-3 is the sole current writer oracle")
         );
     }
-    fn assert_schema_56_v3_raw_wire_oracle(
+    fn assert_schema_57_v3_raw_wire_oracle(
         export: &Path,
         output: CorpusIoMode,
         ids: &BackupFixtureIds,
@@ -2089,9 +2091,9 @@ mod writer_tests {
         );
         assert_eq!(
             manifest["schema_version"],
-            Value::from(56),
+            Value::from(57),
             "{}",
-            format_compatibility_diagnostic("current writer must match the schema-56 oracle")
+            format_compatibility_diagnostic("current writer must match the schema-57 oracle")
         );
         assert!(
             manifest["schema_checksum"].is_string(),
@@ -2121,7 +2123,7 @@ mod writer_tests {
         );
         assert_eq!(
             tables,
-            &schema_55_v3_tables()
+            &schema_57_v3_tables()
                 .iter()
                 .map(|table| Value::from(*table))
                 .collect::<Vec<_>>(),
@@ -2130,7 +2132,7 @@ mod writer_tests {
         );
 
         let paths = regular_file_bytes(export);
-        let expected_paths = schema_55_writer_paths(ids);
+        let expected_paths = schema_57_writer_paths(ids);
         assert_eq!(
             paths.keys().cloned().collect::<BTreeSet<_>>(),
             expected_paths,
@@ -2189,17 +2191,6 @@ mod writer_tests {
             ("media", &["created_at"]),
             ("idempotency_keys", &["created_at"]),
             (
-                "feed_events",
-                &[
-                    "next_attempt_at",
-                    "claimed_at",
-                    "terminal_at",
-                    "created_at",
-                    "regenerated_at",
-                    "pinged_at",
-                ],
-            ),
-            (
                 "job_queue",
                 &[
                     "next_attempt_at",
@@ -2243,10 +2234,10 @@ mod writer_tests {
         }
     }
 
-    fn schema_55_writer_paths(ids: &BackupFixtureIds) -> BTreeSet<String> {
+    fn schema_57_writer_paths(ids: &BackupFixtureIds) -> BTreeSet<String> {
         std::iter::once("manifest.json".to_owned())
             .chain(
-                schema_55_v3_tables()
+                schema_57_v3_tables()
                     .iter()
                     .map(|table| format!("db/{table}.ndjson")),
             )
@@ -2388,7 +2379,7 @@ mod writer_tests {
     }
 
     fn parse_ndjson_tables(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<Value>> {
-        schema_55_v3_tables()
+        schema_57_v3_tables()
             .iter()
             .map(|table| {
                 let path = format!("db/{table}.ndjson");

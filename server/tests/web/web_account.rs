@@ -12,6 +12,7 @@ use common::visibility::DefaultAudience;
 use jiff::ToSpan;
 use server_fn::ServerFn;
 use storage::{EmailVerified, ProfileUpdate};
+use web::profile::{SetContentLicense, Update};
 
 use host::test_support::metrics::CountedMetrics;
 use rstest::*;
@@ -19,12 +20,12 @@ use rstest_reuse::*;
 
 use crate::helpers::{
     assert_nothing_enqueued, create_operator_and_session, create_session_for,
-    create_user_and_session, enqueued, make_app, post_form, post_server_fn,
-    post_server_fn_request_fixture, session_cookie,
+    create_user_and_session, enqueued, make_app, post_feeds, post_form, post_server_fn,
+    post_server_fn_request_fixture, session_cookie, take_feed_regenerations,
 };
 use storage::mail_jobs::InvitationMail;
 use storage::test_support::{
-    Backend, JobWrite, SeedUser, backends, fail_job_writes,
+    Backend, JobWrite, SeedRawPost, SeedUser, backends, fail_job_writes,
     write_scope_with_commit_acknowledgement_loss,
 };
 
@@ -147,7 +148,7 @@ async fn update_profile_persists_changes(#[case] backend: Backend) {
 
     let (status, _) = post_form(
         app.clone(),
-        <web::profile::Update as ServerFn>::PATH,
+        <Update as ServerFn>::PATH,
         "display_name=Robert&bio=My+bio",
         Some(&cookie),
     )
@@ -167,6 +168,34 @@ async fn update_profile_persists_changes(#[case] backend: Backend) {
         "display_name not persisted: {body}"
     );
     assert!(body.contains("My bio"), "bio not persisted: {body}");
+}
+
+// A new display name or Content License changes every feed that carries the
+// author's public Posts, so each enqueues those feeds' regeneration.
+#[apply(backends)]
+#[tokio::test]
+async fn profile_changes_enqueue_the_authors_feed_regenerations(#[case] backend: Backend) {
+    let env = backend.setup().await;
+    let app = make_app!(&env, &env.base);
+    let session = create_user_and_session(
+        Arc::clone(&env.users()),
+        Arc::clone(&env.sessions()),
+        env.write_scope(),
+    )
+    .await;
+    SeedRawPost::new(session.user_id)
+        .seed(env.posts(), env.write_scope())
+        .await;
+    let expected = post_feeds(&session.username, []);
+
+    for (path, input) in [
+        (<Update as ServerFn>::PATH, "display_name=Robert"),
+        (<SetContentLicense as ServerFn>::PATH, "license=CC-BY-4.0"),
+    ] {
+        let (status, body) = post_form(app.clone(), path, input, Some(&session.cookie())).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        assert_eq!(take_feed_regenerations(&env).await, expected, "{path}");
+    }
 }
 
 #[apply(backends)]
@@ -235,7 +264,7 @@ async fn content_license_endpoint_requires_authentication_and_persists(#[case] b
     let app = make_app!(&env, &env.base);
     let (status, _) = post_form(
         app.clone(),
-        <web::profile::SetContentLicense as ServerFn>::PATH,
+        <SetContentLicense as ServerFn>::PATH,
         "license=CC-BY-4.0",
         None,
     )
@@ -250,7 +279,7 @@ async fn content_license_endpoint_requires_authentication_and_persists(#[case] b
     .await;
     let (status, body) = post_form(
         app.clone(),
-        <web::profile::SetContentLicense as ServerFn>::PATH,
+        <SetContentLicense as ServerFn>::PATH,
         "license=CC-BY-4.0",
         Some(&session.cookie()),
     )
@@ -294,7 +323,7 @@ async fn content_license_commit_acknowledgement_loss_reaches_the_wire(#[case] ba
 
     let (status, body) = post_form(
         app,
-        <web::profile::SetContentLicense as ServerFn>::PATH,
+        <SetContentLicense as ServerFn>::PATH,
         "license=CC0-1.0",
         Some(&session.cookie()),
     )
@@ -327,7 +356,7 @@ async fn content_license_endpoint_rejects_invalid_typed_input(#[case] backend: B
 
     let (status, _) = post_form(
         app,
-        <web::profile::SetContentLicense as ServerFn>::PATH,
+        <SetContentLicense as ServerFn>::PATH,
         "license=MIT",
         Some(&session.cookie()),
     )
@@ -1086,7 +1115,7 @@ async fn update_profile_unauthorized_returns_error(#[case] backend: Backend) {
 
     let (status, _) = post_form(
         app.clone(),
-        <web::profile::Update as ServerFn>::PATH,
+        <Update as ServerFn>::PATH,
         "display_name=New&bio=Bio",
         None,
     )
@@ -1143,7 +1172,7 @@ async fn update_profile_with_empty_fields_sets_to_none(#[case] backend: Backend)
     // fail to parse (ADR-0065), so the clear body omits both fields entirely.
     let (status, _) = post_form(
         app.clone(),
-        <web::profile::Update as ServerFn>::PATH,
+        <Update as ServerFn>::PATH,
         "",
         Some(&cookie_header),
     )
@@ -1177,7 +1206,7 @@ async fn update_profile_rejects_invalid_display_name(#[case] backend: Backend) {
     let overlong = "a".repeat(common::display_name::MAX_DISPLAY_NAME_CHARS + 1);
     let (status, _) = post_form(
         app.clone(),
-        <web::profile::Update as ServerFn>::PATH,
+        <Update as ServerFn>::PATH,
         &format!("display_name={overlong}&bio=x"),
         Some(&cookie_header),
     )

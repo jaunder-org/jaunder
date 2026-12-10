@@ -11,10 +11,11 @@ use common::mailer::MailAvailability;
 use host::theme_operations::ThemeOperationCoordinator;
 use leptos::prelude::provide_context;
 use storage::{
-    AudienceStorage, EmailVerificationStorage, FeedEventStorage, InviteStorage, MediaContentLocks,
-    MediaManager, MediaStorage, PasskeyStorage, PasswordResetStorage, PostMediaOwnership,
-    PostStorage, SessionStorage, SiteConfigStorage, SubscriptionStorage, ThemeAssetManager,
-    ThemeManager, ThemeStorage, UserConfigStorage, UserStorage, WriteScope, job_queue::JobQueue,
+    AudienceStorage, EmailVerificationStorage, InviteStorage, MediaContentLocks, MediaManager,
+    MediaStorage, PasskeyStorage, PasswordResetStorage, PostMediaOwnership, PostStorage,
+    SessionStorage, SiteConfigStorage, SubscriptionStorage, ThemeAssetManager, ThemeManager,
+    ThemeStorage, UserConfigStorage, UserStorage, WriteScope,
+    job_queue::{DeadLetterQueue, JobQueue},
 };
 use web::password_reset::PasswordResetAdmission;
 
@@ -72,20 +73,21 @@ pub fn account_context_provider(
     }
 }
 
-/// Captures post-publication storage handles for one server-function request.
+/// Captures post-publication storage handles, and the dead letters of the feed
+/// jobs that publication starts, for one server-function request.
 pub fn publication_context_provider(
     posts: Arc<dyn PostStorage>,
     write_scope: WriteScope,
     subscriptions: Arc<dyn SubscriptionStorage>,
     audiences: Arc<dyn AudienceStorage>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    dead_letters: Arc<dyn DeadLetterQueue>,
 ) -> impl Fn() + Clone + Send + Sync + 'static {
     move || {
         provide_context::<Arc<dyn PostStorage>>(posts.clone());
         provide_context(write_scope.clone());
         provide_context::<Arc<dyn SubscriptionStorage>>(subscriptions.clone());
         provide_context::<Arc<dyn AudienceStorage>>(audiences.clone());
-        provide_context::<Arc<dyn FeedEventStorage>>(feed_events.clone());
+        provide_context::<Arc<dyn DeadLetterQueue>>(dead_letters.clone());
     }
 }
 
@@ -221,12 +223,12 @@ pub fn with_theme_media_extensions(
 pub fn with_publisher_extensions(
     app: Router,
     publisher: Arc<crate::publisher::PublisherService>,
-    feed_events: Arc<dyn FeedEventStorage>,
+    jobs: Arc<dyn JobQueue>,
     sessions: Arc<dyn SessionStorage>,
     write_scope: WriteScope,
 ) -> Router {
     app.layer(axum::Extension(publisher))
-        .layer(axum::Extension(feed_events))
+        .layer(axum::Extension(jobs))
         .layer(axum::Extension(sessions))
         .layer(axum::Extension(write_scope))
 }
@@ -258,7 +260,7 @@ mod tests {
             env.write_scope(),
             env.subscriptions(),
             env.audiences(),
-            env.feed_events(),
+            env.job_queue_parts().2,
         );
         let media_configuration = media_configuration_context_provider(
             env.media(),
@@ -289,7 +291,7 @@ mod tests {
             expect_context::<WriteScope>();
             expect_context::<Arc<dyn SubscriptionStorage>>();
             expect_context::<Arc<dyn AudienceStorage>>();
-            expect_context::<Arc<dyn FeedEventStorage>>();
+            expect_context::<Arc<dyn DeadLetterQueue>>();
             expect_context::<Arc<dyn MediaStorage>>();
             expect_context::<Arc<dyn PasskeyStorage>>();
             expect_context::<Arc<dyn UserConfigStorage>>();

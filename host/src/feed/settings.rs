@@ -1,11 +1,10 @@
-//! Validated numeric-value newtypes for feed settings and queue batch limits.
+//! Validated numeric-value newtypes for feed settings.
 //!
 //! `FeedMinItems` / `FeedMinDays` are the feed-window settings stored in
 //! `site_config` (`feeds.min_items` / `feeds.min_days`). They are distinct types
 //! (not one shared primitive) so the two cannot be transposed at a
-//! `HybridWindow`/`FeedsConfig` construction site. `FeedMinItems` and
-//! `FeedEventClaimLimit` use `i64` inners because they cross sqlx `LIMIT`
-//! placeholders; the bound is declared by the newtype rather than implied by an
+//! `HybridWindow`/`FeedsConfig` construction site. `FeedMinItems` uses an `i64`
+//! inner because it crosses a sqlx `LIMIT` placeholder; the bound is declared by the newtype rather than implied by an
 //! unsigned primitive, matching the `RowLimit` rule from ADR-0071/#696.
 
 use macros::NumNewtype;
@@ -30,23 +29,6 @@ pub struct FeedMinItems(i64);
     error = "feeds.min_days must be a whole number of at least 1"
 )]
 pub struct FeedMinDays(u32);
-
-/// Maximum feed-event rows to claim in one worker batch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, NumNewtype)]
-#[num_newtype(
-    inner = i64,
-    min = 0,
-    error = "feed event claim limit must be a whole number"
-)]
-pub struct FeedEventClaimLimit(i64);
-
-impl FeedEventClaimLimit {
-    /// Saturating conversion from the public storage API's `usize` batch cap.
-    #[must_use]
-    pub fn from_usize(limit: usize) -> Self {
-        Self(i64::try_from(limit).unwrap_or(i64::MAX))
-    }
-}
 
 #[cfg(test)]
 mod tests {

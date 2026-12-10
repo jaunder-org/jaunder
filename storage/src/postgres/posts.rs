@@ -392,7 +392,7 @@ mod tests {
         let media = media_ref_for("tag-revision-lock.jpg");
         let post = create_post_via_service(
             env.posts().clone(),
-            env.feed_events().clone(),
+            env.jobs().clone(),
             env.write_scope().clone(),
             user,
             parse_post_body(&format!(

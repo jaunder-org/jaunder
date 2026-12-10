@@ -78,9 +78,9 @@ use common::{ids::JobId, pagination::PageSize, time::UtcInstant};
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
-use crate::WriteTransaction;
+use crate::{WriteTransaction, feed_jobs::FeedDeadLetter};
 
-pub(crate) use store::{JobDialect, JobStore};
+pub(crate) use store::{JobDialect, JobStore, insert_jobs};
 
 /// Work that can be stored and run later.
 pub trait Job: Serialize + DeserializeOwned + Send + Sync + 'static {
@@ -215,6 +215,7 @@ impl FailureClass {
         Failure {
             class: self,
             diagnostic: Some(JobDiagnostic::bounded(&detail.to_string())),
+            retry_after: None,
         }
     }
 }
@@ -254,6 +255,9 @@ impl fmt::Debug for JobDiagnostic {
 pub struct Failure {
     pub class: FailureClass,
     pub diagnostic: Option<JobDiagnostic>,
+    /// How long the remote system asked to be left alone, which the next retry
+    /// waits instead of the kind's backoff. A terminal failure ignores it.
+    pub retry_after: Option<Duration>,
 }
 
 impl From<FailureClass> for Failure {
@@ -261,11 +265,21 @@ impl From<FailureClass> for Failure {
         Self {
             class,
             diagnostic: None,
+            retry_after: None,
         }
     }
 }
 
 impl Failure {
+    /// This failure, retried after `delay` rather than the kind's backoff.
+    #[must_use]
+    pub fn after(self, delay: Duration) -> Self {
+        Self {
+            retry_after: Some(delay),
+            ..self
+        }
+    }
+
     /// Whether another attempt would be pointless.
     #[must_use]
     pub fn is_terminal(&self) -> bool {
@@ -486,8 +500,8 @@ pub struct DeadLetter {
 
 /// A bounded dead-letter page and the cursor for its successor.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeadLetterPage {
-    pub jobs: Vec<DeadLetter>,
+pub struct DeadLetterPage<T = DeadLetter> {
+    pub jobs: Vec<T>,
     pub next_cursor: Option<DeadLetterCursor>,
 }
 
@@ -577,11 +591,12 @@ pub trait RunnerQueue: Send + Sync {
 pub trait DeadLetterQueue: Send + Sync {
     /// Replaces exact dead letters by new jobs, pending and due at `now`, or none
     /// of them. Each must be a retained, unexpired dead letter whose key has no
-    /// pending or claimed job.
-    async fn redrive(
+    /// pending or claimed job, and, when `kinds` is given, of one of `kinds`.
+    async fn redrive<'kinds>(
         &self,
         transaction: &mut WriteTransaction,
         ids: &[JobId],
+        kinds: Option<&'kinds [JobKind]>,
         now: UtcInstant,
     ) -> Result<(), JobRedriveError>;
 
@@ -600,4 +615,23 @@ pub trait DeadLetterQueue: Send + Sync {
         cursor: Option<DeadLetterCursor>,
         page_size: PageSize,
     ) -> Result<DeadLetterPage, JobError>;
+
+    /// Lists the dead letters of feed regeneration and publication, newest
+    /// first, each with the feed path it is keyed by. A feed path is public,
+    /// unlike the key of any other kind, so only these kinds' keys are shown.
+    async fn feed_dead_letters(
+        &self,
+        cursor: Option<DeadLetterCursor>,
+        page_size: PageSize,
+    ) -> Result<DeadLetterPage<FeedDeadLetter>, JobError>;
+
+    /// How many jobs of `kinds` a claim could take at `now`: the pending jobs
+    /// that are due and whose key has no claim younger than `lease`, and the
+    /// claims older than `lease` that no pending job of their key replaces.
+    async fn due_count(
+        &self,
+        kinds: &[JobKind],
+        lease: Duration,
+        now: UtcInstant,
+    ) -> Result<u64, JobError>;
 }

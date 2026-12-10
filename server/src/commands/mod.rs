@@ -13,8 +13,6 @@ mod theme;
 mod theme_artifact;
 mod theme_thumbnail;
 
-mod websub;
-
 pub use account::{
     app_password_create, cmd_app_password_create, cmd_smtp_test, cmd_user_create, cmd_user_invite,
 };

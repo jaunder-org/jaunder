@@ -8,6 +8,7 @@ use std::{
 };
 
 use super::{RetryableWebSubError, TerminalWebSubError, WebSubClient, WebSubError};
+use crate::publisher::PublisherFinalizationGuard;
 use common::tagged_url::{FeedUrl, HubUrl};
 use url::Url;
 
@@ -58,7 +59,12 @@ impl Default for HttpWebSubClient {
 
 #[async_trait]
 impl WebSubClient for HttpWebSubClient {
-    async fn send_publish(&self, hub_url: &HubUrl, feed_url: &FeedUrl) -> Result<(), WebSubError> {
+    async fn send_publish(
+        &self,
+        _guard: &PublisherFinalizationGuard,
+        hub_url: &HubUrl,
+        feed_url: &FeedUrl,
+    ) -> Result<(), WebSubError> {
         // reqwest is an external type, so reading both inner values out here is
         // the ADR-0063 §5 carve-out. `IntoUrl` is sealed and has no impl for our
         // newtype, so `post` needs the `&str` explicitly.
@@ -374,7 +380,11 @@ mod tests {
 
         for status in 200..300 {
             client
-                .send_publish(&hub_at(hub.addr, &format!("/{status}")), &feed_url())
+                .send_publish(
+                    &PublisherFinalizationGuard::unshared().await,
+                    &hub_at(hub.addr, &format!("/{status}")),
+                    &feed_url(),
+                )
                 .await
                 .unwrap_or_else(|error| panic!("{status} must succeed: {error}"));
         }
@@ -398,7 +408,11 @@ mod tests {
 
         for status in statuses {
             let error = client
-                .send_publish(&hub_at(hub.addr, &format!("/{status}")), &feed_url())
+                .send_publish(
+                    &PublisherFinalizationGuard::unshared().await,
+                    &hub_at(hub.addr, &format!("/{status}")),
+                    &feed_url(),
+                )
                 .await
                 .expect_err("retryable HTTP response");
             let (delay, reason) = retryable(error);
@@ -426,7 +440,11 @@ mod tests {
 
         for status in statuses {
             let error = client
-                .send_publish(&hub_at(hub.addr, &format!("/{status}")), &feed_url())
+                .send_publish(
+                    &PublisherFinalizationGuard::unshared().await,
+                    &hub_at(hub.addr, &format!("/{status}")),
+                    &feed_url(),
+                )
                 .await
                 .expect_err("terminal HTTP response");
             assert!(matches!(
@@ -470,7 +488,11 @@ mod tests {
         ];
         let hub = spawn_hub(responses).await;
         HttpWebSubClient::new()
-            .send_publish(&hub_at(hub.addr, "/start"), &feed_url())
+            .send_publish(
+                &PublisherFinalizationGuard::unshared().await,
+                &hub_at(hub.addr, "/start"),
+                &feed_url(),
+            )
             .await
             .expect("three preserving redirects succeed");
 
@@ -491,7 +513,11 @@ mod tests {
     async fn assert_rejected_redirect(start: &str, responses: Vec<(&'static str, HubResponse)>) {
         let hub = spawn_hub(responses).await;
         let error = HttpWebSubClient::new()
-            .send_publish(&hub_at(hub.addr, start), &feed_url())
+            .send_publish(
+                &PublisherFinalizationGuard::unshared().await,
+                &hub_at(hub.addr, start),
+                &feed_url(),
+            )
             .await
             .expect_err("disallowed redirect is terminal");
         let expected_diagnostic = match start {
@@ -669,21 +695,33 @@ mod tests {
 
         let (delay, _) = retryable(
             client
-                .send_publish(&hub_at(hub.addr, "/delta"), &feed_url())
+                .send_publish(
+                    &PublisherFinalizationGuard::unshared().await,
+                    &hub_at(hub.addr, "/delta"),
+                    &feed_url(),
+                )
                 .await
                 .expect_err("retryable delta response"),
         );
         assert_eq!(delay, Some(Duration::from_mins(2)));
         let (delay, _) = retryable(
             client
-                .send_publish(&hub_at(hub.addr, "/delta-cap"), &feed_url())
+                .send_publish(
+                    &PublisherFinalizationGuard::unshared().await,
+                    &hub_at(hub.addr, "/delta-cap"),
+                    &feed_url(),
+                )
                 .await
                 .expect_err("retryable capped delta response"),
         );
         assert_eq!(delay, Some(Duration::from_hours(24)));
         let (delay, _) = retryable(
             client
-                .send_publish(&hub_at(hub.addr, "/date"), &feed_url())
+                .send_publish(
+                    &PublisherFinalizationGuard::unshared().await,
+                    &hub_at(hub.addr, "/date"),
+                    &feed_url(),
+                )
                 .await
                 .expect_err("retryable date response"),
         );
@@ -722,7 +760,11 @@ mod tests {
         for path in ["/missing", "/invalid", "/past"] {
             let (delay, _) = retryable(
                 client
-                    .send_publish(&hub_at(hub.addr, path), &feed_url())
+                    .send_publish(
+                        &PublisherFinalizationGuard::unshared().await,
+                        &hub_at(hub.addr, path),
+                        &feed_url(),
+                    )
                     .await
                     .expect_err("retryable response"),
             );
@@ -790,7 +832,11 @@ mod tests {
 
         let (_, reason) = retryable(
             HttpWebSubClient::new()
-                .send_publish(&hub_at(refused, "/"), &feed_url())
+                .send_publish(
+                    &PublisherFinalizationGuard::unshared().await,
+                    &hub_at(refused, "/"),
+                    &feed_url(),
+                )
                 .await
                 .expect_err("refused connection is retryable"),
         );
@@ -805,7 +851,11 @@ mod tests {
         let hanging = spawn_hanging_hub().await;
         let (_, reason) = retryable(
             HttpWebSubClient::with_timeout(Duration::from_millis(100))
-                .send_publish(&hub_at(hanging.addr, "/"), &feed_url())
+                .send_publish(
+                    &PublisherFinalizationGuard::unshared().await,
+                    &hub_at(hanging.addr, "/"),
+                    &feed_url(),
+                )
                 .await
                 .expect_err("timeout is retryable"),
         );
