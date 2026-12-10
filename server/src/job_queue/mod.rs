@@ -15,3 +15,6 @@ pub use handler::{Backoffs, Handler};
 mod runner;
 pub(crate) use runner::LEASE;
 pub use runner::{JobRunner, JobRunnerGuard, POLL_INTERVAL, Registration};
+
+#[cfg(test)]
+mod test_support;

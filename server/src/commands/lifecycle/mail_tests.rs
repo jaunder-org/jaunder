@@ -8,15 +8,16 @@ use common::{
 use rstest::*;
 use rstest_reuse::*;
 use storage::{
-    BackupExportOptions, BackupMode,
+    BackupExportOptions, BackupMode, StorageFactory,
     job_queue::{FailureClass, JobDiagnostic},
     mail_jobs::{PasswordResetMail, VerificationMail},
-    test_support::{Backend, SeededUser, backends},
+    test_support::{
+        Backend, SeededUser, backends, job_queue::Fixture, recorded_postgres_url, sqlite_url,
+    },
 };
 use web::password_reset::PasswordResetAdmission;
 
 use super::{
-    job_world::World,
     tests::{invitation_job, seed_verified_user, shutdown_prepared_server, test_telemetry},
     *,
 };
@@ -24,9 +25,38 @@ use crate::{
     commands::job_queue as commands,
     job_queue::mail::fixture::{ScriptedMailer, token},
     test_support::{trace_capture_at, trace_text},
+    websub::NoopWebSubClient,
 };
 
+/// A database that the server composes its runner over, and a queue fixture over
+/// the same database.
+struct World {
+    jobs: Fixture,
+    args: StorageArgs,
+    factory: StorageFactory,
+}
+
 impl World {
+    async fn new(backend: Backend) -> Self {
+        let jobs = Fixture::new(backend).await;
+        let base = &jobs.env.base;
+        let args = StorageArgs {
+            storage_path: base.path().to_path_buf(),
+            db: match backend {
+                Backend::Sqlite => sqlite_url(base),
+                Backend::Postgres => recorded_postgres_url(base).parse().expect("PostgreSQL URL"),
+            },
+        };
+        let factory = storage::open_existing_database(&args.db, &StorageRuntimeConfig::default())
+            .await
+            .expect("open database");
+        Self {
+            jobs,
+            args,
+            factory,
+        }
+    }
+
     /// Runs jobs as of `clock` until `mailer` has been given `attempts` messages
     /// and each attempt has ended.
     async fn run(&self, mailer: &Arc<ScriptedMailer>, clock: fn() -> UtcInstant, attempts: u32) {
@@ -36,7 +66,21 @@ impl World {
     }
 
     fn start(&self, mailer: Arc<dyn MailSender>, clock: fn() -> UtcInstant) -> JobRunnerGuard {
-        self.start_with(mailer, self.media_manager(), clock)
+        let publisher = publisher_service(
+            self.args.storage_path.clone(),
+            self.factory.publisher(),
+            self.factory.write_scope(),
+        );
+        let hubless = Arc::new(NoopWebSubClient);
+        let storage_path = Arc::new(self.args.storage_path.clone());
+        let instance_id = self.jobs.env.base.instance_id().clone();
+        let media = compose_media_services(&self.factory, storage_path, instance_id);
+        let media = media.expect("media services").manager;
+        let dependencies = ServeStorage::from_factory(&self.factory);
+        job_runner(&dependencies, &publisher, mailer, hubless, media, clock)
+            .expect("job runner")
+            .start(Duration::from_millis(1))
+            .expect("start")
     }
 
     async fn admit(&self, identifier: PasswordResetIdentifier) {
@@ -55,6 +99,11 @@ impl World {
         commands::dead_letter_page(queue.as_ref(), None, None, PageSize::default())
             .await
             .expect("list")
+    }
+
+    async fn redrive(&self, ids: &[JobId]) -> anyhow::Result<()> {
+        let scope = self.factory.write_scope();
+        commands::cmd_dead_letters_redrive(self.factory.dead_letter_queue(), &scope, ids).await
     }
 
     /// Every row of every table, as a backup exports them.

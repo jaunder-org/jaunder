@@ -950,9 +950,9 @@ async fn prepare_server_with_trusted_proxies(
     );
     let websub = default_client(capture.map(|paths| paths.websub.clone()));
     let media = compose_media_services(&factory, Arc::clone(&storage_path), instance_id.clone())?;
-    let mail = Arc::clone(&mailer);
-    let reclaims = Arc::clone(&media.manager);
-    let job_runner = job_runner(&dependencies, &publisher, mail, websub, reclaims, UtcInstant::now)?;
+    let (mail, reclaim) = (Arc::clone(&mailer), Arc::clone(&media.manager));
+    let clock = UtcInstant::now;
+    let job_runner = job_runner(&dependencies, &publisher, mail, websub, reclaim, clock)?;
     let worker_setup = prepare_background_worker_setup_from_dependencies(
         &dependencies,
         backup.clone(),
@@ -973,7 +973,6 @@ async fn prepare_server_with_trusted_proxies(
         Arc::clone(&dependencies.job_queue),
         dependencies.write_scope.clone(),
     ));
-    // The router takes the media services; shutdown still drains uploads.
     let upload_manager = Arc::clone(&media.manager);
     let router = compose_server_router(
         &factory,
@@ -1332,28 +1331,80 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
 }
 
 #[cfg(test)]
-mod job_world;
-
-#[cfg(test)]
 mod mail_tests;
-
-#[cfg(test)]
-mod media_tests;
 
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{assert_command_source, sqlite_storage_args};
     use super::*;
+    use crate::media_ownership::LiveMediaReferenceOwnershipResolver;
+    use crate::websub::NoopWebSubClient;
+    use common::mailer::test_utils::CapturingMailSender;
     use rstest::*;
     use rstest_reuse::*;
     use storage::{
-        DbConnectOptions, MediaTemporaryDirectoryError,
+        DbConnectOptions, MediaTemporaryDirectoryError, ReclaimUnlinkGate,
+        media_jobs::MediaReclaim,
+        open_database,
         test_support::{
-            Backend, backends, confirmed, run_confirmed,
+            Backend, backends, confirmed, media_ref_for, run_confirmed,
             write_scope_with_commit_acknowledgement_loss,
         },
     };
     use tempfile::TempDir;
+
+    /// Serve's runner hands a `media.reclaim` Job to the media manager it is
+    /// given: only the reclaim reaches that manager's unlink gate.
+    #[tokio::test]
+    async fn serve_runs_media_reclaim_jobs() {
+        let temp = TempDir::new().expect("temp dir");
+        let storage = sqlite_storage_args(&temp);
+        let factory = open_database(&storage.db, &StorageRuntimeConfig::default())
+            .await
+            .expect("open db");
+        let gate = Arc::new(ReclaimUnlinkGate::new());
+        let locks = MediaContentLocks::new(Arc::new(storage.storage_path.clone()));
+        let instance_id = "123e4567-e89b-12d3-a456-426614174000".parse().expect("id");
+        let resolver = Arc::new(LiveMediaReferenceOwnershipResolver::new());
+        let preparer = UploadPreparer::new(current_exe().expect("test executable"));
+        let manager = factory.media_manager(Arc::new(locks), instance_id, resolver, preparer);
+        let manager = manager.with_reclaim_unlink_gate_for_test(Arc::clone(&gate));
+        let job = MediaReclaim::from(&media_ref_for("reclaimed.jpg")).new_job();
+        let (queue, job) = (factory.job_queue(), job.expect("job"));
+        run_confirmed(&factory.write_scope(), "enqueue", move |transaction| {
+            Box::pin(async move {
+                queue
+                    .enqueue_many(transaction, vec![job], UtcInstant::now())
+                    .await
+            })
+        })
+        .await;
+
+        let (mail, hubless) = (
+            Arc::new(CapturingMailSender::new()),
+            Arc::new(NoopWebSubClient),
+        );
+        let publisher = publisher_service(
+            storage.storage_path.clone(),
+            factory.publisher(),
+            factory.write_scope(),
+        );
+        let dependencies = ServeStorage::from_factory(&factory);
+        let reclaims = Arc::new(manager);
+        let runner = job_runner(
+            &dependencies,
+            &publisher,
+            mail,
+            hubless,
+            reclaims,
+            UtcInstant::now,
+        );
+        let guard = runner.expect("runner").start(Duration::from_millis(1));
+        let guard = guard.expect("start");
+        gate.wait_until_unlink().await;
+        gate.release();
+        guard.shutdown().await;
+    }
 
     pub(super) fn test_telemetry(otlp_endpoint: Option<&str>) -> host::telemetry::TelemetryConfig {
         host::telemetry::TelemetryConfig::from_raw(
