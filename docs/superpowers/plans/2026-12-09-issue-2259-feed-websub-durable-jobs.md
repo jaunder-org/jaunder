@@ -183,7 +183,7 @@ The work runs in this order:
     - A search finds no Rust `FeedEvent` symbol, no `feed_events()` accessor and
       no `websub` CLI command outside migrations and the corpus.
 
-- [ ] **Task 4: the `application` crate is withdrawn.**
+- [x] **Task 4: the `application` crate is withdrawn.**
   - Contract:
     - The crate is removed from the workspace `Cargo.toml` (as a member and a
       dependency), `Cargo.lock`, `server/Cargo.toml` and `nix/packages.nix`.

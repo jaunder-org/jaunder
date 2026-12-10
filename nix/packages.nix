@@ -73,7 +73,6 @@ let
   # available for resolution; excluded members receive deterministic placeholder
   # targets so Cargo can parse them without hashing unrelated source bytes.
   workspaceMembers = [
-    "application"
     "client"
     "common"
     "csr"
