@@ -208,7 +208,7 @@ async fn canonical_instants_member_five_matches_original_cursor_and_complete_ref
     assert_eq!(response.status(), StatusCode::OK);
     let member: host::atompub::Entry = body_string(response).await.parse().unwrap();
     assert_eq!(
-        member.updated().to_rfc3339().parse::<UtcInstant>().unwrap(),
+        UtcInstant::try_from(member.updated().timestamp()).unwrap(),
         clock
     );
     let ids = |feed: &host::atompub::Feed| -> Vec<i64> {

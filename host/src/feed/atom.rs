@@ -3,15 +3,8 @@ use atom_syndication::{Category, Content, Entry, Feed, Link, Text};
 use crate::feed::{FeedItem, FeedMetadata, SyndicationFeedRepresentation};
 
 /// Renders an Atom feed using the upstream Atom model.
-///
-/// # Errors
-///
-/// Returns the upstream Atom parser error if canonical feed timestamps cannot
-/// cross its Chrono-backed representation boundary.
-pub fn render_atom(
-    meta: &FeedMetadata,
-    items: &[FeedItem],
-) -> Result<SyndicationFeedRepresentation, atom_syndication::Error> {
+#[must_use]
+pub fn render_atom(meta: &FeedMetadata, items: &[FeedItem]) -> SyndicationFeedRepresentation {
     let mut links = vec![
         Link {
             href: meta.canonical_url.to_string(),
@@ -32,16 +25,14 @@ pub fn render_atom(
         });
     }
 
-    let entries: Result<Vec<Entry>, atom_syndication::Error> = items
+    let entries = items
         .iter()
         .map(|i| {
-            // atom_syndication remains Chrono-backed. Feed timestamps cross its
-            // supported XML parse boundary rather than exposing that type here.
-            let mut entry: Entry = format!(
-                "<entry xmlns=\"http://www.w3.org/2005/Atom\"><updated>{}</updated><published>{}</published></entry>",
-                i.updated_at, i.published_at
-            )
-            .parse()?;
+            let mut entry = Entry {
+                updated: i.updated_at.into(),
+                published: Some(i.published_at.into()),
+                ..Default::default()
+            };
             entry.id = i.permalink.to_string();
             entry.title = Text::html(
                 i.rendered_title
@@ -82,16 +73,14 @@ pub fn render_atom(
                 // atom_syndication boundary (mirrors the `title` handling above).
                 entry.summary = Some(Text::plain(s.to_string()));
             }
-            Ok(entry)
+            entry
         })
         .collect();
-    let entries = entries?;
 
-    let mut feed: Feed = format!(
-        "<feed xmlns=\"http://www.w3.org/2005/Atom\"><updated>{}</updated></feed>",
-        meta.representation_modified_at
-    )
-    .parse()?;
+    let mut feed = Feed {
+        updated: meta.representation_modified_at.into(),
+        ..Default::default()
+    };
     feed.title = Text::plain(meta.title.to_string());
     feed.id = meta.self_url.to_string();
     feed.subtitle = meta
@@ -101,7 +90,7 @@ pub fn render_atom(
     feed.links = links;
     feed.entries = entries;
 
-    Ok(SyndicationFeedRepresentation::from_atom(feed.to_string()))
+    SyndicationFeedRepresentation::from_atom(feed.to_string())
 }
 
 #[cfg(test)]
@@ -139,7 +128,7 @@ mod tests {
 
     #[test]
     fn renders_empty_atom() {
-        let out = render_atom(&meta(None, Some("A site")), &[]).expect("canonical timestamps");
+        let out = render_atom(&meta(None, Some("A site")), &[]);
         assert!(out.body().contains("<feed"));
         assert!(!out.body().contains("<entry>"));
         assert_eq!(out.format(), common::feed::FeedFormat::Atom);
@@ -150,11 +139,11 @@ mod tests {
     }
     #[test]
     fn serializes_feed_title_and_description_presence() {
-        let without = render_atom(&meta(None, None), &[]).expect("canonical timestamps");
+        let without = render_atom(&meta(None, None), &[]);
         assert!(without.body().contains("<title>Site</title>"));
         assert!(!without.body().contains("<subtitle"));
 
-        let with = render_atom(&meta(None, Some("A site")), &[]).expect("canonical timestamps");
+        let with = render_atom(&meta(None, Some("A site")), &[]);
         assert!(with.body().contains("<subtitle>A site</subtitle>"));
     }
 
@@ -164,16 +153,42 @@ mod tests {
         let mut metadata = meta(None, Some("A site"));
         metadata.representation_modified_at = representation_time;
 
-        let rendered = render_atom(&metadata, &[item()]).expect("canonical timestamps");
+        let rendered = render_atom(&metadata, &[item()]);
         let body = rendered.body();
 
         assert!(body.contains("<updated>2026-02-03T04:05:06+00:00</updated>"));
     }
 
     #[test]
+    fn writes_sub_second_timestamps_with_three_six_or_nine_digits() {
+        let item = FeedItem {
+            published_at: parse_utc_instant("2026-01-01T00:00:00.5Z"),
+            updated_at: parse_utc_instant("2026-01-01T00:00:00.000123Z"),
+            ..item()
+        };
+        let mut metadata = meta(None, None);
+        metadata.representation_modified_at = parse_utc_instant("2026-01-01T00:00:00.000000007Z");
+
+        let rendered = render_atom(&metadata, &[item]);
+        let body = rendered.body();
+
+        assert!(
+            body.contains("<published>2026-01-01T00:00:00.500+00:00</published>"),
+            "out: {body}"
+        );
+        assert!(
+            body.contains("<updated>2026-01-01T00:00:00.000123+00:00</updated>"),
+            "out: {body}"
+        );
+        assert!(
+            body.contains("<updated>2026-01-01T00:00:00.000000007+00:00</updated>"),
+            "out: {body}"
+        );
+    }
+
+    #[test]
     fn renders_explicit_title_for_titled_post() {
-        let out =
-            render_atom(&meta(None, Some("A site")), &[item()]).expect("canonical timestamps");
+        let out = render_atom(&meta(None, Some("A site")), &[item()]);
         let body = out.body();
 
         assert!(
@@ -194,7 +209,7 @@ mod tests {
             rendered_title: Some(title),
             ..item()
         };
-        let out = render_atom(&meta(None, Some("A site")), &[item]).expect("canonical timestamps");
+        let out = render_atom(&meta(None, Some("A site")), &[item]);
         let body = out.body();
         assert!(
             body.contains(
@@ -212,8 +227,7 @@ mod tests {
             ..item()
         };
 
-        let out =
-            render_atom(&meta(None, Some("A site")), &[titleless]).expect("canonical timestamps");
+        let out = render_atom(&meta(None, Some("A site")), &[titleless]);
         let body = out.body();
 
         assert_eq!(
@@ -228,13 +242,13 @@ mod tests {
             visible_title: None,
             ..item()
         };
-        let out = render_atom(&meta(None, Some("A site")), &[empty]).expect("canonical timestamps");
+        let out = render_atom(&meta(None, Some("A site")), &[empty]);
         assert!(out.body().contains("<title type=\"html\"></title>"));
     }
 
     #[test]
     fn emits_self_link() {
-        let out = render_atom(&meta(None, Some("A site")), &[]).expect("canonical timestamps");
+        let out = render_atom(&meta(None, Some("A site")), &[]);
         assert!(out.body().contains("rel=\"self\""));
         assert!(
             out.body()
@@ -247,23 +261,20 @@ mod tests {
         let out = render_atom(
             &meta(Some("https://hub.example.com/"), Some("A site")),
             &[item()],
-        )
-        .expect("canonical timestamps");
+        );
         assert!(out.body().contains("rel=\"hub\""));
         assert!(out.body().contains("https://hub.example.com/"));
     }
 
     #[test]
     fn omits_hub_link_when_unset() {
-        let out =
-            render_atom(&meta(None, Some("A site")), &[item()]).expect("canonical timestamps");
+        let out = render_atom(&meta(None, Some("A site")), &[item()]);
         assert!(!out.body().contains("rel=\"hub\""));
     }
 
     #[test]
     fn includes_tags_as_categories() {
-        let out =
-            render_atom(&meta(None, Some("A site")), &[item()]).expect("canonical timestamps");
+        let out = render_atom(&meta(None, Some("A site")), &[item()]);
         assert!(out.body().contains("term=\"rust\""));
     }
 
@@ -285,7 +296,6 @@ mod tests {
                 ..item()
             };
             let body = render_atom(&meta(None, Some("A site")), &[item])
-                .expect("canonical timestamps")
                 .body()
                 .to_owned();
             assert!(
@@ -315,8 +325,7 @@ mod tests {
         // #560 / AC5: the entry `atom:id` and alternate `<link>` render the composed
         // *absolute* permalink — never a relative `/…` atom:id (RFC-4287 requires an
         // absolute IRI).
-        let out =
-            render_atom(&meta(None, Some("A site")), &[item()]).expect("canonical timestamps");
+        let out = render_atom(&meta(None, Some("A site")), &[item()]);
         let body = out.body();
         assert!(
             body.contains("https://example.com/~alice/posts/1"),

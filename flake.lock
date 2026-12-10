@@ -3,17 +3,17 @@
     "atom-fork": {
       "flake": false,
       "locked": {
-        "lastModified": 1788380401,
-        "narHash": "sha256-8Wm2KmUHotc/2Jbwyk5Tc1r0HxEneTkt+gO+mTp89KM=",
+        "lastModified": 1796910570,
+        "narHash": "sha256-iD5XwlM6rBly5p2QUhA1QUeVdiNY52CvJVSd2Q0dI7k=",
         "owner": "jaunder-org",
         "repo": "atom",
-        "rev": "921118c311d2117956d86e25052918e7c549ef00",
+        "rev": "2d08f40a20a9e50051550e69fa1c7c584af2dbab",
         "type": "github"
       },
       "original": {
         "owner": "jaunder-org",
         "repo": "atom",
-        "rev": "921118c311d2117956d86e25052918e7c549ef00",
+        "rev": "2d08f40a20a9e50051550e69fa1c7c584af2dbab",
         "type": "github"
       }
     },

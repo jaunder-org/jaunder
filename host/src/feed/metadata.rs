@@ -304,7 +304,7 @@ mod tests {
             old_json.replace("2026-01-02T03:04:05Z", "2026-01-02T03:04:05.000000000Z")
         );
         let bodies = [
-            render_atom(&metadata, &items).unwrap(),
+            render_atom(&metadata, &items),
             render_rss(&metadata, &items),
             json,
         ];

@@ -255,8 +255,12 @@ allow-git = []
 # `jaunder-org` carries exact-revision `[patch.crates-io]` entries for lettre
 # (#297; docs/adr/0119-lettre-fork-pinned-by-rev.md) and WebAuthn Passkey policy
 # (#1455; docs/adr/0194-passkeys-are-additive-cookie-session-credentials.md),
-# and Org special-string/footnote/verse export
-# (#1656/#1670/#1697; based on upstream v0.10).
+# Org special-string/footnote/verse export
+# (#1656/#1670/#1697; based on upstream v0.10), and the namespace-aware,
+# Jiff-based Atom model (#813/#2195;
+# docs/adr/0172-temporary-atom-namespace-fork.md and
+# docs/adr/drafts/atom-fork-carries-jiff-timestamps.md). The Atom fork in turn
+# pins the Jiff port of diligent-date-parser by exact revision.
 # `unknown-git` is only "warn" above, so this entry documents deliberate
 # exceptions rather than making the gate pass. Drop each patch and its rationale
 # when its upstream release supplies the corresponding behavior.

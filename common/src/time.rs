@@ -239,6 +239,13 @@ impl From<UtcInstant> for Timestamp {
     }
 }
 
+/// The instant in UTC, as wire models that keep an offset (Atom dates) take it.
+impl From<UtcInstant> for jiff::ZonedDateTime {
+    fn from(instant: UtcInstant) -> Self {
+        instant.0.to_zoned_datetime(TimeZone::UTC)
+    }
+}
+
 impl FromStr for UtcInstant {
     type Err = InvalidInstant;
 
@@ -596,6 +603,14 @@ mod tests {
             UtcInstant::MIN.saturating_add(Duration::MAX),
             UtcInstant::MAX
         );
+    }
+
+    #[test]
+    fn utc_instant_converts_to_the_same_instant_in_utc() {
+        let instant: UtcInstant = "2026-02-03T04:05:06.5+01:00".parse().unwrap();
+        let zoned = jiff::ZonedDateTime::from(instant);
+        assert_eq!(zoned.timestamp(), instant.value());
+        assert_eq!(zoned.offset(), jiff::tz::Offset::UTC);
     }
 
     #[test]

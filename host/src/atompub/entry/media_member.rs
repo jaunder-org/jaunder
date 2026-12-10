@@ -62,14 +62,13 @@ pub struct MediaLinkEntry {
 ///
 /// # Errors
 ///
-/// Returns [`AtomPubError`] if the assembled Atom model cannot be parsed or written.
+/// Returns [`AtomPubError`] if the assembled Atom model cannot be written.
 pub fn render_media_link_entry(entry: &MediaLinkEntry) -> Result<String, AtomPubError> {
-    let mut atom_entry: Entry = format!(
-        "<entry xmlns=\"http://www.w3.org/2005/Atom\"><updated>{}</updated><published>{}</published></entry>",
-        entry.updated, entry.published
-    )
-    .parse()
-    .map_err(AtomPubError::Writer)?;
+    let mut atom_entry = Entry {
+        updated: entry.updated.into(),
+        published: Some(entry.published.into()),
+        ..Default::default()
+    };
     atom_entry.id = entry.id.to_string();
     // The one display surface in this document: the title shows the name the user
     // typed, while every URL below keeps the canonical stored spelling (#720).
