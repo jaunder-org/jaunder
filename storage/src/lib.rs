@@ -28,6 +28,7 @@ pub mod job_queue;
 pub mod mail_jobs;
 mod media;
 mod media_content_locks;
+pub mod media_jobs;
 mod media_manager;
 mod media_ownership;
 #[cfg(test)]
@@ -86,7 +87,8 @@ pub use media_content_locks::MediaContentLocks;
 #[cfg(any(test, feature = "test-utils"))]
 pub use media_manager::ReclaimUnlinkGate;
 pub use media_manager::{
-    ManagedUpload, MediaDeletionResult, MediaError, MediaManager, MediaTemporaryDirectoryError,
+    ManagedUpload, MediaDeletionResult, MediaError, MediaManager, MediaReclaimError,
+    MediaReclaimOutcome, MediaTemporaryDirectoryError,
 };
 #[cfg(any(test, feature = "test-utils"))]
 pub use media_ownership::PostWriteGate;

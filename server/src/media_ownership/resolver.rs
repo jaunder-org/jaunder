@@ -106,7 +106,8 @@ impl<T: HeadTransport + 'static> MediaReferenceOwnershipResolver
                             foreign.prove_foreign(reference);
                         }
                     }
-                    Some(Ownership::Owned | Ownership::Unknown) | None => {}
+                    Some(Ownership::Owned | Ownership::Unknown) => {}
+                    None => foreign.mark_incomplete(),
                 }
             }
         };
@@ -118,6 +119,7 @@ impl<T: HeadTransport + 'static> MediaReferenceOwnershipResolver
                 "server.media_ownership.operation_timeout",
                 host::error::SwallowedSource::Error(&error),
             );
+            foreign.mark_incomplete();
         }
         foreign.finish()
     }

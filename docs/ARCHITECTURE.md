@@ -597,8 +597,9 @@ A **Job** (`CONTEXT.md`) is durable work that outlives the request that asked
 for it, stored in the application database
 ([durable job queue](adr/0286-durable-job-queue-in-the-application-database.md)).
 Its kinds are outbound password-reset, email-verification and invitation mail,
-and Syndication Feed regeneration and WebSub publication
-([Syndication feeds](#syndication-feeds)). Whether other work adopts it is open
+Syndication Feed regeneration and WebSub publication
+([Syndication feeds](#syndication-feeds)), and the reclaim of a deleted Media
+Record's file. Whether other work adopts it is open
 ([#2218](https://github.com/jaunder-org/jaunder/issues/2218)).
 
 **Queue.** `storage/src/job_queue/` owns the `job_queue` table, the types
@@ -671,26 +672,28 @@ without a write; the runner takes no part. A private fact, such as whether an
 account exists, must not affect the response. A public one may be refused at
 once. Each kind's producer owns its checks, and there is no shared interface.
 
-**Mail.** The job types and their keys and expiries are in
-`storage/src/mail_jobs.rs`; the handlers are in `server/src/job_queue/mail/`.
+**Kinds.** The job types and their keys and expiries are in
+`storage/src/mail_jobs.rs` and `storage/src/media_jobs.rs`; the handlers are in
+`server/src/job_queue/mail/` and `server/src/job_queue/media.rs`.
 
-| Kind                      | Enqueued by                                 | Key  | Expiry           |
-| ------------------------- | ------------------------------------------- | ---- | ---------------- |
-| `mail.password_reset`     | the reset's admission task, per User        | User | 1 hour           |
-| `mail.email_verification` | the request                                 | User | 24 hours         |
-| `mail.invitation`         | the transaction that creates the Invitation | none | the Invitation's |
+| Kind                      | Enqueued by                                 | Key        | Expiry           |
+| ------------------------- | ------------------------------------------- | ---------- | ---------------- |
+| `mail.password_reset`     | the reset's admission task, per User        | User       | 1 hour           |
+| `mail.email_verification` | the request                                 | User       | 24 hours         |
+| `mail.invitation`         | the transaction that creates the Invitation | none       | the Invitation's |
+| `media.reclaim`           | the transaction that deletes a Media Record | media path | none             |
 
-Verification and Invitation requests still fail at once without a base URL or a
-configured mailer, and change nothing. A verification request also expires the
-User's unused links for other addresses, in the transaction that enqueues its
-mail, since that mail may wait. A temporary failure is retried after 30 seconds,
-2, 10 and 30 minutes, and 2 and 6 hours, so the last of seven attempts is about
-nine hours after the first; a Job that would expire sooner stops then. Either
-way it becomes a dead letter. The handlers read current state when they perform:
-reset mail goes to the address verified then, and an Invitation that nobody
-could register with is dropped quietly. A token is minted, and its hash stored
-in a short write scope, just before sending. So no transaction spans SMTP, a raw
-token is never stored
+**Mail.** Verification and Invitation requests still fail at once without a base
+URL or a configured mailer, and change nothing. A verification request also
+expires the User's unused links for other addresses, in the transaction that
+enqueues its mail, since that mail may wait. A temporary failure is retried
+after 30 seconds, 2, 10 and 30 minutes, and 2 and 6 hours, so the last of seven
+attempts is about nine hours after the first; a Job that would expire sooner
+stops then. Either way it becomes a dead letter. The handlers read current state
+when they perform: reset mail goes to the address verified then, and an
+Invitation that nobody could register with is dropped quietly. A token is
+minted, and its hash stored in a short write scope, just before sending. So no
+transaction spans SMTP, a raw token is never stored
 ([ADR-0133](adr/0133-hash-bearer-tokens-before-persistence.md)), and its
 lifetime starts when the mail is sent. Each retry adds a token; a new
 verification token expires only the User's tokens for other addresses. An
@@ -704,6 +707,23 @@ created when its transaction commits. A message can be sent more than once,
 since its Job can run again; the lettre transport's unbounded `QUIT` and
 post-connect reads make this more likely, and the fix belongs in the fork. A
 dead letter's diagnostic, such as an SMTP reply, can name a recipient.
+
+**Media reclaim.** A delete that removes a Media Record enqueues `media.reclaim`
+in its own transaction, so the file is removed even if the process stops before
+the runner's next poll; until then the file stays servable. The payload names
+the file, not a User: each attempt decides over every User's Media Records and
+references, re-resolving their ownership evidence before it takes the media
+locks ([Content model](#content-model)). An attempt completes when it unlinks
+the file, finds it already gone, or keeps it because a Media Record or a live
+reference names it. Evidence that a failed probe or the resolution's timeout
+left incomplete is retried as `transient` instead of keeping the file, so a
+network blip only delays the reclaim. An unlink failure is retried as
+`internal`, with a diagnostic that names the file and the I/O error. Since such
+a failure usually needs an operator to fix permissions or disk, reclaim's own
+schedule retries after 30 seconds, 2, 10 and 30 minutes, and 2 and 6 hours,
+seven attempts over about nine hours; once they are spent it is a dead letter
+that an operator can redrive within the seven days. A file whose dead letter is
+pruned unredriven stays on disk, and nothing sweeps the media directory.
 
 **Signals.** `job.attempt.ended` carries a kind, attempt, outcome and failure
 class. A Job that cannot be returned to the queue is reported as a swallowed
@@ -1089,14 +1109,16 @@ record survives reference/Post deletion until explicit owner deletion, so a
 qualifying cross-user record does not pin or transfer control of its source
 owner's record. Foreign/unknown/legacy cross-user rows without a record remain
 nondisclosing global safety. Post writes, delete, and reclaim take the same
-ordered media locks; reclaim holds its storage-owned `ReclaimGuard`
-transaction/media-lock lease while the manager, not storage, unlinks the file
-(SQLite's immediate transaction has the same lifetime). If delete/reclaim
-removes the last source before the writer acquires its lock, delete wins: the
-write succeeds with a broken link and no record; otherwise a matching source
-under that lock materializes before unlock. After a conditional delete refuses,
-classification and its unique ascending owner current/Deleted Post/Revision IDs
-come from that same locked decision. The
+ordered media locks. Reclaim runs as a `media.reclaim` Job after the delete
+commits ([Background jobs](#background-jobs)), re-resolving the file's ownership
+evidence first; it holds its storage-owned `ReclaimGuard` transaction/media-lock
+lease while the manager, not storage, unlinks the file (SQLite's immediate
+transaction has the same lifetime). If delete/reclaim removes the last source
+before the writer acquires its lock, delete wins: the write succeeds with a
+broken link and no record; otherwise a matching source under that lock
+materializes before unlock. After a conditional delete refuses, classification
+and its unique ascending owner current/Deleted Post/Revision IDs come from that
+same locked decision. The
 [per-user Media Record policy](adr/0183-per-user-media-records-from-local-post-references.md)
 retains ADR-0136's owner history guard: web force may knowingly delete the
 owner's final record past it, but never overrides global safety.

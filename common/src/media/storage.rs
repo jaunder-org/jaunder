@@ -97,6 +97,14 @@ pub struct MediaRef {
     pub filename: Filename,
 }
 
+impl MediaRef {
+    /// This entry's [`path`] under a media storage root.
+    #[must_use]
+    pub fn path(&self) -> String {
+        path(&self.source, &self.sha256, &self.filename)
+    }
+}
+
 /// Recognizes the storage-owned /media/ layout emitted by the URL constructor.
 pub(crate) fn parse_stored_media_path(path: &str) -> Option<MediaRef> {
     let mut segments = path.trim_start_matches('/').split('/');

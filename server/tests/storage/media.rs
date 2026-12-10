@@ -17,9 +17,9 @@ use storage::test_support::{
 };
 use storage::{
     CreateMediaError, ForeignEvidenceSink, MediaContentLocks, MediaDeleteMode, MediaManager,
-    MediaRecord, MediaReferenceEvidence, MediaReferenceOwnershipResolver, MediaStorage,
-    PostBookkeepingExpectation, PostCreation, PostFormat, PostMediaOwnership, PostStorage,
-    PostWriteGate, ReclaimUnlinkGate, TryDeleteOutcome, UserStorage, WriteScope,
+    MediaReclaimOutcome, MediaRecord, MediaReferenceEvidence, MediaReferenceOwnershipResolver,
+    MediaStorage, PostBookkeepingExpectation, PostCreation, PostFormat, PostMediaOwnership,
+    PostStorage, PostWriteGate, ReclaimUnlinkGate, TryDeleteOutcome, UserStorage, WriteScope,
     job_queue::JobQueue, perform_post_creation_with_media_ownership,
 };
 
@@ -144,14 +144,6 @@ async fn assert_post_writer_won(
         !media_row_exists(media_store, source_owner, media).await,
         "source-owner deletion removes only its own Media Record"
     );
-}
-
-fn spawn_media_removal(
-    manager: Arc<MediaManager>,
-    source_owner: UserId,
-    media: MediaRef,
-) -> tokio::task::JoinHandle<anyhow::Result<storage::MediaDeletionResult>> {
-    tokio::spawn(async move { manager.delete_media(source_owner, &media, false).await })
 }
 
 async fn assert_post_writer_lost(
@@ -740,45 +732,48 @@ async fn serialized_post_write_and_removal(backend: Backend, reclaim: bool, writ
             &media,
         )
         .await;
-    } else {
-        let removal = spawn_media_removal(Arc::clone(&manager), source_owner, media.clone());
         if reclaim {
-            reclaim_gate.wait_until_unlink().await;
-            let writer = spawn_post_with_media(
-                env.write_scope(),
-                Arc::clone(&locks),
-                Arc::clone(&env.posts()),
-                Arc::clone(&env.jobs()),
-                ownership.clone(),
-                author,
-                media_url.clone(),
+            assert_eq!(
+                manager.reclaim(&media).await.expect("reclaim"),
+                MediaReclaimOutcome::Kept,
+                "the writer's Media Record keeps the file"
             );
-            reclaim_gate.release();
-            write_gate.wait_until_writer_holds_lock().await;
-            write_gate.release();
-            removal
-                .await
-                .expect("reclaim task joins")
-                .expect("source reclaim");
-            writer.await.expect("writer task joins");
-        } else {
-            removal
-                .await
-                .expect("removal task joins")
-                .expect("source deletion");
-            let writer = spawn_post_with_media(
-                env.write_scope(),
-                Arc::clone(&locks),
-                Arc::clone(&env.posts()),
-                Arc::clone(&env.jobs()),
-                ownership.clone(),
-                author,
-                media_url.clone(),
-            );
-            write_gate.wait_until_writer_holds_lock().await;
-            write_gate.release();
-            writer.await.expect("writer task joins");
         }
+    } else {
+        manager
+            .delete_media(source_owner, &media, false)
+            .await
+            .expect("source deletion");
+        // A reclaim, when there is one, holds its guard at the unlink while the
+        // writer starts.
+        let reclaiming = if reclaim {
+            let (manager, media) = (Arc::clone(&manager), media.clone());
+            let reclaiming = tokio::spawn(async move { manager.reclaim(&media).await });
+            reclaim_gate.wait_until_unlink().await;
+            Some(reclaiming)
+        } else {
+            None
+        };
+        let writer = spawn_post_with_media(
+            env.write_scope(),
+            Arc::clone(&locks),
+            Arc::clone(&env.posts()),
+            Arc::clone(&env.jobs()),
+            ownership.clone(),
+            author,
+            media_url.clone(),
+        );
+        if let Some(reclaiming) = reclaiming {
+            reclaim_gate.release();
+            let reclaimed = reclaiming.await.expect("reclaim task joins");
+            assert_eq!(
+                reclaimed.expect("source reclaim"),
+                MediaReclaimOutcome::Unlinked
+            );
+        }
+        write_gate.wait_until_writer_holds_lock().await;
+        write_gate.release();
+        writer.await.expect("writer task joins");
         assert_post_writer_lost(Arc::clone(&env.media()), author, &media).await;
     }
 }

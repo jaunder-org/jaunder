@@ -9,10 +9,18 @@ use std::sync::Arc;
 use common::media::{ContentHash, MediaRef};
 use tokio::fs;
 
+#[cfg(any(test, feature = "test-utils"))]
+use std::fs::TryLockError;
+#[cfg(any(test, feature = "test-utils"))]
+use tokio::sync::Notify;
+
 /// Composition-root-owned media locks shared by filesystem and Post writers.
 #[derive(Clone)]
 pub struct MediaContentLocks {
     storage_path: Arc<PathBuf>,
+    /// Notified when an acquisition finds a lock held and starts to wait.
+    #[cfg(any(test, feature = "test-utils"))]
+    contended: Option<Arc<Notify>>,
 }
 
 /// Held per-content operating-system locks, released when dropped.
@@ -23,7 +31,20 @@ pub(crate) struct MediaContentGuard {
 impl MediaContentLocks {
     #[must_use]
     pub fn new(storage_path: Arc<PathBuf>) -> Self {
-        Self { storage_path }
+        Self {
+            storage_path,
+            #[cfg(any(test, feature = "test-utils"))]
+            contended: None,
+        }
+    }
+
+    /// Notifies `contended` whenever an acquisition must wait for a lock that
+    /// another holder has, so a test can tell that a writer is waiting.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn observing_contention_for_test(mut self, contended: Arc<Notify>) -> Self {
+        self.contended = Some(contended);
+        self
     }
 
     pub(crate) fn storage_path(&self) -> &Arc<PathBuf> {
@@ -61,11 +82,23 @@ impl MediaContentLocks {
             .into_iter()
             .map(|hash| lock_dir.join(format!("{hash}.lock")))
             .collect::<Vec<_>>();
+        #[cfg(any(test, feature = "test-utils"))]
+        let contended = self.contended.clone();
         let files = tokio::task::spawn_blocking(move || {
             lock_paths
                 .into_iter()
                 .map(|path| {
                     let file = OpenOptions::new().create(true).append(true).open(path)?;
+                    #[cfg(any(test, feature = "test-utils"))]
+                    if let Some(contended) = &contended {
+                        match file.try_lock() {
+                            Err(TryLockError::WouldBlock) => contended.notify_one(),
+                            attempt => {
+                                attempt?;
+                                return Ok(file);
+                            }
+                        }
+                    }
                     file.lock()?;
                     Ok(file)
                 })

@@ -203,10 +203,14 @@ impl ProvenForeignReference {
 }
 
 /// Completed, network-free foreign ownership evidence for one storage decision.
+///
+/// It also records whether resolution was incomplete: a probe failed or the
+/// operation ran out of time, so a reference it left live may only be unproven.
 #[derive(Clone, Debug)]
 pub struct MediaReferenceEvidence {
     expected_instance_id: InstanceId,
     pub(crate) references: BTreeSet<ProvenForeignReference>,
+    incomplete: bool,
 }
 
 impl MediaReferenceEvidence {
@@ -215,7 +219,16 @@ impl MediaReferenceEvidence {
         Self {
             expected_instance_id,
             references: BTreeSet::new(),
+            incomplete: false,
         }
+    }
+    pub(crate) fn mark_incomplete(&mut self) {
+        self.incomplete = true;
+    }
+    /// Whether some reference's ownership could not be resolved.
+    #[must_use]
+    pub fn is_incomplete(&self) -> bool {
+        self.incomplete
     }
     pub fn insert(&mut self, proof: ProvenForeignReference) -> bool {
         if proof.expected_instance_id != self.expected_instance_id {

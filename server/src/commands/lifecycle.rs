@@ -1,4 +1,5 @@
 use std::{
+    env::current_exe,
     fs, io,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -15,6 +16,7 @@ use common::{
 };
 use host::{
     error,
+    image_privacy::UploadPreparer,
     metrics::{SaturationObservableGuard, SaturationSnapshot},
     telemetry::TelemetryConfig,
     theme_operations::ThemeOperationCoordinator,
@@ -25,12 +27,14 @@ use tokio::{net::TcpListener, sync::oneshot::Receiver, task::JoinHandle};
 use super::support;
 use crate::backup::BackupRunner;
 use crate::cli::StorageArgs;
+use crate::context::with_media_extensions;
 use crate::create_router_with_trusted_proxies;
 use crate::feed::worker::FeedWorker;
 use crate::job_queue::{
     self, JobRunner, JobRunnerGuard, Registration,
     feed::{PublicationHandler, RegenerationHandler},
     mail::{Courier, InvitationHandler, TokenMailHandler},
+    media::MediaReclaimHandler,
 };
 use crate::maintenance::{self, DatabaseMaintenance};
 use crate::metrics::{self, SaturationSources};
@@ -507,23 +511,31 @@ fn publisher_service(
 ) -> Arc<PublisherService> {
     Arc::new(PublisherService::new(storage_path, publisher, write_scope))
 }
+/// The media services that the router and the job runner share. Like
+/// `ServeStorage`, it never leaves the composition root (ADR-0016).
+struct MediaServices {
+    locks: Arc<MediaContentLocks>,
+    ownership: PostMediaOwnership,
+    manager: Arc<MediaManager>,
+}
+
 fn compose_media_services(
     factory: &storage::StorageFactory,
     storage_path: Arc<PathBuf>,
     instance_id: InstanceId,
-    preparer: Arc<host::image_privacy::UploadPreparer>,
-) -> (
-    Arc<MediaContentLocks>,
-    PostMediaOwnership,
-    Arc<MediaManager>,
-) {
+) -> anyhow::Result<MediaServices> {
+    let preparer = UploadPreparer::new(current_exe()?);
     let locks = Arc::new(MediaContentLocks::new(storage_path));
     let resolver = Arc::new(crate::media_ownership::LiveMediaReferenceOwnershipResolver::new());
     let ownership =
         PostMediaOwnership::new(resolver.clone(), instance_id.clone(), factory.site_config());
     let manager =
         Arc::new(factory.media_manager(Arc::clone(&locks), instance_id, resolver, preparer));
-    (locks, ownership, manager)
+    Ok(MediaServices {
+        locks,
+        ownership,
+        manager,
+    })
 }
 
 fn database_maintenance(
@@ -543,6 +555,7 @@ fn job_runner(
     publisher: &Arc<PublisherService>,
     mailer: Arc<dyn MailSender>,
     websub: Arc<dyn WebSubClient>,
+    media_manager: Arc<MediaManager>,
     clock: fn() -> UtcInstant,
 ) -> anyhow::Result<JobRunner> {
     let courier = Courier::new(Arc::clone(&dependencies.site_config), mailer);
@@ -586,6 +599,7 @@ fn job_runner(
             Registration::new(Arc::new(invitations)),
             Registration::new(Arc::new(regenerations)),
             Registration::new(Arc::new(publications)),
+            Registration::new(Arc::new(MediaReclaimHandler::new(media_manager))),
         ],
     )
 }
@@ -677,20 +691,17 @@ fn request_service_context(
 fn compose_server_router(
     factory: &storage::StorageFactory,
     system_inventory: Arc<host::system_theme::SystemArtifactInventory>,
-    storage_path: PathBuf,
+    storage_path: Arc<PathBuf>,
     instance_id: &InstanceId,
     services: ServeRequestServices,
     http_policy: ServeHttpPolicy,
-    preparer: Arc<host::image_privacy::UploadPreparer>,
-) -> (Router, Arc<MediaManager>) {
+    MediaServices {
+        locks,
+        ownership,
+        manager,
+    }: MediaServices,
+) -> Router {
     let dependencies = &ServeStorage::from_factory(factory);
-    let storage_path = Arc::new(storage_path);
-    let (locks, ownership, manager) = compose_media_services(
-        factory,
-        Arc::clone(&storage_path),
-        instance_id.clone(),
-        preparer,
-    );
     let publisher = publisher_service(
         (*storage_path).clone(),
         Arc::clone(&dependencies.publisher),
@@ -747,13 +758,7 @@ fn compose_server_router(
         contexts,
         projector,
     );
-    let app = crate::context::with_media_extensions(
-        app,
-        ownership,
-        Arc::clone(&manager),
-        locks,
-        storage_path,
-    );
+    let app = with_media_extensions(app, ownership, manager, locks, storage_path);
     let app = crate::context::with_post_account_extensions(
         app,
         Arc::clone(&dependencies.posts),
@@ -775,14 +780,13 @@ fn compose_server_router(
         Arc::clone(&dependencies.sessions),
         dependencies.write_scope.clone(),
     );
-    let router = create_router_with_trusted_proxies(
+    create_router_with_trusted_proxies(
         app,
         instance_id,
         http_policy.prod,
         http_policy.trace_parent_enabled,
         http_policy.trusted_proxies,
-    );
-    (router, manager)
+    )
 }
 
 async fn install_and_reconcile_system_artifact_inventory(
@@ -921,10 +925,11 @@ async fn prepare_server_with_trusted_proxies(
         .await
         .context("current Post projection refresh failed")?;
     let dependencies = ServeStorage::from_factory(&factory);
+    let storage_path = Arc::new(storage.storage_path.clone());
     let system_inventory = install_and_reconcile_system_artifacts(
         Arc::clone(&dependencies.themes),
         dependencies.write_scope.clone(),
-        Arc::new(storage.storage_path.clone()),
+        Arc::clone(&storage_path),
     )
     .await?;
     let backup = BackupRunner::new(
@@ -944,8 +949,10 @@ async fn prepare_server_with_trusted_proxies(
         dependencies.write_scope.clone(),
     );
     let websub = default_client(capture.map(|paths| paths.websub.clone()));
-    let mail = Arc::clone(&mailer);
-    let job_runner = job_runner(&dependencies, &publisher, mail, websub, UtcInstant::now)?;
+    let media = compose_media_services(&factory, Arc::clone(&storage_path), instance_id.clone())?;
+    let (mail, reclaim) = (Arc::clone(&mailer), Arc::clone(&media.manager));
+    let clock = UtcInstant::now;
+    let job_runner = job_runner(&dependencies, &publisher, mail, websub, reclaim, clock)?;
     let worker_setup = prepare_background_worker_setup_from_dependencies(
         &dependencies,
         backup.clone(),
@@ -966,11 +973,11 @@ async fn prepare_server_with_trusted_proxies(
         Arc::clone(&dependencies.job_queue),
         dependencies.write_scope.clone(),
     ));
-    let upload_preparer = host::image_privacy::UploadPreparer::new(std::env::current_exe()?);
-    let (router, upload_manager) = compose_server_router(
+    let upload_manager = Arc::clone(&media.manager);
+    let router = compose_server_router(
         &factory,
         system_inventory,
-        storage.storage_path.clone(),
+        storage_path,
         &instance_id,
         ServeRequestServices {
             mail_availability: mailer.availability(),
@@ -982,7 +989,7 @@ async fn prepare_server_with_trusted_proxies(
             trace_parent_enabled: otel_tracing_enabled,
             trusted_proxies,
         },
-        Arc::clone(&upload_preparer),
+        media,
     );
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
@@ -1330,16 +1337,78 @@ mod mail_tests;
 mod tests {
     use super::super::test_support::{assert_command_source, sqlite_storage_args};
     use super::*;
+    use crate::media_ownership::LiveMediaReferenceOwnershipResolver;
+    use crate::websub::NoopWebSubClient;
+    use common::mailer::test_utils::CapturingMailSender;
     use rstest::*;
     use rstest_reuse::*;
     use storage::{
-        DbConnectOptions, MediaTemporaryDirectoryError,
+        DbConnectOptions, MediaTemporaryDirectoryError, ReclaimUnlinkGate,
+        media_jobs::MediaReclaim,
+        open_database,
         test_support::{
-            Backend, backends, confirmed, run_confirmed,
+            Backend, backends, confirmed, media_ref_for, run_confirmed,
             write_scope_with_commit_acknowledgement_loss,
         },
     };
     use tempfile::TempDir;
+
+    /// Serve's runner hands a `media.reclaim` Job to the media manager it is
+    /// given: only the reclaim reaches that manager's unlink gate.
+    ///
+    /// `SQLite` only, deliberately: this checks serve's wiring, which no backend
+    /// changes. The reclaim itself runs on both backends in
+    /// `job_queue::media::tests`.
+    #[tokio::test]
+    async fn serve_runs_media_reclaim_jobs() {
+        let temp = TempDir::new().expect("temp dir");
+        let storage = sqlite_storage_args(&temp);
+        let factory = open_database(&storage.db, &StorageRuntimeConfig::default())
+            .await
+            .expect("open db");
+        let gate = Arc::new(ReclaimUnlinkGate::new());
+        let locks = MediaContentLocks::new(Arc::new(storage.storage_path.clone()));
+        let instance_id = "123e4567-e89b-12d3-a456-426614174000".parse().expect("id");
+        let resolver = Arc::new(LiveMediaReferenceOwnershipResolver::new());
+        let preparer = UploadPreparer::new(current_exe().expect("test executable"));
+        let manager = factory.media_manager(Arc::new(locks), instance_id, resolver, preparer);
+        let manager = manager.with_reclaim_unlink_gate_for_test(Arc::clone(&gate));
+        let job = MediaReclaim::from(&media_ref_for("reclaimed.jpg")).new_job();
+        let (queue, job) = (factory.job_queue(), job.expect("job"));
+        run_confirmed(&factory.write_scope(), "enqueue", move |transaction| {
+            Box::pin(async move {
+                queue
+                    .enqueue_many(transaction, vec![job], UtcInstant::now())
+                    .await
+            })
+        })
+        .await;
+
+        let (mail, hubless) = (
+            Arc::new(CapturingMailSender::new()),
+            Arc::new(NoopWebSubClient),
+        );
+        let publisher = publisher_service(
+            storage.storage_path.clone(),
+            factory.publisher(),
+            factory.write_scope(),
+        );
+        let dependencies = ServeStorage::from_factory(&factory);
+        let reclaims = Arc::new(manager);
+        let runner = job_runner(
+            &dependencies,
+            &publisher,
+            mail,
+            hubless,
+            reclaims,
+            UtcInstant::now,
+        );
+        let guard = runner.expect("runner").start(Duration::from_millis(1));
+        let guard = guard.expect("start");
+        gate.wait_until_unlink().await;
+        gate.release();
+        guard.shutdown().await;
+    }
 
     pub(super) fn test_telemetry(otlp_endpoint: Option<&str>) -> host::telemetry::TelemetryConfig {
         host::telemetry::TelemetryConfig::from_raw(

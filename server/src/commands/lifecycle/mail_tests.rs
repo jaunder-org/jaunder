@@ -72,8 +72,12 @@ impl World {
             self.factory.write_scope(),
         );
         let hubless = Arc::new(NoopWebSubClient);
+        let storage_path = Arc::new(self.args.storage_path.clone());
+        let instance_id = self.jobs.env.base.instance_id().clone();
+        let media = compose_media_services(&self.factory, storage_path, instance_id);
+        let media = media.expect("media services").manager;
         let dependencies = ServeStorage::from_factory(&self.factory);
-        job_runner(&dependencies, &publisher, mailer, hubless, clock)
+        job_runner(&dependencies, &publisher, mailer, hubless, media, clock)
             .expect("job runner")
             .start(Duration::from_millis(1))
             .expect("start")

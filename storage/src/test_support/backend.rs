@@ -6,6 +6,7 @@ use super::postgres::{PG_URL_FILE, PostgresDbGuard, PostgresTestConfig, template
 use crate::job_queue::{DeadLetterQueue, JobQueue, RunnerQueue};
 #[cfg(test)]
 use crate::posts::media::PersistedMediaSubjectKind;
+use crate::posts::media::media_advisory_lock_key;
 use crate::posts::tags::{INSERT_POST_TAG, UPSERT_TAG_RETURNING_ID};
 use crate::sql::QueryStorageExt;
 use crate::{
@@ -25,6 +26,7 @@ use common::media::{
 use common::registration::RegistrationPolicy;
 use common::tag::TagLabel;
 use common::tagged_url::BaseUrl;
+use sqlx::error::DatabaseError;
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres, Sqlite, SqlitePool, Transaction};
 use std::future::{Future, IntoFuture};
@@ -362,6 +364,51 @@ impl CloseablePool {
             }
         };
         Ok(MediaReferenceWriteLock { held })
+    }
+
+    /// Whether another transaction holds the media-reference lock that
+    /// [`lock_media_reference_for_write`](Self::lock_media_reference_for_write)
+    /// takes. It asks without waiting.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if acquiring a connection or asking for the lock fails
+    /// other than by finding it held.
+    pub async fn media_reference_is_locked(&self, media: &MediaRef) -> Result<bool, sqlx::Error> {
+        /// `SQLite`'s result code for a database another connection is writing.
+        const SQLITE_BUSY: &str = "5";
+        match self {
+            CloseablePool::Sqlite(pool) => {
+                // Detached, so that neither its zero busy timeout nor a transaction
+                // it begins returns to the pool: dropping it closes both.
+                let mut conn = pool.acquire().await?.detach();
+                sqlx::query("PRAGMA busy_timeout = 0")
+                    .execute(&mut conn)
+                    .await?;
+                match sqlx::query("BEGIN IMMEDIATE").execute(&mut conn).await {
+                    Err(error)
+                        if error
+                            .as_database_error()
+                            .and_then(DatabaseError::code)
+                            .as_deref()
+                            == Some(SQLITE_BUSY) =>
+                    {
+                        Ok(true)
+                    }
+                    begun => begun.map(|_| false),
+                }
+            }
+            CloseablePool::Postgres(pool) => {
+                let mut tx = pool.begin().await?;
+                // A row comes back only when the lock was free and is now ours.
+                let taken = sqlx::query("SELECT 1 WHERE pg_try_advisory_xact_lock($1)")
+                    .bind_storage(media_advisory_lock_key(media))
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                tx.rollback().await?;
+                Ok(taken.is_none())
+            }
+        }
     }
 }
 
