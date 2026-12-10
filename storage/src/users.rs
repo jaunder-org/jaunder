@@ -271,7 +271,7 @@ pub struct ProfileUpdate<'a> {
 ///
 /// This trait defines the core interface for managing user accounts, including
 /// creation, authentication, and profile management.
-#[cfg_attr(feature = "test-utils", mockall::automock)]
+#[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
 #[async_trait]
 pub trait UserStorage: Send + Sync {
     /// Inserts a user whose password has already been prepared.
