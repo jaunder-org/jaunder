@@ -1,16 +1,16 @@
-# ADR-DRAFT: lettre is patched to a rev-pinned fork for the QUIT timeout
+# ADR-0289: lettre is patched to a rev-pinned fork for the QUIT timeout
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Issue: [#2287](https://github.com/jaunder-org/jaunder/issues/2287)
 
 ## Context
 
-[ADR-0119](../0119-lettre-fork-pinned-by-rev.md) patched lettre to a
-`jaunder-org` fork for its mailbox-grammar fix (#297). The fork later also
-carried a fix for the async SMTP transport, which waited forever for the reply
-to `QUIT` (lettre/lettre#1191). That made a Mail Job's send hang after the
-message was already accepted, so a retry could send it again.
+[ADR-0119](0119-lettre-fork-pinned-by-rev.md) patched lettre to a `jaunder-org`
+fork for its mailbox-grammar fix (#297). The fork later also carried a fix for
+the async SMTP transport, which waited forever for the reply to `QUIT`
+(lettre/lettre#1191). That made a Mail Job's send hang after the message was
+already accepted, so a retry could send it again.
 
 lettre v0.11.26 fixed the mailbox grammar upstream (`15fb55d`) and added
 security fixes: SMTP commands and header values that aren't a single line are

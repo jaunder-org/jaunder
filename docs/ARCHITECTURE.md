@@ -706,7 +706,7 @@ attempt, a reset as requested after each successful send, and an Invitation as
 created when its transaction commits. A message can be sent more than once,
 since its Job can run again. The lettre fork bounds the wait for the reply to
 `QUIT`
-([lettre fork for the QUIT timeout](adr/drafts/lettre-fork-for-the-quit-timeout.md)),
+([lettre fork for the QUIT timeout](adr/0289-lettre-fork-for-the-quit-timeout.md)),
 but the transport's other post-connect reads stay unbounded until
 lettre/lettre#1157, which makes this more likely. A dead letter's diagnostic,
 such as an SMTP reply, can name a recipient.
@@ -714,7 +714,7 @@ such as an SMTP reply, can name a recipient.
 Every address Jaunder accepts is one it can send to: `Email` is validated by
 lettre's `Address`, in the browser as on the server, and the SMTP sender's
 conversion to a lettre `Mailbox` cannot fail
-([Email validated by lettre](adr/drafts/email-validated-by-lettre-address.md)).
+([Email validated by lettre](adr/0288-email-validated-by-lettre-address.md)).
 `common` takes lettre with no features, for its address parser only; `server`
 alone enables the transport.
 
@@ -1591,7 +1591,7 @@ and archive the fork. This is not a revival of the **superseded**
 remains a registry dependency, `quick-xml` remains a direct host dependency for
 non-Atom Service Document, RSD, and shared XML helpers, and lettre's separately
 pinned revision is governed on its own
-([lettre fork for the QUIT timeout](adr/drafts/lettre-fork-for-the-quit-timeout.md)).
+([lettre fork for the QUIT timeout](adr/0289-lettre-fork-for-the-quit-timeout.md)).
 `CONTEXT.md` remains unchanged because no domain vocabulary changes.
 
 Applicable Collections declare open-set `app:categories` terms with `fixed="no"`
@@ -6014,7 +6014,7 @@ correction itself (`:76-83`, #412).
 
 **Dependency patching.** The workspace carries temporary exact-revision git
 `[patch.crates-io]` entries for lettre's async `QUIT` timeout
-([lettre fork for the QUIT timeout](adr/drafts/lettre-fork-for-the-quit-timeout.md)),
+([lettre fork for the QUIT timeout](adr/0289-lettre-fork-for-the-quit-timeout.md)),
 Org export's `orgize`
 ([Org export fork](adr/0228-orgize-v010-special-string-export-fork.md)), and the
 Passkey `webauthn-rs`/`webauthn-rs-core` pair
