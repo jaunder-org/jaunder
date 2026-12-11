@@ -4,10 +4,12 @@
 //!
 //! These live in `common` — which is compiled to WebAssembly as part of the
 //! `web` CSR client — because they pull in no native-only crates, so the web layer
-//! can name `MailAvailability` in its `#[server]` functions. The concrete
+//! can name `MailAvailability` in its `#[server]` functions. `common` uses only
+//! lettre's featureless address parser (for `Email`, #2287). The concrete
 //! senders that need a SMTP stack or filesystem I/O (`LettreMailSender`,
-//! `FileMailSender`) would drag `lettre` into the wasm build, so they live in
-//! `server::mailer` instead and are injected per-consumer (see ADR-0016).
+//! `FileMailSender`) would drag lettre's transport into the wasm build, so they
+//! live in `server::mailer` instead and are injected per-consumer (see
+//! ADR-0016).
 
 use async_trait::async_trait;
 use thiserror::Error;

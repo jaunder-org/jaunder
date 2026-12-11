@@ -1,7 +1,13 @@
 # ADR-0119: lettre is patched to a jaunder-org fork, pinned by rev
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-08-11
+
+> **Superseded** by
+> [`docs/adr/drafts/lettre-fork-for-the-quit-timeout.md`](drafts/lettre-fork-for-the-quit-timeout.md)
+> (#2287). As of lettre v0.11.26 the mailbox-grammar fix below was upstream, and
+> the fork carried only the async SMTP `QUIT` timeout fix. The pinning and
+> `deny.toml` mechanics stood; the reason and the removal condition changed.
 
 ## Context
 

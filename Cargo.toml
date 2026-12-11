@@ -107,7 +107,7 @@ unicode-casefold = "0.2.0"
 rpassword = "7.5.4"
 rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "process", "std"] }
 email_address = "0.2.9"
-lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder"] }
+lettre = { version = "0.11", default-features = false }
 orgize = "0.10.0-alpha.10"
 pulldown-cmark = "0.13.5"
 quick-xml = "0.42.0"
@@ -147,12 +147,13 @@ proc-macro2 = "1.0.107"
 # Update both revisions together, then remove both patches and deny rationale.
 #
 # rev 6d0acc7 = feature/passkey-policy-apis
-# Our lettre fork, until the mailbox-grammar fix lands upstream; pinned by rev,
-# not branch, and paired with a deny.toml allow entry — the why, the removal
-# condition, and how to move the rev are in
-# docs/adr/0119-lettre-fork-pinned-by-rev.md (#297).
+# Our lettre fork, until a lettre release bounds the async SMTP QUIT reply
+# (lettre/lettre#1191); pinned by rev, not branch, and paired with a deny.toml
+# allow entry — the why, the removal condition, and how to move the rev (in
+# both workspaces) are in docs/adr/drafts/lettre-fork-for-the-quit-timeout.md
+# (#2287).
 #
-# rev 0dab75d = stack/domain-literal-and-quit-timeout
+# rev b099478 = stack/quit-timeout (upstream master e05be4d, v0.11.26+)
 [patch.crates-io]
 # Temporary RUSTSEC-2026-0459 bound patch of published sqlx-sqlite 0.9.0 source;
 # provenance, packaging, and coordinated removal: docs/sqlx-sqlite-patch.md.
@@ -161,7 +162,7 @@ sqlx-sqlite = { path = "vendor/sqlx-sqlite-0.9.0" }
 # at 5f26c94dcec2a33b37b1c880ace053b29b5d021e (#1656/#1670/#1697).
 orgize = { git = "https://github.com/jaunder-org/orgize", rev = "17311ba02d4317571fab04a752a479e09bef2397" }
 atom_syndication = { git = "https://github.com/jaunder-org/atom", rev = "921118c311d2117956d86e25052918e7c549ef00" }
-lettre = { git = "https://github.com/jaunder-org/lettre", rev = "0dab75d5fd5a1cdac0416c5b489e315a2b2eff8b" }
+lettre = { git = "https://github.com/jaunder-org/lettre", rev = "b09947884fe3bb634e69f01a870fae6f223d9b0a" }
 webauthn-rs = { git = "https://github.com/jaunder-org/webauthn-rs", rev = "6d0acc73fbf4436b1ed853fa5c8a219dac304a8e" }
 webauthn-rs-core = { git = "https://github.com/jaunder-org/webauthn-rs", rev = "6d0acc73fbf4436b1ed853fa5c8a219dac304a8e" }
 

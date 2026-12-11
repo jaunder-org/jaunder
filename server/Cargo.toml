@@ -50,7 +50,7 @@ opentelemetry-otlp.workspace = true
 log.workspace = true
 processkit = "3.3.4"
 sqlx = { workspace = true, features = ["postgres"] }
-lettre.workspace = true
+lettre = { workspace = true, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder"] }
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true

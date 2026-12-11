@@ -1,15 +1,18 @@
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
 
-use email_address::{EmailAddress, Options};
+use lettre::Address;
 use macros::StrNewtype;
 
 /// A validated, domain-normalized email address (RFC 5321/6531 addr-spec).
 ///
 /// Constructed via [`FromStr`] — the single validating/normalizing chokepoint,
-/// backed by the `email_address` crate. The DNS domain is lowercased (it is
-/// case-insensitive per RFC) while the local-part is preserved (it is not); a
-/// domain-literal (`[192.0.2.1]` / `[IPv6:…]`) is left verbatim. Display-name /
+/// backed by lettre's [`Address`], so every `Email` is an address the mailer can
+/// send to (#2287): an address literal must be an IP address, and an
+/// internationalized domain must map to a host name. The DNS domain is
+/// lowercased (it is case-insensitive per RFC) while the local-part is preserved
+/// (it is not); a domain-literal (`[192.0.2.1]` / `[IPv6:…]`) is left verbatim.
+/// lettre takes only the addr-spec, so display-name /
 /// angle-bracket forms (`Foo <a@b>`) are rejected — an `Email` is a bare address,
 /// not a mailbox. The rest of the ADR-0063 string-newtype trailer (`Display`,
 /// `AsRef<str>`, `Borrow<str>`, `Deref<Target = str>`, owned `String` conversions,
@@ -53,11 +56,10 @@ impl FromStr for Email {
     type Err = InvalidEmail;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // Reject the display-name form that `email_address` accepts by default —
-        // for a bare-address primitive it is a typo, not input to silently strip.
-        let addr = EmailAddress::parse_with_options(s, Options::default().without_display_text())
-            .map_err(|_| InvalidEmail)?;
-        // `email_address` is case-preserving. Canonicalize the DNS domain's ASCII
+        // lettre's addr-spec parser is the rule, so every `Email` is an address
+        // the mailer can send to. It takes no display-name form.
+        let addr = Address::from_str(s).map_err(|_| InvalidEmail)?;
+        // lettre is case-preserving. Canonicalize the DNS domain's ASCII
         // case only: `to_ascii_lowercase` is exactly what RFC-5321 case-insensitivity
         // covers, and — unlike `to_lowercase` — it can never change a non-ASCII
         // (EAI/IDN) domain's length. A length-changing lowercasing (e.g. `İ` → `i` +
@@ -66,9 +68,9 @@ impl FromStr for Email {
         // reads (the serde bridge re-runs `FromStr`). A domain-literal is left verbatim.
         let domain = addr.domain();
         let canonical = if domain.starts_with('[') {
-            format!("{}@{}", addr.local_part(), domain)
+            format!("{}@{}", addr.user(), domain)
         } else {
-            format!("{}@{}", addr.local_part(), domain.to_ascii_lowercase())
+            format!("{}@{}", addr.user(), domain.to_ascii_lowercase())
         };
         Ok(Email(canonical))
     }
@@ -92,14 +94,45 @@ mod tests {
 
     #[test]
     fn email_rejects_display_name_form() {
-        // Accepted by email_address by default, but not a bare address.
+        // A mailbox, not a bare address.
         assert!("Foo <a@b.com>".parse::<Email>().is_err());
     }
 
     #[test]
-    fn email_preserves_domain_literal_verbatim() {
-        let e: Email = "user@[127.0.0.1]".parse().unwrap();
-        assert_eq!(e, "user@[127.0.0.1]");
+    fn email_preserves_ip_address_literals_verbatim() {
+        for raw in [
+            "user@[127.0.0.1]",
+            "user@[192.0.2.1]",
+            "user@[IPv6:2001:db8::1]",
+        ] {
+            assert_eq!(raw.parse::<Email>().unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn email_accepts_an_internationalized_domain() {
+        let raw = "user@münchen.de";
+        assert_eq!(raw.parse::<Email>().unwrap(), raw);
+    }
+
+    #[test]
+    fn email_rejects_addresses_lettre_cannot_send_to() {
+        // A literal that is not an IP address, and a domain whose IDNA mapping
+        // is an IP address (fullwidth digits): neither is a deliverable host.
+        assert!("user@[example.com]".parse::<Email>().is_err());
+        assert!(
+            "user@\u{ff11}.\u{ff12}.\u{ff13}.\u{ff14}"
+                .parse::<Email>()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn email_accepts_a_quoted_local_part_containing_an_angle_bracket() {
+        // A display-form parser can read ` <` as the start of display text; in a
+        // quoted local part it is not, and lettre sends it.
+        let raw = r#""a <b"@example.com"#;
+        assert_eq!(raw.parse::<Email>().unwrap(), raw);
     }
 
     #[test]

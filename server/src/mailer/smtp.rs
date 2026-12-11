@@ -65,7 +65,8 @@ impl LettreMailSender {
         tls_relay: fn(&str) -> Result<AsyncSmtpTransportBuilder, lettre::transport::smtp::Error>,
     ) -> Result<Self, BuildMailerError> {
         // Fallible, unlike the conversions in `build_message`. Those take an
-        // `Email`, which always survives lettre's parser (#297). This takes an
+        // `Email`, which lettre validated and which survives its display-form
+        // parser (#297, #2287). This takes an
         // operator-authored `SmtpSender`: parse it through `common::Mailbox` to
         // normalize any accepted display-name spelling to Mailbox's RFC-safe render
         // form (#837), then let lettre validate its own boundary.
@@ -129,7 +130,8 @@ impl LettreMailSender {
             return Err(MailError::Send(Box::new(NoRecipients)));
         }
 
-        // Every `Email` survives lettre's display-form parser (see
+        // Every `Email` is a lettre `Address` (#2287) and survives lettre's
+        // display-form parser (see
         // `every_email_survives_lettres_display_form_parser`), so neither of
         // these conversions can fail (#297).
         let from: Mailbox = match message.from.as_ref() {
@@ -201,43 +203,47 @@ mod tests {
     use super::*;
 
     /// Addresses spanning both grammars: ordinary forms, the two families the
-    /// RFC 5322 *display-form* parser chokes on (domain-literals and quoted
-    /// local parts), and an internationalized address.
+    /// RFC 5322 *display-form* parser used to choke on (domain-literals and
+    /// quoted local parts), and internationalized addresses.
     const ADDRESS_CORPUS: &[&str] = &[
         "user@example.com",
         "USER@Example.COM",
         "user+tag@example.com",
         "first.last@sub.example.co.uk",
         "!#$%&'*+-/=?^_`{|}~@example.com",
+        // A bare IP address as the domain.
+        "user@1.2.3.4",
         // Domain-literals — RFC 5321 `address-literal`.
         "user@[127.0.0.1]",
         "user@[192.0.2.1]",
         "user@[IPv6:2001:db8::1]",
+        "user@[ipv6:2001:db8::1]",
+        "user@[2001:db8::1]",
         // Quoted local parts — RFC 5321 `Quoted-string`.
         "\"quoted\"@example.com",
         "\"has space\"@example.com",
         "\"has@at\"@example.com",
         "\"a<b\"@example.com",
+        "\"a <b\"@example.com",
         "\"a,b\"@example.com",
+        "\"a\\\"b\"@example.com",
         // Internationalized (EAI). Sending one additionally needs the server to
         // advertise SMTPUTF8, which is a capability question, not a parsing one.
         "user@İ.com",
         "user@münchen.de",
+        "user@\u{ff45}xample\u{ff0e}com",
+        "sömething@example.com",
     ];
 
     /// The invariant the `unreachable!`s in this module rest on: every address
     /// `Email` accepts survives lettre's **display-form** parser and yields a
     /// buildable `Message`.
     ///
-    /// `Address` alone is not the invariant. `Headers` stores each header as a
-    /// string and re-parses it on `get`, so `MessageBuilder::build` puts every
-    /// address back through `Mailbox::from_str` — which is where lettre used to
-    /// reject legal addresses it had just rendered (#297).
-    ///
-    /// **This is the tripwire for the `[patch.crates-io]` entry.** The fix is
-    /// carried as a patch until it is released upstream; drop the patch and the
-    /// build re-resolves to a lettre that compiles perfectly and mis-parses
-    /// quietly, so nothing else fails first. This test is the thing that fails.
+    /// `Email` is validated by lettre's `Address` (#2287), but `Address` alone is
+    /// not the invariant. `Headers` stores each header as a string and re-parses
+    /// it on `get`, so `MessageBuilder::build` puts every address back through
+    /// `Mailbox::from_str` — which is where lettre used to reject legal addresses
+    /// it had just rendered (#297, fixed upstream in v0.11.26).
     ///
     /// Two limits, stated so they are not mistaken for more than they are: the
     /// corpus is a sample, while the `unreachable!`s claim totality; and this
@@ -256,8 +262,7 @@ mod tests {
             assert!(
                 parsed.is_ok(),
                 "Email accepted {raw:?} but lettre's display-form parser \
-                 rejected it — has the lettre [patch.crates-io] entry been \
-                 dropped? See #297",
+                 rejected it. See #297 and #2287",
             );
             let Ok(mailbox) = parsed else {
                 unreachable!("just asserted ok");
@@ -420,7 +425,7 @@ mod tests {
     }
 
     /// Addresses that are RFC-legal, that `Email` accepts, and that lettre's
-    /// display-form parser rejected before the patch: a domain-literal and two
+    /// display-form parser rejected before v0.11.26: a domain-literal and two
     /// quoted local parts (one containing the `@` that the naive split trips
     /// over).
     const DIVERGENT: &[&str] = &[

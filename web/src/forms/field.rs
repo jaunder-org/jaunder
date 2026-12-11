@@ -199,11 +199,9 @@ mod tests {
         assert_eq!(field_error::<Username>("").as_deref(), Some(expected));
         assert!(field_error::<Password>("short").is_some()); // < 8 chars
         assert!(field_error::<Tag>("Bad Tag").is_some());
-        // `Email`'s message carries the underlying `email_address` reason after our
-        // label, so assert the prefix rather than couple to the crate's wording.
-        assert!(
-            field_error::<Email>("not-an-email")
-                .is_some_and(|m| m.starts_with("invalid email address"))
+        assert_eq!(
+            field_error::<Email>("not-an-email").as_deref(),
+            Some("invalid email address")
         );
         // An empty / whitespace-only audience name yields the newtype's own message.
         assert_eq!(
