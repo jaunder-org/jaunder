@@ -317,6 +317,8 @@ convention). See the Status column below for each ADR's current status.
 | [0285](adr/0285-host-floor-admits-workspace-leaves.md)                   | The host floor admits workspace leaf crates                                                                  | accepted   |
 | [0286](adr/0286-durable-job-queue-in-the-application-database.md)        | Durable job queue in the application database                                                                | accepted   |
 | [0287](adr/0287-withdraw-the-empty-application-crate.md)                 | Withdraw the empty `application` crate                                                                       | accepted   |
+| [0288](adr/0288-email-validated-by-lettre-address.md)                    | Email is validated by lettre's Address                                                                       | accepted   |
+| [0289](adr/0289-lettre-fork-for-the-quit-timeout.md)                     | lettre is patched to a rev-pinned fork for the QUIT timeout                                                  | accepted   |
 
 <!-- adr-table:end -->
 

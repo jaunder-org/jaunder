@@ -1,6 +1,6 @@
-# ADR-DRAFT: Email is validated by lettre's Address
+# ADR-0288: Email is validated by lettre's Address
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Issue: [#2287](https://github.com/jaunder-org/jaunder/issues/2287)
 
@@ -39,7 +39,7 @@ instead of panicking.
 ## Consequences
 
 - The browser and the server reject the same addresses, as
-  [ADR-0065](../0065-client-side-domain-validation.md) requires.
+  [ADR-0065](0065-client-side-domain-validation.md) requires.
 - `Email` gains one form: a quoted local part containing ` <`, such as
   `"a <b"@example.com`. `email_address` read that as display text. lettre's
   parser and message builder both handle it.

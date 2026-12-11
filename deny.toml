@@ -253,7 +253,7 @@ allow-git = []
 # github.com organizations to allow git sources for
 #
 # `jaunder-org` carries exact-revision `[patch.crates-io]` entries for lettre's
-# async QUIT timeout (#2287; docs/adr/drafts/lettre-fork-for-the-quit-timeout.md)
+# async QUIT timeout (#2287; docs/adr/0289-lettre-fork-for-the-quit-timeout.md)
 # and WebAuthn Passkey policy
 # (#1455; docs/adr/0194-passkeys-are-additive-cookie-session-credentials.md),
 # and Org special-string/footnote/verse export

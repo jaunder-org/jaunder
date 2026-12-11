@@ -150,7 +150,7 @@ proc-macro2 = "1.0.107"
 # Our lettre fork, until a lettre release bounds the async SMTP QUIT reply
 # (lettre/lettre#1191); pinned by rev, not branch, and paired with a deny.toml
 # allow entry — the why, the removal condition, and how to move the rev (in
-# both workspaces) are in docs/adr/drafts/lettre-fork-for-the-quit-timeout.md
+# both workspaces) are in docs/adr/0289-lettre-fork-for-the-quit-timeout.md
 # (#2287).
 #
 # rev b099478 = stack/quit-timeout (upstream master e05be4d, v0.11.26+)
