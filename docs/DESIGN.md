@@ -193,21 +193,23 @@ stdout logging and its local filters remain available. The shared endpoint
 precedence is `JAUNDER_OTEL_EXPORTER_OTLP_ENDPOINT`, then
 `OTEL_EXPORTER_OTLP_ENDPOINT`.
 
-Caddy logs use a separate native route: the managed Caddy service is assigned to
-journal namespace `jaunder`, and each enabled managed vhost emits one JSON
-access logger to stdout. The supported `systemd-journal-upload` service sends
-that namespace directly to VictoriaLogs; its configured base URL is
-`http://127.0.0.1:9428/logs/insert/journald`, and the uploader appends
-`/upload`. This source includes possible namespace-internal entries, not only
-`caddy.service`; it does not upload the default host journal. Find Caddy's local
-service/access records with `journalctl --namespace=jaunder -u caddy.service`.
-Ordinary `journalctl -u caddy.service` without a namespace sees the default
-namespace, not these records. Caddy's native redaction of Cookie, Set-Cookie,
-Authorization, and Proxy-Authorization remains enabled, and records are not
-parsed or projected before storage. A failed upload can replay previously stored
-records during recovery; steady-state ingestion uses one logger per vhost, but
-exactly-once or universal lossless delivery is not promised. See the
-[Caddy journald upload decision](adr/0215-caddy-native-journald-upload.md).
+Caddy logs use a separate route. Each enabled managed vhost writes JSON access
+records to `/var/log/caddy/access-<host>.log` (under `services.caddy.logDir`),
+and Caddy's own errors go to `/var/log/caddy/caddy.log`; the files are mode
+`0640`. The Collector tails exactly those files and stores each record in
+VictoriaLogs as separate fields under `service.name:caddy`, for example
+`service.name:caddy status:>=500` or
+`service.name:caddy request.host:"example.org"`; `log.file.name` names the
+source file. Operator vhosts that log into the same directory are not shipped.
+Read local records in the files themselves; `journalctl -u caddy.service` shows
+only Caddy's CLI output from before its logger starts, which is not stored.
+Caddy's native redaction of Cookie, Set-Cookie, Authorization, and
+Proxy-Authorization remains its only redaction. Records stored before this route
+existed keep one JSON string in `_msg`; query them with `| unpack_json` until
+retention expires them. Collector restarts and VictoriaLogs outages delay
+records through a persisted queue until it is full; replay is possible and
+exactly-once delivery is not promised. See the
+[Caddy structured log files decision](adr/drafts/caddy-structured-log-files.md).
 
 For message verification, open the VictoriaLogs UI using loopback/SSH access or
 the authenticated observability host below. Select an explicit time window

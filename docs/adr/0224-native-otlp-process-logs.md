@@ -54,6 +54,13 @@ exporter; metrics are unchanged. The canonical shared fragment is
 launchers/VMs and source closures must agree on the effective merged pipelines;
 array merging must not silently bypass the policy.
 
+> **Amended by
+> [`docs/adr/drafts/caddy-structured-log-files.md`](drafts/caddy-structured-log-files.md)**
+> (#2294). The rule above covered Jaunder-source pipelines. As of 2026-12-17 the
+> Collector also carried Caddy's own logs, a non-Jaunder source, on a separate
+> `logs/caddy` pipeline and exporter without this policy; Caddy's native header
+> redaction remained their only redaction.
+
 This **amends ADR-0011's pre-Collector privacy interpretation**: raw SDK data,
 OTLP transport and trusted Collector input are accepted processing locations,
 not durable export exceptions. Victoria/file outputs and persisted Collector

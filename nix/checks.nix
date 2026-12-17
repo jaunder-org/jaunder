@@ -2089,7 +2089,7 @@ mkWasmCoverageMeasurementProducer =
     assert stackEvaluationFails (pkgs.lib.recursiveUpdate runtimeAuthStackOptions { observability.basicAuth.passwordHash = validStackBasicAuth.passwordHash; });
     assert runtimeAuthStack.config.systemd.services.caddy.serviceConfig.LoadCredential == [ "jaunder-observability:/run/secrets/observability-users" ];
     assert runtimeAuthStack.config.systemd.services.caddy.serviceConfig.RefreshOnReload == "credentials";
-    assert runtimeAuthStack.config.systemd.services.caddy.serviceConfig.LogNamespace == "jaunder";
+    assert !(runtimeAuthStack.config.systemd.services.caddy.serviceConfig ? LogNamespace);
     assert !(runtimeAuthStack.config.systemd.services.caddy.serviceConfig ? ExecStartPre);
     assert runtimeAuthStack.config.systemd.services.caddy.serviceConfig.ExecReload == [ "" "${pkgs.lib.getExe pkgs.caddy} reload --config /etc/caddy/caddy_config --adapter caddyfile --force" ];
     assert literalPercentAuthStack.config.services.jaunder.stack.observability.basicAuth.credentialsFile == "/run/secrets/users%n";
@@ -2151,9 +2151,26 @@ mkWasmCoverageMeasurementProducer =
       && stack.config.services.opentelemetry-collector.validateConfigFile
       && stack.config.services.opentelemetry-collector.configFile == null
       && service.ExecStart == "${pkgs.opentelemetry-collector-contrib}/bin/otelcol-contrib --config=file:${stack.config.system.build.opentelemetryCollectorConfig}"
-      && builtins.attrNames settings == [ "exporters" "processors" "receivers" "service" ]
-      && !(builtins.elem "systemd-journal" (service.SupplementaryGroups or [ ]))
-      && builtins.attrNames settings.receivers == [ "otlp" ]
+      && builtins.attrNames settings == [ "exporters" "extensions" "processors" "receivers" "service" ]
+      && service.SupplementaryGroups == [ "caddy" ]
+      && builtins.attrNames settings.receivers == [ "file_log/caddy" "otlp" ]
+      && settings.receivers."file_log/caddy".include == [ "/var/log/caddy/caddy.log" "/var/log/caddy/access-jaunder.example.test.log" ]
+      && settings.receivers."file_log/caddy".storage == "file_storage"
+      && !(settings.receivers."file_log/caddy" ? start_at)
+      && settings.extensions.file_storage == {
+        directory = "/var/lib/opentelemetry-collector/file_storage";
+        create_directory = true;
+      }
+      && settings.service.extensions == [ "file_storage" ]
+      && settings.service.pipelines."logs/caddy" == {
+        receivers = [ "file_log/caddy" ];
+        exporters = [ "otlphttp/caddy" ];
+      }
+      && settings.exporters."otlphttp/caddy" == {
+        logs_endpoint = "http://127.0.0.1:9428/logs/insert/opentelemetry/v1/logs";
+        sending_queue.storage = "file_storage";
+        retry_on_failure.max_elapsed_time = 0;
+      }
       && settings.receivers.otlp.protocols.grpc.endpoint == "127.0.0.1:4317"
       && settings.receivers.otlp.protocols.http.endpoint == "127.0.0.1:4318"
       && settings.processors == (collectorPolicy.processors // { batch = { }; })
@@ -2176,8 +2193,8 @@ mkWasmCoverageMeasurementProducer =
         metrics_endpoint = "http://127.0.0.1:8428/metrics/opentelemetry/v1/metrics";
       }
       && stack.config.services.victoriametrics.extraOptions == [ "-http.pathPrefix=/metrics" "-opentelemetry.usePrometheusNaming" ]
-      && builtins.attrNames settings.exporters == [ "otlphttp/victorialogs" "otlphttp/victoriametrics" "otlphttp/victoriatraces" ]
-      && builtins.attrNames settings.service.pipelines == [ "logs" "metrics" "traces" ]
+      && builtins.attrNames settings.exporters == [ "otlphttp/caddy" "otlphttp/victorialogs" "otlphttp/victoriametrics" "otlphttp/victoriatraces" ]
+      && builtins.attrNames settings.service.pipelines == [ "logs" "logs/caddy" "metrics" "traces" ]
     ) [ sqliteStack postgresStack ];
     assert builtins.all (pair:
       let
@@ -2193,16 +2210,29 @@ mkWasmCoverageMeasurementProducer =
     assert sqliteStack.config.services.opentelemetry-collector.settings.exporters."otlphttp/victorialogs".logs_endpoint == "http://127.0.0.1:9428/logs/insert/opentelemetry/v1/logs";
     assert builtins.hasAttr "jaunder.example.test" bcryptStack.config.services.caddy.virtualHosts;
     assert builtins.hasAttr "observe.example.test" bcryptStack.config.services.caddy.virtualHosts;
-    assert sqliteStack.config.systemd.services.caddy.serviceConfig.LogNamespace == "jaunder";
-    assert sqliteStack.config.services.journald.upload.enable;
-    assert sqliteStack.config.services.journald.upload.settings.Upload.URL == "http://127.0.0.1:9428/logs/insert/journald";
-    assert sqliteStack.config.systemd.services.systemd-journal-upload.serviceConfig.ExecStart == [ "" "${pkgs.systemd}/lib/systemd/systemd-journal-upload --namespace=jaunder --save-state" ];
-    assert bcryptStack.config.services.journald.upload.settings.Upload.URL == "http://127.0.0.1:9428/logs/insert/journald";
-    assert bcryptStack.config.systemd.services.caddy.serviceConfig.LogNamespace == "jaunder";
-    assert bcryptStack.config.services.caddy.virtualHosts."jaunder.example.test".logFormat == null;
-    assert bcryptStack.config.services.caddy.virtualHosts."observe.example.test".logFormat == null;
-    assert builtins.length (pkgs.lib.splitString "log { output stdout format json }" bcryptStack.config.services.caddy.virtualHosts."jaunder.example.test".extraConfig) == 2;
-    assert builtins.length (pkgs.lib.splitString "log { output stdout format json }" bcryptStack.config.services.caddy.virtualHosts."observe.example.test".extraConfig) == 2;
+    # Caddy logs reach VictoriaLogs only through its JSON files and the Collector.
+    assert builtins.all (stack:
+      !(stack.config.systemd.services.caddy.serviceConfig ? LogNamespace)
+      && !stack.config.services.journald.upload.enable
+    ) [ sqliteStack bcryptStack ];
+    assert builtins.all (logger:
+      builtins.all (line: pkgs.lib.hasInfix line logger.format) [ "output file /var/log/caddy/${logger.file} {" "mode 0640" "format json" ]
+      && !(pkgs.lib.hasInfix "stdout" logger.format)
+    ) ([
+      { file = "caddy.log"; format = bcryptStack.config.services.caddy.logFormat; }
+    ] ++ map (host: { file = "access-${host}.log"; format = bcryptStack.config.services.caddy.virtualHosts.${host}.logFormat; }) [ "jaunder.example.test" "observe.example.test" ]);
+    assert pkgs.lib.hasInfix "level ERROR" bcryptStack.config.services.caddy.logFormat;
+    # Each managed vhost has exactly one access logger: the NixOS logFormat one.
+    assert builtins.all (host: !(pkgs.lib.hasInfix "log {" bcryptStack.config.services.caddy.virtualHosts.${host}.extraConfig)) [ "jaunder.example.test" "observe.example.test" ];
+    assert bcryptStack.config.services.opentelemetry-collector.settings.receivers."file_log/caddy".include
+      == map (name: "/var/log/caddy/${name}") [ "caddy.log" "access-jaunder.example.test.log" "access-observe.example.test.log" ];
+    assert
+      let
+        rules = bcryptStack.config.systemd.tmpfiles.settings."10-jaunder-caddy-logs";
+        shipped = bcryptStack.config.services.opentelemetry-collector.settings.receivers."file_log/caddy".include;
+      in
+      builtins.attrNames rules == builtins.sort builtins.lessThan shipped
+      && builtins.all (path: builtins.attrNames rules.${path} == [ "z" ] && { inherit (rules.${path}.z) mode user group; } == { mode = "0640"; user = "caddy"; group = "caddy"; }) shipped;
     assert pkgs.lib.hasInfix "reverse_proxy 127.0.0.1:3000" bcryptStack.config.services.caddy.virtualHosts."jaunder.example.test".extraConfig;
     assert pkgs.lib.hasInfix "header_up -Forwarded" bcryptStack.config.services.caddy.virtualHosts."jaunder.example.test".extraConfig;
     assert pkgs.lib.hasInfix "operator $2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ" bcryptStack.config.services.caddy.virtualHosts."observe.example.test".extraConfig;
@@ -2594,42 +2624,24 @@ mkWasmCoverageMeasurementProducer =
           + " -H 'Cookie: issue1850-file-cookie-secret'"
           + " -H 'Proxy-Authorization: issue1850-file-proxy-secret' > /dev/null"
         )
+        # Caddy access records reach VictoriaLogs as separate fields.
+        caddy_store_query = "curl -fsSG --data-urlencode 'query=service.name:caddy' http://127.0.0.1:9428/logs/select/logsql/query"
+        def caddy_stored(marker):
+          return [record for record in log_records(caddy_store_query) if marker in record.get("request.uri", "")]
         for marker in [file_app_marker, file_obs_marker]:
-          machine.wait_until_succeeds(
-            "journalctl --namespace=jaunder -u caddy.service --no-pager -o cat | grep -F " + marker,
-            timeout=30,
-          )
-          machine.wait_until_succeeds(
-            "curl -fsSG --data-urlencode 'query=_msg:*issue1850-file*' "
-            + "http://127.0.0.1:9428/logs/select/logsql/query | grep -F " + marker,
-            timeout=60,
-          )
-        file_source = [json.loads(line) for line in machine.succeed(
-          "journalctl --namespace=jaunder -u caddy.service --no-pager -o json"
-        ).splitlines()]
-        file_store = log_records(
-          "curl -fsSG --data-urlencode 'query=_msg:*issue1850-file*' "
-          + "http://127.0.0.1:9428/logs/select/logsql/query"
-        )
-        for marker in [file_app_marker, file_obs_marker]:
-          sources = [record for record in file_source if marker in record.get("MESSAGE", "")]
-          stored = [record for record in file_store if marker in record.get("_msg", "")]
-          assert len(sources) == 1 and len(stored) == 1, (marker, sources, stored)
-          source_record = sources[0]
+          machine.wait_until_succeeds(caddy_store_query + " | grep -F " + marker, timeout=120)
+          stored = caddy_stored(marker)
+          assert len(stored) == 1, (marker, stored)
           stored_record = stored[0]
-          assert source_record["_NAMESPACE"] == "jaunder", source_record
-          assert source_record["_SYSTEMD_UNIT"] == "caddy.service", source_record
-          assert stored_record["_msg"] == source_record["MESSAGE"], (source_record, stored_record)
-          caddy_record = json.loads(source_record["MESSAGE"])
-          assert marker in caddy_record["request"]["uri"], caddy_record
+          assert stored_record["_msg"] == "handled request", stored_record
           for header in ["Cookie", "Authorization", "Proxy-Authorization"]:
-            assert caddy_record["request"]["headers"][header] == ["REDACTED"], caddy_record
-          assert caddy_record["resp_headers"]["Set-Cookie"] == ["REDACTED"], caddy_record
+            assert json.loads(stored_record["request.headers." + header]) == ["REDACTED"], (header, stored_record)
+          assert json.loads(stored_record["resp_headers.Set-Cookie"]) == ["REDACTED"], stored_record
           for secret in [
             "issue1850-file-cookie-secret", "issue1850-file-auth-secret",
             "issue1850-file-proxy-secret", "issue1850-file-set-cookie-secret",
           ]:
-            assert secret not in stored_record["_msg"], stored_record
+            assert secret not in json.dumps(stored_record), stored_record
         previous_pid = machine.succeed("systemctl show --value -p MainPID caddy").strip()
         # An unrelated shared-Caddy site is applied by the ordinary reload, without restarting.
         machine.succeed("cp /etc/caddy/caddy_config /tmp/reloaded-caddy; printf '\\nhttps://shared.stack.test {\\n tls internal\\n respond shared\\n}\\n' >> /tmp/reloaded-caddy; mv /tmp/reloaded-caddy /etc/caddy/caddy_config")
@@ -2712,33 +2724,16 @@ mkWasmCoverageMeasurementProducer =
             for path in ["/metrics/", "/metrics/api/v1/query?query=up", "/logs/", "/logs/select/logsql/query?query=uri:*", "/traces/", "/traces/select/jaeger/api/services", "/unmatched"]:
               assert caddy_status(path, old_option) == "401", path
             assert_ingress()
-            machine.succeed("systemctl show caddy -p LogNamespace --value | grep -Fx jaunder")
             rotation_marker = "issue1850-credential-rotation-" + operation
             machine.succeed(
               "curl " + curl_options + " -ksSf --resolve observe.stack.test:443:127.0.0.1"
               + auth_option + " https://observe.stack.test/metrics/?proof=" + rotation_marker
               + " > /dev/null"
             )
-            machine.wait_until_succeeds(
-              "journalctl --namespace=jaunder -u caddy.service --no-pager -o cat | grep -F " + rotation_marker,
-              timeout=30,
-            )
-            machine.wait_until_succeeds(
-              "curl -fsSG --data-urlencode 'query=_msg:*issue1850-credential-rotation*' "
-              + "http://127.0.0.1:9428/logs/select/logsql/query | grep -F " + rotation_marker,
-              timeout=60,
-            )
-            rotation_source = [json.loads(line) for line in machine.succeed(
-              "journalctl --namespace=jaunder -u caddy.service --no-pager -o json"
-            ).splitlines()]
-            rotation_store = log_records(
-              "curl -fsSG --data-urlencode 'query=_msg:*issue1850-credential-rotation*' "
-              + "http://127.0.0.1:9428/logs/select/logsql/query"
-            )
-            source_matches = [record for record in rotation_source if rotation_marker in record.get("MESSAGE", "")]
-            store_matches = [record for record in rotation_store if rotation_marker in record.get("_msg", "")]
-            assert len(source_matches) == 1 and len(store_matches) == 1, (source_matches, store_matches)
-            assert store_matches[0]["_msg"] == source_matches[0]["MESSAGE"], (source_matches[0], store_matches[0])
+            # Caddy's access log keeps shipping across the credential reload/restart.
+            machine.wait_until_succeeds(caddy_store_query + " | grep -F " + rotation_marker, timeout=120)
+            store_matches = caddy_stored(rotation_marker)
+            assert len(store_matches) == 1 and store_matches[0]["_msg"] == "handled request", store_matches
         machine.succeed("rm /run/systemd/system/caddy.service.d/zz-test-restart.conf; systemctl daemon-reload")
         ''}
 
@@ -2766,8 +2761,9 @@ mkWasmCoverageMeasurementProducer =
           + "; ! grep -Eq \"^Groups:.*(^|[[:space:]])$journal_gid([[:space:]]|$)\""
           + " /proc/%s/status" % collector_pid
         )
+        # Caddy's group (for its log files) is the Collector's only extra group.
         machine.succeed(
-          "test -z \"$(systemctl show --property SupplementaryGroups --value opentelemetry-collector.service)\""
+          "test \"$(systemctl show --property SupplementaryGroups --value opentelemetry-collector.service)\" = caddy"
         )
 
         ${pkgs.lib.optionalString captureSignals ''
@@ -3294,8 +3290,8 @@ e2eGateChecks
   e2e = self.packages.${system}.e2e-checks;
 
   jaunder-stack-module = jaunderStackModuleCheck;
-  jaunder-caddy-journal-upload = pkgs.testers.nixosTest {
-    name = "jaunder-caddy-journal-upload";
+  jaunder-caddy-log-ingest = pkgs.testers.nixosTest {
+    name = "jaunder-caddy-log-ingest";
     globalTimeout = 600;
     nodes.machine = { lib, pkgs, ... }: {
       imports = [ self.nixosModules.jaunder-stack ];
@@ -3315,251 +3311,147 @@ e2eGateChecks
       };
       services.caddy.virtualHosts."jaunder.stack.test".extraConfig = lib.mkAfter ''
         tls internal
-        header Set-Cookie "issue1850-set-cookie-secret"
+        header Set-Cookie "issue2294-set-cookie-secret"
       '';
       services.caddy.virtualHosts."observe.stack.test".extraConfig = lib.mkAfter ''
         tls internal
-        header Set-Cookie "issue1850-set-cookie-secret"
+        header Set-Cookie "issue2294-set-cookie-secret"
       '';
       system.stateVersion = "26.05";
     };
     testScript = ''
+      import calendar
       import json
 
       machine.start()
-      for unit in ["caddy", "victorialogs", "systemd-journal-upload"]:
+      for unit in ["caddy", "victorialogs", "opentelemetry-collector", "jaunder"]:
         machine.wait_for_unit(unit, timeout=90)
       machine.wait_for_open_port(443)
       machine.wait_for_open_port(9428)
 
-      app_marker = "issue1850-app-native-record"
-      obs_marker = "issue1850-observability-native-record"
-      machine.succeed(
-        "curl -ksSf --resolve jaunder.stack.test:443:127.0.0.1 "
-        + "https://jaunder.stack.test/?proof=" + app_marker
-        + " -H 'Cookie: issue1850-cookie-secret'"
-        + " -H 'Authorization: issue1850-auth-secret'"
-        + " -H 'Proxy-Authorization: issue1850-proxy-auth-secret' > /dev/null"
-      )
-      machine.succeed(
-        "curl -ksSf --resolve observe.stack.test:443:127.0.0.1 "
-        + "-u operator:stack-password https://observe.stack.test/metrics/?proof=" + obs_marker
-        + " -H 'Cookie: issue1850-cookie-secret'"
-        + " -H 'Proxy-Authorization: issue1850-proxy-auth-secret' > /dev/null"
-      )
-      machine.succeed(
-        "printf 'issue1850-namespace-bookkeeping\\n' | systemd-cat --namespace=jaunder --identifier=issue1850-proof"
-      )
-      machine.succeed(
-        "printf 'issue1850-default-namespace-exclusion\\n' | systemd-cat --identifier=issue1850-default-proof"
-      )
-
-      def source_records():
-        output = machine.succeed("journalctl --namespace=jaunder -u caddy.service --no-pager -o json")
-        return [json.loads(line) for line in output.splitlines() if line]
-
-      def namespace_records():
-        output = machine.succeed("journalctl --namespace=jaunder --no-pager -o json")
-        return [json.loads(line) for line in output.splitlines() if line]
-
-      def stored_records():
-        output = machine.succeed(
-          "curl -fsSG --data-urlencode 'query=_msg:*issue1850*' "
-          + "http://127.0.0.1:9428/logs/select/logsql/query"
-        )
-        return [json.loads(line) for line in output.splitlines() if line]
-
-      def stored_caddy_records():
-        output = machine.succeed(
-          "curl -fsSG --data-urlencode 'query=_SYSTEMD_UNIT:\"caddy.service\"' "
-          + "http://127.0.0.1:9428/logs/select/logsql/query"
-        )
-        return [json.loads(line) for line in output.splitlines() if line]
-
-      for marker in [app_marker, obs_marker]:
-        machine.wait_until_succeeds(
-          "journalctl --namespace=jaunder -u caddy.service --no-pager -o cat | grep -F " + marker,
-          timeout=30,
-        )
-      machine.wait_until_succeeds(
-        "test -s /var/lib/systemd/journal-upload/state",
-        timeout=30,
-      )
-      for marker in [app_marker, obs_marker, "issue1850-namespace-bookkeeping"]:
-        machine.wait_until_succeeds(
-          "curl -fsSG --data-urlencode 'query=_msg:*issue1850*' "
-          + "http://127.0.0.1:9428/logs/select/logsql/query | grep -F " + marker,
-          timeout=60,
-        )
-
-      source = source_records()
-      namespace_source = namespace_records()
-      stored = stored_records()
-      for marker in [app_marker, obs_marker]:
-        matching_source = [record for record in source if marker in record.get("MESSAGE", "")]
-        matching_store = [record for record in stored if marker in record.get("_msg", "")]
-        assert len(matching_source) == 1, (marker, matching_source)
-        assert len(matching_store) == 1, (marker, matching_source, stored)
-        record = matching_source[0]
-        assert matching_store[0]["_msg"] == record["MESSAGE"], (record, matching_store[0])
-        assert record.get("_SYSTEMD_UNIT") == "caddy.service", record
-        native_record = json.loads(record["MESSAGE"])
-        assert native_record["msg"] == "handled request", native_record
-        assert marker in native_record["request"]["uri"], native_record
-        for header in ["Cookie", "Authorization", "Proxy-Authorization"]:
-          assert native_record["request"]["headers"][header] == ["REDACTED"], native_record
-        assert native_record["resp_headers"]["Set-Cookie"] == ["REDACTED"], native_record
-        assert native_record["status"] == 200, native_record
-        for key in ["PRIORITY", "SYSLOG_IDENTIFIER", "_BOOT_ID", "_HOSTNAME", "_MACHINE_ID", "_NAMESPACE", "_SYSTEMD_UNIT", "_TRANSPORT"]:
-          assert matching_store[0].get(key) == record.get(key), (key, record, matching_store[0])
-        for secret in [
-          "issue1850-cookie-secret", "issue1850-auth-secret",
-          "issue1850-proxy-auth-secret", "issue1850-set-cookie-secret",
-        ]:
-          assert secret not in record["MESSAGE"], record
-          assert secret not in matching_store[0]["_msg"], matching_store[0]
-        print("issue1850-native-record=" + json.dumps({"source": record, "stored": matching_store[0]}, sort_keys=True))
-
-      bookkeeping_source = [record for record in namespace_source if "issue1850-namespace-bookkeeping" in record.get("MESSAGE", "")]
-      bookkeeping_store = [record for record in stored if "issue1850-namespace-bookkeeping" in record.get("_msg", "")]
-      assert len(bookkeeping_source) == 1 and len(bookkeeping_store) == 1, (bookkeeping_source, bookkeeping_store)
-      marker_set = [app_marker, obs_marker, "issue1850-namespace-bookkeeping"]
-      initial_marker_counts = {
-        marker: sum(marker in record.get("_msg", "") for record in stored)
-        for marker in marker_set
-      }
-      assert all(count == 1 for count in initial_marker_counts.values()), initial_marker_counts
-      assert bookkeeping_store[0]["_msg"] == bookkeeping_source[0]["MESSAGE"], bookkeeping_store
-      assert not any("issue1850-default-namespace-exclusion" in record.get("_msg", "") for record in stored), stored
-      for marker in [app_marker, obs_marker]:
-        assert not machine.succeed("journalctl -u caddy.service --no-pager -o cat | grep -F " + marker + " || true").strip(), marker
-
-      import shlex
-      cursor_output = machine.succeed(
-        "journalctl --namespace=jaunder -u caddy.service -n 1 --show-cursor --no-pager -o json"
-      )
-      cursor_line = next(line for line in cursor_output.splitlines() if line.startswith("-- cursor: "))
-      reload_cursor = cursor_line.removeprefix("-- cursor: ")
-      machine.succeed(
-        "cp /etc/caddy/caddy_config /tmp/reloaded-caddy; "
-        + "printf '\\nhttps://shared.stack.test {\\n tls internal\\n respond shared\\n}\\n' >> /tmp/reloaded-caddy; "
-        + "mv /tmp/reloaded-caddy /etc/caddy/caddy_config; systemctl reload caddy"
-      )
-      reload_source_output = machine.succeed(
-        "journalctl --namespace=jaunder -u caddy.service --after-cursor="
-        + shlex.quote(reload_cursor) + " --no-pager -o json"
-      )
-      reload_source = [
-        record for record in (json.loads(line) for line in reload_source_output.splitlines())
-        if "using config from file" in record.get("MESSAGE", "")
+      log_dir = "/var/log/caddy"
+      app_file = "access-jaunder.stack.test.log"
+      obs_file = "access-observe.stack.test.log"
+      secrets = [
+        "issue2294-cookie-secret", "issue2294-auth-secret",
+        "issue2294-proxy-auth-secret", "issue2294-set-cookie-secret",
       ]
-      assert reload_source, reload_source_output
+
+      def request_app(marker, fail=True):
+        machine.succeed(
+          "curl -ksS" + ("f" if fail else "") + " --resolve jaunder.stack.test:443:127.0.0.1 "
+          + "https://jaunder.stack.test/?proof=" + marker
+          + " -H 'Cookie: issue2294-cookie-secret'"
+          + " -H 'Authorization: issue2294-auth-secret'"
+          + " -H 'Proxy-Authorization: issue2294-proxy-auth-secret' > /dev/null"
+        )
+
+      def request_observability(marker):
+        machine.succeed(
+          "curl -ksSf --resolve observe.stack.test:443:127.0.0.1 "
+          + "-u operator:stack-password https://observe.stack.test/metrics/?proof=" + marker
+          + " -H 'Cookie: issue2294-cookie-secret'"
+          + " -H 'Proxy-Authorization: issue2294-proxy-auth-secret' > /dev/null"
+        )
+
+      caddy_query = "curl -fsSG --data-urlencode 'query=service.name:caddy' http://127.0.0.1:9428/logs/select/logsql/query"
+
+      def stored(marker):
+        output = machine.succeed(caddy_query)
+        records = [json.loads(line) for line in output.splitlines() if line]
+        return [record for record in records if marker in record.get("request.uri", "")]
+
+      def wait_stored(marker):
+        machine.wait_until_succeeds(caddy_query + " | grep -F " + marker, timeout=120)
+
+      def file_record(name, marker):
+        lines = machine.succeed("cat " + log_dir + "/" + name).splitlines()
+        matching = [json.loads(line) for line in lines if marker in line]
+        assert len(matching) == 1, (name, marker, matching)
+        return matching[0]
+
+      def time_ns(value):
+        # VictoriaLogs returns RFC 3339 UTC with up to nine fractional digits.
+        whole, _, rest = value.rstrip("Z").partition(".")
+        seconds = calendar.timegm(tuple(int(part) for part in whole.replace("T", "-").replace(":", "-").split("-")))
+        return seconds * 1_000_000_000 + int(rest.ljust(9, "0"))
+
+      # Shipping does not need the host journal; the files are group-readable.
+      assert machine.succeed("systemctl show -p SupplementaryGroups --value opentelemetry-collector").split() == ["caddy"]
+      machine.fail("systemctl cat systemd-journal-upload.service")
+      assert machine.succeed("systemctl show -p LogNamespace --value caddy").strip() == ""
+
+      # Access records from both managed hosts arrive once, as separate fields.
+      app_marker = "issue2294-app-record"
+      obs_marker = "issue2294-observability-record"
+      request_app(app_marker)
+      request_observability(obs_marker)
+      for name, marker in [(app_file, app_marker), (obs_file, obs_marker)]:
+        wait_stored(marker)
+        records = stored(marker)
+        assert len(records) == 1, (marker, records)
+        record = records[0]
+        source = file_record(name, marker)
+        assert record["_msg"] == "handled request", record
+        assert record["log.file.name"] == name, record
+        assert record["status"] == "200", record
+        assert record["request.host"] == source["request"]["host"], record
+        assert abs(time_ns(record["_time"]) - source["ts"] * 1e9) <= 1_000, (record["_time"], source["ts"])
+        for header in ["Cookie", "Authorization", "Proxy-Authorization"]:
+          assert json.loads(record["request.headers." + header]) == ["REDACTED"], (header, record)
+        assert json.loads(record["resp_headers.Set-Cookie"]) == ["REDACTED"], record
+        for secret in secrets:
+          assert secret not in json.dumps(record), (secret, record)
+        print("issue2294-stored-record=" + json.dumps(record, sort_keys=True))
+
+      for name in ["caddy.log", app_file, obs_file]:
+        assert machine.succeed("stat -c '%a %U %G' " + log_dir + "/" + name).strip() == "640 caddy caddy", name
+
+      # A Caddy service error reaches the store from the global logger's file.
+      error_marker = "issue2294-upstream-error"
+      machine.succeed("systemctl stop jaunder")
+      request_app(error_marker, fail=False)
       machine.wait_until_succeeds(
-        "curl -fsSG --data-urlencode 'query=_SYSTEMD_UNIT:\"caddy.service\"' "
-        + "http://127.0.0.1:9428/logs/select/logsql/query | grep -F 'using config from file'",
-        timeout=60,
+        caddy_query + " | grep -F " + error_marker + " | grep -F '\"log.file.name\":\"caddy.log\"'",
+        timeout=120,
       )
-      reload_store = [record for record in stored_caddy_records() if "using config from file" in record.get("_msg", "")]
-      for source_record in reload_source:
-        matching = [
-          record for record in reload_store
-          if record.get("_msg") == source_record.get("MESSAGE")
-          and record.get("_PID") == source_record.get("_PID")
-          and record.get("_STREAM_ID") == source_record.get("_STREAM_ID")
-        ]
-        assert len(matching) == 1, (source_record, matching)
+      errors = [record for record in stored(error_marker) if record["log.file.name"] == "caddy.log"]
+      assert len(errors) == 1 and errors[0]["severity_text"] == "error", errors
+      assert errors[0]["status"] == "502", errors
+      machine.succeed("systemctl start jaunder")
+      machine.wait_for_unit("jaunder", timeout=90)
+      machine.wait_for_open_port(3000)
 
-      unit_properties = machine.succeed(
-        "systemctl show systemd-journal-upload -p Restart -p RestartSec -p StateDirectory "
-        + "-p SupplementaryGroups -p PrivateDevices -p ProtectHome -p ProtectKernelLogs "
-        + "-p MemoryDenyWriteExecute -p LockPersonality -p RestrictNamespaces"
-      ).splitlines()
-      for property in [
-        "Restart=always", "StateDirectory=systemd/journal-upload",
-        "SupplementaryGroups=systemd-journal", "PrivateDevices=yes",
-        "ProtectHome=yes", "ProtectKernelLogs=yes", "MemoryDenyWriteExecute=yes",
-        "LockPersonality=yes", "RestrictNamespaces=yes",
-      ]:
-        assert property in unit_properties, (property, unit_properties)
-      state_mode = int(machine.succeed("stat -c '%a' /var/lib/systemd/journal-upload/state").strip(), 8)
-      assert state_mode & 0o077 == 0, oct(state_mode)
+      # Records written while the Collector is stopped arrive after it starts,
+      # and its persisted offsets do not resend earlier records.
+      earlier = [app_marker, obs_marker]
+      restart_marker = "issue2294-collector-restart"
+      machine.succeed("systemctl stop opentelemetry-collector")
+      request_app(restart_marker)
+      machine.succeed("systemctl start opentelemetry-collector")
+      wait_stored(restart_marker)
+      assert len(stored(restart_marker)) == 1, stored(restart_marker)
+      counts = {marker: len(stored(marker)) for marker in earlier}
+      assert counts == {marker: 1 for marker in earlier}, counts
 
-      restart_marker = "issue1850-uploader-restart-resume"
-      cursor_before_restart = machine.succeed("cat /var/lib/systemd/journal-upload/state").strip()
-      machine.succeed("systemctl show systemd-journal-upload -p ExecStart --value | grep -F -- '--namespace=jaunder' | grep -F -- '--save-state'")
-      machine.succeed("systemctl stop systemd-journal-upload")
-      machine.succeed("printf '%s\\n' " + restart_marker + " | systemd-cat --namespace=jaunder --identifier=issue1850-restart-proof")
-      machine.succeed("systemctl start systemd-journal-upload")
-      machine.wait_for_unit("systemd-journal-upload", timeout=30)
-      machine.wait_until_succeeds(
-        "curl -fsSG --data-urlencode 'query=_msg:*issue1850*' "
-        + "http://127.0.0.1:9428/logs/select/logsql/query | grep -F " + restart_marker,
-        timeout=60,
-      )
-      restarted_records = [record for record in stored_records() if restart_marker in record.get("_msg", "")]
-      assert len(restarted_records) == 1, restarted_records
-      cursor_after_restart = machine.succeed("cat /var/lib/systemd/journal-upload/state").strip()
-      assert cursor_after_restart != cursor_before_restart, (cursor_before_restart, cursor_after_restart)
-      after_restart_counts = {
-        marker: sum(marker in record.get("_msg", "") for record in stored_records())
-        for marker in marker_set
-      }
-      assert after_restart_counts == initial_marker_counts, (initial_marker_counts, after_restart_counts)
-
-      outage_marker = "issue1850-receiver-interruption-resume"
-      pre_outage_records = stored_records()
-      replay_baseline = marker_set + [restart_marker]
-      pre_outage_counts = {
-        marker: sum(marker in record.get("_msg", "") for record in pre_outage_records)
-        for marker in replay_baseline
-      }
-      assert pre_outage_counts == initial_marker_counts | {restart_marker: 1}, pre_outage_counts
-      previous_upload_errors = machine.succeed(
-        "journalctl -u systemd-journal-upload --no-pager -o cat | grep -F "
-        + shlex.quote("Upload to http://127.0.0.1:9428/logs/insert/journald/upload failed")
-        + " || true"
-      ).strip()
-      assert not previous_upload_errors, previous_upload_errors
-      cursor_before_outage = machine.succeed("cat /var/lib/systemd/journal-upload/state").strip()
-
+      # The export queue is persisted: a record already read and queued during a
+      # store outage survives a Collector restart within that outage.
+      outage_marker = "issue2294-store-outage"
+      # Only a retry for this outage shows the record has left the file.
+      outage_start = machine.succeed("date +@%s").strip()
       machine.succeed("systemctl stop victorialogs")
-      machine.succeed("printf '%s\\n' " + outage_marker + " | systemd-cat --namespace=jaunder --identifier=issue1850-outage-proof")
+      request_app(outage_marker)
       machine.wait_until_succeeds(
-        "journalctl -u systemd-journal-upload --no-pager -o cat | grep -F "
-        + shlex.quote("Upload to http://127.0.0.1:9428/logs/insert/journald/upload failed"),
+        "journalctl -u opentelemetry-collector --since " + outage_start
+        + " --no-pager -o cat | grep -F otlphttp/caddy | grep -Ei 'retry|failed'",
         timeout=60,
       )
-      cursor_during_outage = machine.succeed("cat /var/lib/systemd/journal-upload/state").strip()
-      assert cursor_during_outage == cursor_before_outage, (cursor_before_outage, cursor_during_outage)
+      machine.succeed("systemctl restart opentelemetry-collector")
+      machine.wait_for_unit("opentelemetry-collector", timeout=60)
       machine.succeed("systemctl start victorialogs")
-      machine.wait_for_unit("victorialogs", timeout=60)
-      machine.wait_for_unit("systemd-journal-upload", timeout=30)
-      machine.wait_until_succeeds(
-        "curl -fsSG --data-urlencode 'query=_msg:*issue1850*' "
-        + "http://127.0.0.1:9428/logs/select/logsql/query | grep -F " + outage_marker,
-        timeout=60,
-      )
-      recovered_records = stored_records()
-      cursor_after_recovery = machine.succeed("cat /var/lib/systemd/journal-upload/state").strip()
-      assert cursor_after_recovery != cursor_before_outage, (cursor_before_outage, cursor_after_recovery)
-      recovered_counts = {
-        marker: sum(marker in record.get("_msg", "") for record in recovered_records)
-        for marker in replay_baseline + [outage_marker]
-      }
-      assert all(
-        recovered_counts[marker] >= pre_outage_counts[marker]
-        for marker in replay_baseline
-      ), (pre_outage_counts, recovered_counts)
-      assert recovered_counts[outage_marker] >= 1, recovered_counts
-      print("issue1850-cursor-recovery-counts=" + json.dumps({
-        "before_receiver_outage": pre_outage_counts,
-        "after_recovery": recovered_counts,
-        "replayed_existing_records": {
-          marker: recovered_counts[marker] - pre_outage_counts[marker]
-          for marker in replay_baseline
-          if recovered_counts[marker] > pre_outage_counts[marker]
-        },
-      }, sort_keys=True))
+      machine.wait_for_open_port(9428)
+      wait_stored(outage_marker)
+      assert len(stored(outage_marker)) >= 1, stored(outage_marker)
     '';
   };
   jaunder-stack-sqlite-bcrypt = mkJaunderStackVmCheck {

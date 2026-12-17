@@ -244,7 +244,7 @@ convention). See the Status column below for each ADR's current status.
 | [0212](adr/0212-hierarchical-default-audience.md)                        | Hierarchical Default Audience                                                                                | accepted   |
 | [0213](adr/0213-uncapped-exact-post-management-mutations.md)             | Uncapped exact Post management mutations                                                                     | accepted   |
 | [0214](adr/0214-single-line-authored-post-titles.md)                     | Authored Post Titles Are One Logical Line                                                                    | accepted   |
-| [0215](adr/0215-caddy-native-journald-upload.md)                         | Caddy Logs Reach VictoriaLogs Through the Native Journal Upload Receiver                                     | accepted   |
+| [0215](adr/0215-caddy-native-journald-upload.md)                         | Caddy Logs Reach VictoriaLogs Through the Native Journal Upload Receiver                                     | superseded |
 | [0216](adr/0216-catalog-code-token-quality-and-refresh.md)               | Catalog-wide code token quality and repeatable projection refresh                                            | accepted   |
 | [0217](adr/0217-development-artifact-lifecycle.md)                       | Keep development history out of the current source tree                                                      | accepted   |
 | [0218](adr/0218-emacs-operation-scoped-collection-evidence.md)           | Own Collection evidence within Emacs reconciliation operations                                               | accepted   |

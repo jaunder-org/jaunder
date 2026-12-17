@@ -173,8 +173,22 @@ let
       fileAuth = cfg.observability.basicAuth.credentialsFile != null;
       managedFileAuth = fileAuth && dnsHostName cfg.observability.hostName;
       hashAlgorithm = if fileAuth then cfg.observability.basicAuth.credentialsFileAlgorithm else if bcryptHash then "bcrypt" else "argon2id";
+      # Caddy writes JSON log files the Collector tails and parses into fields
+      # (docs/adr/drafts/caddy-structured-log-files.md).
+      victoriaLogsOtlpEndpoint = "http://127.0.0.1:9428/logs/insert/opentelemetry/v1/logs";
+      caddyLogDir = config.services.caddy.logDir;
+      caddyLogFile = name: ''
+        output file ${caddyLogDir}/${name} {
+          mode 0640
+        }
+        format json
+      '';
+      caddyAccessLog = host: "access-${host}.log";
+      caddyLogFiles = map (name: "${caddyLogDir}/${name}") (
+        [ "caddy.log" (caddyAccessLog applicationHostName) ]
+        ++ lib.optional (dnsHostName cfg.observability.hostName) (caddyAccessLog observabilityHostName)
+      );
       observabilityIngress = lib.optionalString (dnsHostName cfg.observability.hostName) ''
-        log { output stdout format json }
         # The stores remain credential-free on loopback; this is their only remote access path.
         basic_auth ${hashAlgorithm} {
           ${if fileAuth then "import {$CREDENTIALS_DIRECTORY}/jaunder-observability" else "${cfg.observability.basicAuth.username} ${cfg.observability.basicAuth.passwordHash}"}
@@ -287,31 +301,33 @@ let
           }
         ];
 
-        systemd.services.caddy.serviceConfig = {
-          LogNamespace = "jaunder";
-        } // lib.optionalAttrs managedFileAuth {
+        systemd.services.caddy.serviceConfig = lib.mkIf managedFileAuth {
           # The public filename is literal, not a systemd specifier expression.
           LoadCredential = [ "jaunder-observability:${lib.replaceStrings [ "%" ] [ "%%" ] cfg.observability.basicAuth.credentialsFile}" ];
           RefreshOnReload = "credentials";
         };
 
-        services.journald.upload = {
-          enable = true;
-          settings.Upload.URL = "http://127.0.0.1:9428/logs/insert/journald";
-        };
-        systemd.services.systemd-journal-upload.serviceConfig.ExecStart = lib.mkForce [
-          ""
-          "${pkgs.systemd}/lib/systemd/systemd-journal-upload --namespace=jaunder --save-state"
-        ];
+        # Caddy's `mode` is not relied on to fix files that already exist: the
+        # NixOS default access log, which the managed vhosts reuse, is 0600.
+        systemd.tmpfiles.settings."10-jaunder-caddy-logs" = lib.genAttrs caddyLogFiles (_: {
+          z = {
+            mode = "0640";
+            user = config.services.caddy.user;
+            group = config.services.caddy.group;
+          };
+        });
 
         networking.firewall.allowedTCPPorts = [ 80 443 ];
         services.caddy = lib.mkIf (dnsHostName cfg.hostName) {
           enable = true;
+          logFormat = ''
+            ${caddyLogFile "caddy.log"}
+            level ERROR
+          '';
           virtualHosts = {
             ${applicationHostName} = {
-              logFormat = null;
+              logFormat = caddyLogFile (caddyAccessLog applicationHostName);
               extraConfig = ''
-                log { output stdout format json }
                 reverse_proxy 127.0.0.1:3000 {
                   # Caddy owns the X-Forwarded-For chain. Do not let callers
                   # supply a competing Forwarded chain to Jaunder.
@@ -321,7 +337,7 @@ let
             };
           } // lib.optionalAttrs (dnsHostName cfg.observability.hostName) {
             ${observabilityHostName} = {
-              logFormat = null;
+              logFormat = caddyLogFile (caddyAccessLog observabilityHostName);
               extraConfig = observabilityIngress;
             };
           };
@@ -356,26 +372,72 @@ let
           extraOptions = [ "-http.pathPrefix=/traces" ];
         };
 
-        # OTLP-only ingress needs no access to the host journal. The pinned
-        # Collector module otherwise grants this supplementary group unconditionally.
-        systemd.services.opentelemetry-collector.serviceConfig.SupplementaryGroups = lib.mkForce [ ];
+        # The Collector reads Caddy's group-readable log files and never the
+        # host journal; the pinned module otherwise grants systemd-journal.
+        systemd.services.opentelemetry-collector.serviceConfig.SupplementaryGroups = lib.mkForce [ config.services.caddy.group ];
         services.opentelemetry-collector = {
           enable = true;
           package = pkgs.opentelemetry-collector-contrib;
           settings = {
+            # File offsets and the Caddy export queue survive Collector restarts.
+            # The directory is created at runtime: build-time validation runs
+            # where the StateDirectory does not exist.
+            extensions.file_storage = {
+              directory = "/var/lib/opentelemetry-collector/file_storage";
+              create_directory = true;
+            };
             receivers = {
               otlp.protocols = {
                 grpc.endpoint = "127.0.0.1:4317";
                 http.endpoint = "127.0.0.1:4318";
+              };
+              # Only the stack's own Caddy files: operator vhosts sharing the log
+              # directory are not shipped. Content present before the first
+              # start is not backfilled (default start_at: end).
+              "file_log/caddy" = {
+                include = caddyLogFiles;
+                storage = "file_storage";
+                resource."service.name" = "caddy";
+                operators = [
+                  {
+                    type = "json_parser";
+                    timestamp = {
+                      parse_from = "attributes.ts";
+                      layout_type = "epoch";
+                      layout = "s.ns";
+                    };
+                    severity.parse_from = "attributes.level";
+                  }
+                  {
+                    type = "move";
+                    from = "attributes.msg";
+                    to = "body";
+                  }
+                ];
               };
             };
             processors = collectorPolicy.processors // { batch = { }; };
             exporters = {
               "otlphttp/victoriametrics".metrics_endpoint = "http://127.0.0.1:8428/metrics/opentelemetry/v1/metrics";
               "otlphttp/victoriatraces".traces_endpoint = "http://127.0.0.1:10428/traces/insert/opentelemetry/v1/traces";
-              "otlphttp/victorialogs".logs_endpoint = "http://127.0.0.1:9428/logs/insert/opentelemetry/v1/logs";
+              "otlphttp/victorialogs".logs_endpoint = victoriaLogsOtlpEndpoint;
+              # Caddy's file offsets advance before export, so its queue is
+              # persisted and retried without a time limit: a store outage
+              # delays records until the queue is full instead of dropping them.
+              "otlphttp/caddy" = {
+                logs_endpoint = victoriaLogsOtlpEndpoint;
+                sending_queue.storage = "file_storage";
+                retry_on_failure.max_elapsed_time = 0;
+              };
             };
+            service.extensions = [ "file_storage" ];
             service.pipelines = {
+              # Caddy is not a Jaunder source and keeps its own native
+              # redaction; the Jaunder privacy policy is not applied to it.
+              "logs/caddy" = {
+                receivers = [ "file_log/caddy" ];
+                exporters = [ "otlphttp/caddy" ];
+              };
               metrics = {
                 receivers = [ "otlp" ];
                 processors = [ "batch" ];
