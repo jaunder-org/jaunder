@@ -323,7 +323,7 @@ let
     pname = "jaunder-csr-vite-node-modules";
     version = "0.1.0";
     src = csrViteSrc;
-    npmDepsHash = "sha256-iq1ioeuLXIqCugh1mDvDsdjZCvwoJx87Cfp+rDVdoPU=";
+    npmDepsHash = "sha256-ezlq5POaMivzKsyiBOzJGffoKJ1/aKrnTdDdk+eneds=";
     dontNpmBuild = true;
     installPhase = ''
       runHook preInstall
@@ -1273,7 +1273,7 @@ let
       pname = name;
       version = "0.1.0";
       src = csrViteSrc;
-      npmDepsHash = "sha256-iq1ioeuLXIqCugh1mDvDsdjZCvwoJx87Cfp+rDVdoPU=";
+      npmDepsHash = "sha256-ezlq5POaMivzKsyiBOzJGffoKJ1/aKrnTdDdk+eneds=";
       dontNpmBuild = true;
       passthru.sourceAdmits = csrSourceAdmits;
       nativeBuildInputs = [
