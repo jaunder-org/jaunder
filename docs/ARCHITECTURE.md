@@ -2908,7 +2908,10 @@ browser-matrix/coverage/CI certification, production activation or merge
 approval.
 
 The canonical `nix/otel-processors.yaml` fragment supplies
-`transform/jaunder_privacy` before batch and every durable log/trace exporter.
+`transform/jaunder_privacy` before batch and every durable exporter of Jaunder's
+own logs and traces; Caddy's separate `logs/caddy` pipeline is not a Jaunder
+source and carries no privacy processor
+([Caddy structured log files](adr/drafts/caddy-structured-log-files.md)).
 Production imports it; local/VM launchers load it as the second config.
 Closed-checker/module/launcher/source-closure inputs agree on explicit privacy →
 batch arrays; production metrics remain batch-only. Producer-qualified retention

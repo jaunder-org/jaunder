@@ -3397,7 +3397,7 @@ e2eGateChecks
         assert record["status"] == "200", record
         assert record["request.host"] == source["request"]["host"], record
         assert abs(time_ns(record["_time"]) - source["ts"] * 1e9) <= 1_000, (record["_time"], source["ts"])
-        for header in ["Cookie", "Proxy-Authorization"] + (["Authorization"] if marker == app_marker else []):
+        for header in ["Cookie", "Authorization", "Proxy-Authorization"]:
           assert json.loads(record["request.headers." + header]) == ["REDACTED"], (header, record)
         assert json.loads(record["resp_headers.Set-Cookie"]) == ["REDACTED"], record
         for secret in secrets:
@@ -3434,7 +3434,8 @@ e2eGateChecks
       counts = {marker: len(stored(marker)) for marker in earlier}
       assert counts == {marker: 1 for marker in earlier}, counts
 
-      # The persisted export queue holds records through a store outage.
+      # The export queue is persisted: a record already read and queued during a
+      # store outage survives a Collector restart within that outage.
       outage_marker = "issue2294-store-outage"
       machine.succeed("systemctl stop victorialogs")
       request_app(outage_marker)
@@ -3442,6 +3443,8 @@ e2eGateChecks
         "journalctl -u opentelemetry-collector --no-pager -o cat | grep -F otlphttp/caddy | grep -Ei 'retry|failed'",
         timeout=60,
       )
+      machine.succeed("systemctl restart opentelemetry-collector")
+      machine.wait_for_unit("opentelemetry-collector", timeout=60)
       machine.succeed("systemctl start victorialogs")
       machine.wait_for_open_port(9428)
       wait_stored(outage_marker)

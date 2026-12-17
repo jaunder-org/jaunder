@@ -173,8 +173,9 @@ let
       fileAuth = cfg.observability.basicAuth.credentialsFile != null;
       managedFileAuth = fileAuth && dnsHostName cfg.observability.hostName;
       hashAlgorithm = if fileAuth then cfg.observability.basicAuth.credentialsFileAlgorithm else if bcryptHash then "bcrypt" else "argon2id";
-      # Caddy writes JSON log files the Collector tails and parses into fields;
-      # VictoriaLogs' journald receiver would store each record as one string.
+      # Caddy writes JSON log files the Collector tails and parses into fields
+      # (docs/adr/drafts/caddy-structured-log-files.md).
+      victoriaLogsOtlpEndpoint = "http://127.0.0.1:9428/logs/insert/opentelemetry/v1/logs";
       caddyLogDir = config.services.caddy.logDir;
       caddyLogFile = name: ''
         output file ${caddyLogDir}/${name} {
@@ -419,12 +420,12 @@ let
             exporters = {
               "otlphttp/victoriametrics".metrics_endpoint = "http://127.0.0.1:8428/metrics/opentelemetry/v1/metrics";
               "otlphttp/victoriatraces".traces_endpoint = "http://127.0.0.1:10428/traces/insert/opentelemetry/v1/traces";
-              "otlphttp/victorialogs".logs_endpoint = "http://127.0.0.1:9428/logs/insert/opentelemetry/v1/logs";
+              "otlphttp/victorialogs".logs_endpoint = victoriaLogsOtlpEndpoint;
               # Caddy's file offsets advance before export, so its queue is
               # persisted and retried without a time limit: a store outage
               # delays records until the queue is full instead of dropping them.
               "otlphttp/caddy" = {
-                logs_endpoint = "http://127.0.0.1:9428/logs/insert/opentelemetry/v1/logs";
+                logs_endpoint = victoriaLogsOtlpEndpoint;
                 sending_queue.storage = "file_storage";
                 retry_on_failure.max_elapsed_time = 0;
               };
