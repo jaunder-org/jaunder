@@ -3,7 +3,9 @@
 Each test guards a way the verification could pass when it should fail: a
 hook that loses `dev`'s exit status, a required aggregate that is skipped
 (which branch protection accepts) or that passes a failed lane, and a
-measurement step whose failure is continued. The hooks and the aggregates'
+measurement step whose failure is continued, and a mutants report that
+reads trace artifacts as shard results. The Mutants jobs that run `dev`
+also keep their traces, as the validation lanes do. The hooks and the aggregates'
 verdict scripts run for real under bash. It needs the repository's
 `.githooks/` and `.github/`, so CI's host lane runs it, not
 `checks.dev-python`.
@@ -221,6 +223,7 @@ def test_each_advisory_scan_skips_only_the_other_scans_schedule() -> None:
 
 
 def uploads(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The `actions/upload-artifact` steps among `steps`, in order."""
     return [
         step
         for step in steps
@@ -247,11 +250,16 @@ def test_the_mutants_report_downloads_only_the_shard_results() -> None:
     assert matched == ["mutants-${{ matrix.package }}-${{ matrix.shard }}"], names
 
 
-@pytest.mark.parametrize("job", ["preflight", "shard"])
-def test_each_mutants_dev_job_summarizes_and_uploads_its_traces(job: str) -> None:
+@pytest.mark.parametrize(
+    ("job", "command"),
+    [("preflight", "dev test-local"), ("shard", "dev mutants-shard")],
+)
+def test_each_mutants_dev_job_summarizes_and_uploads_its_traces(
+    job: str, command: str
+) -> None:
     steps = load_workflow("mutants.yml")["jobs"][job]["steps"]
     runs = [step.get("run", "") for step in steps]
-    work = max(index for index, run in enumerate(runs) if " dev " in run)
+    (work,) = [index for index, run in enumerate(runs) if command in run]
     (summary,) = [
         index for index, run in enumerate(runs) if "dev trace summary --markdown" in run
     ]
