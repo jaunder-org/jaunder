@@ -319,6 +319,7 @@ convention). See the Status column below for each ADR's current status.
 | [0287](adr/0287-withdraw-the-empty-application-crate.md)                 | Withdraw the empty `application` crate                                                                       | accepted   |
 | [0288](adr/0288-email-validated-by-lettre-address.md)                    | Email is validated by lettre's Address                                                                       | accepted   |
 | [0289](adr/0289-lettre-fork-for-the-quit-timeout.md)                     | lettre is patched to a rev-pinned fork for the QUIT timeout                                                  | accepted   |
+| [0290](adr/0290-caddy-structured-log-files.md)                           | Caddy Logs Reach VictoriaLogs as Fields Through Files and the Collector                                      | accepted   |
 
 <!-- adr-table:end -->
 

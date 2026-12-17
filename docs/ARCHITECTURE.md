@@ -2892,8 +2892,8 @@ journal collection or JSON transformation. This changes the log topology of the
 in the numberless decision below. The Collector retains DynamicUser; its only
 supplementary group is Caddy's, for Caddy's log files, and no host-journal
 privilege is needed
-([Caddy structured log files](adr/drafts/caddy-structured-log-files.md)). The
-E2E Collector has a separate `file/logs` exporter writing `otel-logs.jsonl`; its
+([Caddy structured log files](adr/0290-caddy-structured-log-files.md)). The E2E
+Collector has a separate `file/logs` exporter writing `otel-logs.jsonl`; its
 existing `file` trace exporter and trace consumers remain unchanged. These are
 implemented source contracts, not certification of actual ingestion,
 persistence, browser presentation or delivery.
@@ -2915,7 +2915,7 @@ The canonical `nix/otel-processors.yaml` fragment supplies
 `transform/jaunder_privacy` before batch and every durable exporter of Jaunder's
 own logs and traces; Caddy's separate `logs/caddy` pipeline is not a Jaunder
 source and carries no privacy processor
-([Caddy structured log files](adr/drafts/caddy-structured-log-files.md)).
+([Caddy structured log files](adr/0290-caddy-structured-log-files.md)).
 Production imports it; local/VM launchers load it as the second config.
 Closed-checker/module/launcher/source-closure inputs agree on explicit privacy →
 batch arrays; production metrics remain batch-only. Producer-qualified retention
@@ -3491,7 +3491,7 @@ is down loses that file's unread tail. Replay is possible; exactly-once delivery
 is not promised. Caddy CLI output from before its logger is configured stays in
 the default journal and is not stored. Local diagnostics use the log files and
 `journalctl -u caddy.service`
-([Caddy structured log files](adr/drafts/caddy-structured-log-files.md)). Each
+([Caddy structured log files](adr/0290-caddy-structured-log-files.md)). Each
 store and its built-in web UI remains loopback-only. The stack sets
 `trustedProxies = [ "127.0.0.1/32" ]` for its immediate Caddy Transport Peer;
 its application route removes caller-supplied `Forwarded` while Caddy owns the

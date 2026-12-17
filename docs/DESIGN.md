@@ -209,7 +209,7 @@ existed keep one JSON string in `_msg`; query them with `| unpack_json` until
 retention expires them. Collector restarts and VictoriaLogs outages delay
 records through a persisted queue until it is full; replay is possible and
 exactly-once delivery is not promised. See the
-[Caddy structured log files decision](adr/drafts/caddy-structured-log-files.md).
+[Caddy structured log files decision](adr/0290-caddy-structured-log-files.md).
 
 For message verification, open the VictoriaLogs UI using loopback/SSH access or
 the authenticated observability host below. Select an explicit time window
