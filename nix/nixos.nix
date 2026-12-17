@@ -174,7 +174,7 @@ let
       managedFileAuth = fileAuth && dnsHostName cfg.observability.hostName;
       hashAlgorithm = if fileAuth then cfg.observability.basicAuth.credentialsFileAlgorithm else if bcryptHash then "bcrypt" else "argon2id";
       # Caddy writes JSON log files the Collector tails and parses into fields
-      # (docs/adr/drafts/caddy-structured-log-files.md).
+      # (docs/adr/0290-caddy-structured-log-files.md).
       victoriaLogsOtlpEndpoint = "http://127.0.0.1:9428/logs/insert/opentelemetry/v1/logs";
       caddyLogDir = config.services.caddy.logDir;
       caddyLogFile = name: ''

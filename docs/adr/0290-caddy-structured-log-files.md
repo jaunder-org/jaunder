@@ -1,12 +1,12 @@
-# ADR-DRAFT: Caddy Logs Reach VictoriaLogs as Fields Through Files and the Collector
+# ADR-0290: Caddy Logs Reach VictoriaLogs as Fields Through Files and the Collector
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-17
 - Issue: [#2294](https://github.com/jaunder-org/jaunder/issues/2294)
 
 ## Context
 
-[ADR-0215](../0215-caddy-native-journald-upload.md) routed Caddy's JSON logs
+[ADR-0215](0215-caddy-native-journald-upload.md) routed Caddy's JSON logs
 through stdout, the `jaunder` journal namespace and `systemd-journal-upload` to
 VictoriaLogs' journald receiver. That receiver stores the journal `MESSAGE` as
 `_msg` verbatim: it has no message-parsing option and accepts only `A-Z0-9_`
@@ -45,8 +45,8 @@ persisted by one `file_storage` extension (`create_directory: true`, because the
 module validates the configuration at build time, where the state directory does
 not exist); the exporter retries without an elapsed-time limit.
 
-**Amends [ADR-0224](../0224-native-otlp-process-logs.md)'s shared-policy rule**
-to Jaunder-source pipelines: `transform/jaunder_privacy` precedes every durable
+**Amends [ADR-0224](0224-native-otlp-process-logs.md)'s shared-policy rule** to
+Jaunder-source pipelines: `transform/jaunder_privacy` precedes every durable
 exporter of Jaunder's own logs and traces. Caddy is not a Jaunder source and was
 always outside that policy; `logs/caddy` has no processor, and Caddy's native
 redaction of `Cookie`, `Set-Cookie`, `Authorization` and `Proxy-Authorization`
@@ -75,5 +75,5 @@ directory, which holds its certificates, stays unreadable. Because the access
 file name is the NixOS default, an operator fail2ban jail reading it receives
 live records again.
 
-See [the current architecture](../../ARCHITECTURE.md#what-the-flake-ships) for
-the implemented projection.
+See [the current architecture](../ARCHITECTURE.md#what-the-flake-ships) for the
+implemented projection.

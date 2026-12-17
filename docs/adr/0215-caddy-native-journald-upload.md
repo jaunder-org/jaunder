@@ -5,7 +5,7 @@
 - Issue: [#1850](https://github.com/jaunder-org/jaunder/issues/1850)
 
 > **Superseded** by
-> [`docs/adr/drafts/caddy-structured-log-files.md`](drafts/caddy-structured-log-files.md)
+> [`docs/adr/0290-caddy-structured-log-files.md`](0290-caddy-structured-log-files.md)
 > (#2294). VictoriaLogs' journald receiver stored each Caddy JSON record as one
 > `_msg` string, so the route below could not yield queryable fields. As of
 > 2026-12-17 Caddy wrote JSON files that the Collector parsed and exported, and
