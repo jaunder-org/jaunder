@@ -11,7 +11,9 @@ verdict scripts run for real under bash. It needs the repository's
 
 import os
 import subprocess
+from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import REPOSITORY, load_workflow, require
@@ -216,3 +218,50 @@ def test_each_advisory_scan_skips_only_the_other_scans_schedule() -> None:
     }
     assert f"github.event.schedule != '{weekly}'" in steps["advisory-scan"]["if"]
     assert f"github.event.schedule != '{daily}'" in steps["unmaintained-scan"]["if"]
+
+
+def uploads(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        step
+        for step in steps
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+    ]
+
+
+def test_the_mutants_report_downloads_only_the_shard_results() -> None:
+    """A trace artifact the report fetched would sit beside the shards'
+    results; its name must miss the download pattern."""
+    jobs = load_workflow("mutants.yml")["jobs"]
+    (download,) = [
+        step
+        for step in jobs["report"]["steps"]
+        if step.get("uses", "").startswith("actions/download-artifact@")
+    ]
+    pattern = download["with"]["pattern"]
+    names = [
+        step["with"]["name"]
+        for job in ["preflight", "shard"]
+        for step in uploads(jobs[job]["steps"])
+    ]
+    matched = [name for name in names if fnmatchcase(name, pattern)]
+    assert matched == ["mutants-${{ matrix.package }}-${{ matrix.shard }}"], names
+
+
+@pytest.mark.parametrize("job", ["preflight", "shard"])
+def test_each_mutants_dev_job_summarizes_and_uploads_its_traces(job: str) -> None:
+    steps = load_workflow("mutants.yml")["jobs"][job]["steps"]
+    runs = [step.get("run", "") for step in steps]
+    work = max(index for index, run in enumerate(runs) if " dev " in run)
+    (summary,) = [
+        index for index, run in enumerate(runs) if "dev trace summary --markdown" in run
+    ]
+    assert summary > work, job
+    assert steps[summary]["if"] == "always()", job
+    (upload,) = [
+        step
+        for step in uploads(steps[work:])
+        if step["with"]["path"].strip() == ".xtask/run/"
+    ]
+    assert upload["if"] == "always()", job
+    assert upload["continue-on-error"] is True, job
+    assert upload["with"]["include-hidden-files"] is True, job
