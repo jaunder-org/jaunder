@@ -135,6 +135,23 @@ jobs:
         run: scripts/nix-retry develop .#mutants --accept-flake-config -c true
       - name: Test the unmutated workspace
         run: nix develop .#mutants --accept-flake-config -c dev test-local
+      # Diagnostic only: the table never decides the job's result.
+      - name: Trace summary
+        if: always()
+        run:
+          nix develop .#mutants --accept-flake-config -c sh -c 'dev trace
+          summary --markdown >> "$GITHUB_STEP_SUMMARY"' || echo "::warning::Trace summary unavailable, see this step's log"
+      - name: Upload traces
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          # Never `mutants-…`: the report downloads `mutants-*` as shard results.
+          name: trace-mutants-preflight
+          path: .xtask/run/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
 
   shard:
     # Sharded across packages because a workspace scan fits no single job.
@@ -190,6 +207,26 @@ jobs:
           # An empty upload is the failure mode above wearing a disguise.
           if-no-files-found: error
           retention-days: 90
+
+      # After the results upload: a timed-out job runs its `always()` steps only
+      # until the runner's cancel timeout, and the verdict needs the results.
+      # Diagnostic only: the table never decides the job's result.
+      - name: Trace summary
+        if: always()
+        run:
+          nix develop .#mutants --accept-flake-config -c sh -c 'dev trace
+          summary --markdown >> "$GITHUB_STEP_SUMMARY"' || echo "::warning::Trace summary unavailable, see this step's log"
+      - name: Upload traces
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          # Never `mutants-…`: the report downloads `mutants-*` as shard results.
+          name: trace-mutants-${{ matrix.package }}-${{ matrix.shard }}
+          path: .xtask/run/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
 
   report:
     name: mutants report
