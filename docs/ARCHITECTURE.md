@@ -2885,11 +2885,13 @@ The supported NixOS stack receives all three signals through its existing OTLP
 receiver and batch processor, forwarding logs to VictoriaLogs without Jaunder
 journal collection or JSON transformation. This changes the log topology of the
 [single-host stack](adr/0196-single-host-nixos-deployment-stack.md), as recorded
-in the numberless decision below. The Collector retains DynamicUser with an
-explicitly empty supplementary-group set; no host-journal privilege is needed.
-The E2E Collector has a separate `file/logs` exporter writing `otel-logs.jsonl`;
-its existing `file` trace exporter and trace consumers remain unchanged. These
-are implemented source contracts, not certification of actual ingestion,
+in the numberless decision below. The Collector retains DynamicUser; its only
+supplementary group is Caddy's, for Caddy's log files, and no host-journal
+privilege is needed
+([Caddy structured log files](adr/drafts/caddy-structured-log-files.md)). The
+E2E Collector has a separate `file/logs` exporter writing `otel-logs.jsonl`; its
+existing `file` trace exporter and trace consumers remain unchanged. These are
+implemented source contracts, not certification of actual ingestion,
 persistence, browser presentation or delivery.
 
 #### Shared Collector privacy policy
@@ -3465,20 +3467,25 @@ collector routes them into persistent single-node VictoriaMetrics, VictoriaLogs,
 and VictoriaTraces stores. Jaunder application log ingress to the Collector
 remains OTLP-only, without Jaunder journal collection or JSON parsing
 ([native OTLP process logs proposal](adr/0224-native-otlp-process-logs.md)).
-Caddy is a separate source: its service stdout/stderr and exactly one native
-JSON stdout access logger per enabled managed vhost go to
-`LogNamespace=jaunder`, with the NixOS per-vhost file logger disabled. The
-supported `systemd-journal-upload` service sends that namespace directly to
-VictoriaLogs' native journald upload receiver over loopback, preserving its
-saved state, restart policy and upstream hardening. It does not pass through the
-Collector. The source is the namespace, including possible namespace-internal
-entries, not a strict Caddy-unit filter; local Caddy diagnostics use
-`journalctl --namespace=jaunder -u caddy.service`. Caddy's native redaction for
-Cookie, Set-Cookie, Authorization and Proxy-Authorization remains enabled.
-Receiver-interruption recovery may replay already-uploaded records; steady-state
-logging has no duplicate logger, but exactly-once delivery and universal
-losslessness are not promised
-([Caddy native journald upload](adr/0215-caddy-native-journald-upload.md)). Each
+Caddy is a separate source. Each enabled managed vhost has exactly one JSON
+access logger, its NixOS `logFormat`, writing `access-<host>.log` under
+`services.caddy.logDir`; the global logger writes `caddy.log` there at
+`level ERROR`. The files are mode `0640`, which a tmpfiles rule also applies to
+files that already exist. The Collector's `file_log/caddy` receiver tails
+exactly those files, parses each JSON line (timestamp from `ts`, severity from
+`level`, `msg` as the body, resource `service.name = caddy`) and sends them on a
+separate `logs/caddy` pipeline to a dedicated VictoriaLogs OTLP exporter.
+VictoriaLogs stores nested Caddy fields as dotted fields such as `request.uri`.
+The Jaunder privacy policy does not apply to this non-Jaunder source. Caddy's
+native redaction for Cookie, Set-Cookie, Authorization and Proxy-Authorization
+remains its only redaction. A `file_storage` extension persists file offsets and
+the exporter's retried sending queue, so Collector restarts and store outages
+delay records until the queue is full. Missing a Caddy roll while the Collector
+is down loses that file's unread tail. Replay is possible; exactly-once delivery
+is not promised. Caddy CLI output from before its logger is configured stays in
+the default journal and is not stored. Local diagnostics use the log files and
+`journalctl -u caddy.service`
+([Caddy structured log files](adr/drafts/caddy-structured-log-files.md)). Each
 store and its built-in web UI remains loopback-only. The stack sets
 `trustedProxies = [ "127.0.0.1/32" ]` for its immediate Caddy Transport Peer;
 its application route removes caller-supplied `Forwarded` while Caddy owns the
