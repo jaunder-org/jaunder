@@ -3437,10 +3437,13 @@ e2eGateChecks
       # The export queue is persisted: a record already read and queued during a
       # store outage survives a Collector restart within that outage.
       outage_marker = "issue2294-store-outage"
+      # Only a retry for this outage shows the record has left the file.
+      outage_start = machine.succeed("date +@%s").strip()
       machine.succeed("systemctl stop victorialogs")
       request_app(outage_marker)
       machine.wait_until_succeeds(
-        "journalctl -u opentelemetry-collector --no-pager -o cat | grep -F otlphttp/caddy | grep -Ei 'retry|failed'",
+        "journalctl -u opentelemetry-collector --since " + outage_start
+        + " --no-pager -o cat | grep -F otlphttp/caddy | grep -Ei 'retry|failed'",
         timeout=60,
       )
       machine.succeed("systemctl restart opentelemetry-collector")
