@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use common::{password_reset::PasswordResetIdentifier, time::UtcInstant};
 use storage::{
     UserStorage, WriteScope,
-    job_queue::{Failure, FailureClass, JobAttempts, JobQueue},
+    job_queue::{Failure, FailureClass, JobAttempts, JobQueue, UnencodableJob},
     mail_jobs::{PasswordResetMail, PasswordResetRequest},
 };
 
@@ -70,7 +70,7 @@ impl Handler for ResetRequestHandler {
                 .new_job(now)
             })
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| FailureClass::Internal.diagnosed(error))?;
+            .map_err(unencodable)?;
         if mail.is_empty() {
             return Ok(());
         }
@@ -91,6 +91,11 @@ impl Handler for ResetRequestHandler {
         )
         .await
     }
+}
+
+/// A failure inside the server itself: a reset mail with no JSON form.
+fn unencodable(error: UnencodableJob) -> Failure {
+    FailureClass::Internal.diagnosed(error)
 }
 
 #[cfg(test)]
@@ -266,6 +271,14 @@ mod tests {
             assert_eq!(lookup.class, FailureClass::Storage);
             assert!(lookup.diagnostic.is_some());
         }
+    }
+
+    #[test]
+    fn a_mail_that_cannot_be_encoded_is_an_internal_failure() {
+        let failure = unencodable(UnencodableJob);
+        assert_eq!(failure.class, FailureClass::Internal);
+        let diagnostic = failure.diagnostic.expect("a diagnostic");
+        assert_eq!(diagnostic.as_str(), "a job could not be encoded");
     }
 
     // guard:no-backend — mocks count the batches.
