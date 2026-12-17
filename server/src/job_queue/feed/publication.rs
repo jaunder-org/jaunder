@@ -17,9 +17,9 @@ use storage::{
     job_queue::{Failure, FailureClass, JobAttempts, JobQueue},
 };
 
-use super::steps::{enqueue, failure, gate_failure, snapshot_failure, write};
+use super::steps::{enqueue, failure, gate_failure, snapshot_failure, write_failure};
 use crate::{
-    job_queue::{Backoffs, Handler},
+    job_queue::{Backoffs, Handler, write},
     publisher::PublisherService,
     websub::{WebSubClient, WebSubError},
 };
@@ -60,7 +60,7 @@ impl PublicationHandler {
         let jobs = Arc::clone(&self.jobs);
         let regeneration = FeedRegeneration { path: path.clone() }.new_job();
         let now = (self.clock)();
-        write(&self.write_scope, move |transaction| {
+        write(&self.write_scope, write_failure, move |transaction| {
             Box::pin(async move { enqueue(jobs.as_ref(), transaction, regeneration, now).await })
         })
         .await

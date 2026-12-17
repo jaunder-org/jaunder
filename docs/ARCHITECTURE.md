@@ -574,7 +574,6 @@ forced-exit supervisor still live; its failure is reported and swallowed. The
 NixOS unit's `TimeoutStopSec = 15min` and `jaunder shut-down`'s 900-second
 default wait make room for it
 ([graceful shutdown takes a final backup](adr/0250-graceful-shutdown-takes-a-final-backup.md)).
-Password-reset admissions have drained by then too.
 
 **Scheduled workers.** Database maintenance, the feed worker, scheduled backups
 and the saturation sampler share one loop (`server/src/scheduled_worker.rs`).
@@ -596,10 +595,10 @@ job runner's poll is one of these workers.
 A **Job** (`CONTEXT.md`) is durable work that outlives the request that asked
 for it, stored in the application database
 ([durable job queue](adr/0286-durable-job-queue-in-the-application-database.md)).
-Its kinds are outbound password-reset, email-verification and invitation mail,
-Syndication Feed regeneration and WebSub publication
-([Syndication feeds](#syndication-feeds)), and the reclaim of a deleted Media
-Record's file. Whether other work adopts it is open
+Its kinds are password-reset requests and outbound password-reset,
+email-verification and invitation mail, Syndication Feed regeneration and WebSub
+publication ([Syndication feeds](#syndication-feeds)), and the reclaim of a
+deleted Media Record's file. Whether other work adopts it is open
 ([#2218](https://github.com/jaunder-org/jaunder/issues/2218)).
 
 **Queue.** `storage/src/job_queue/` owns the `job_queue` table, the types
@@ -676,12 +675,13 @@ once. Each kind's producer owns its checks, and there is no shared interface.
 `storage/src/mail_jobs.rs` and `storage/src/media_jobs.rs`; the handlers are in
 `server/src/job_queue/mail/` and `server/src/job_queue/media.rs`.
 
-| Kind                      | Enqueued by                                 | Key        | Expiry           |
-| ------------------------- | ------------------------------------------- | ---------- | ---------------- |
-| `mail.password_reset`     | the reset's admission task, per User        | User       | 1 hour           |
-| `mail.email_verification` | the request                                 | User       | 24 hours         |
-| `mail.invitation`         | the transaction that creates the Invitation | none       | the Invitation's |
-| `media.reclaim`           | the transaction that deletes a Media Record | media path | none             |
+| Kind                          | Enqueued by                                 | Key        | Expiry           |
+| ----------------------------- | ------------------------------------------- | ---------- | ---------------- |
+| `mail.password_reset_request` | the reset request                           | identifier | 1 hour           |
+| `mail.password_reset`         | the reset request's Job, per User           | User       | 1 hour           |
+| `mail.email_verification`     | the request                                 | User       | 24 hours         |
+| `mail.invitation`             | the transaction that creates the Invitation | none       | the Invitation's |
+| `media.reclaim`               | the transaction that deletes a Media Record | media path | none             |
 
 **Mail.** Verification and Invitation requests still fail at once without a base
 URL or a configured mailer, and change nothing. A verification request also
@@ -743,10 +743,9 @@ diagnostics are never traced
 
 **Shutdown.** After HTTP drains, every worker stops admitting runs, so a Job
 enqueued from then on waits for the next start, unless a poll already admitted
-claims it. Password-reset admissions are then joined, uploads and the saturation
-sampler drain, and the workers are joined: the job runner's poll before its Jobs
-in flight, since an admitted poll may still start some. The final backup comes
-last.
+claims it. Uploads and the saturation sampler drain, and the workers are joined:
+the job runner's poll before its Jobs in flight, since an admitted poll may
+still start some. The final backup comes last.
 
 ### Idempotent post creation
 
@@ -2049,20 +2048,25 @@ all other input as Username. Username parsing retains its lowercase canonical
 boundary; Email parsing lowercases only the DNS domain and preserves the local
 part, so the form never lowercases raw input.
 
-Every structurally valid request immediately receives the same neutral
-confirmation, whether or not it matches an eligible account. The request only
-hands the identifier to the web-defined `PasswordResetAdmission`, having done
-nothing that depends on an account. The server's implementation
-(`server/src/password_reset.rs`) looks the identifier up in a task of its own
-and enqueues one [Job](#background-jobs) per selected User, all of them or none.
-It reads no base URL, mints no token and sends no mail, and it writes nothing
-when no User is selected. The server owns the task from the moment it is
-spawned, so a client disconnect does not cancel it, and a graceful stop joins it
-before the final backup. A hard crash, or a failed lookup or enqueue, can still
-lose the request between its answer and its enqueue; the failure is reported
-without the identifier, and the User asks again. Once enqueued, the mail is
-retried across failures and restarts until its Job expires. Nothing limits a
-flood of requests.
+Every structurally valid request receives the same neutral confirmation, whether
+or not it matches an eligible account. The request reads no account: it enqueues
+one `mail.password_reset_request` [Job](#background-jobs) carrying the
+identifier, in a write scope of its own, and answers once it commits. So a
+request answered is never lost to a crash. A failed write answers with an
+internal error, and an unacknowledged commit answers as a success; neither
+depends on an account. Every request therefore takes the write lock and stores
+the identifier as submitted, including one that names nobody, until its Job
+finishes, as a dead letter for seven days, and in any backup taken meanwhile.
+The Job is keyed by the identifier, so repeated requests collapse while one is
+pending; many distinct identifiers do not, and nothing limits a flood.
+
+The request's handler (`server/src/job_queue/mail/reset_request.rs`) looks the
+identifier up and enqueues one `mail.password_reset` Job per selected User, all
+of them or none, in a short write scope of its own. It reads no base URL, mints
+no token and sends no mail, and it writes nothing when no User is selected. A
+failed lookup or enqueue, or a commit it cannot confirm, is retried on the mail
+schedule within the request's hour. Running again while a User's mail is pending
+replaces it; once that mail has been sent, a rerun sends another.
 
 A Username selects its matching User if that User's address is verified. An
 Email selects every User with that exact canonical Email whose address is
@@ -3215,8 +3219,7 @@ e2e and Elisp harnesses read that canonical file for this port handshake. This
 retains ADR-0035's discovery contract while the
 [bounded transient-data retention decision](adr/0167-bounded-transient-data-retention.md)
 qualifies its JSON-as-mutex behavior and removes ADR-0144's runtime-path
-override. Admitted password-reset requests and Jobs in flight are among the work
-it drains.
+override. Jobs in flight are among the work it drains.
 
 Local shutdown control reuses that ownership identity rather than opening an
 administration route. `jaunder shut-down` resolves the selected storage

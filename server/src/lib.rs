@@ -14,7 +14,6 @@ pub mod media;
 pub mod media_ownership;
 pub mod metrics;
 pub mod observability;
-pub mod password_reset;
 pub mod projector;
 pub mod publisher;
 pub mod runtime_file;

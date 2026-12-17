@@ -17,7 +17,6 @@ use storage::{
     ThemeStorage, UserConfigStorage, UserStorage, WriteScope,
     job_queue::{DeadLetterQueue, JobQueue},
 };
-use web::password_reset::PasswordResetAdmission;
 
 /// Places the shared media filesystem coordinator in the current Leptos
 /// request context.
@@ -51,8 +50,7 @@ pub fn provide_mail_availability_context(availability: MailAvailability) {
     provide_context(availability);
 }
 
-/// Captures account-related storage handles, and the server's side of a reset
-/// request, for one server-function request.
+/// Captures account-related storage handles for one server-function request.
 pub fn account_context_provider(
     users: Arc<dyn UserStorage>,
     sessions: Arc<dyn SessionStorage>,
@@ -60,7 +58,6 @@ pub fn account_context_provider(
     email_verifications: Arc<dyn EmailVerificationStorage>,
     password_resets: Arc<dyn PasswordResetStorage>,
     jobs: Arc<dyn JobQueue>,
-    password_reset_admission: Arc<dyn PasswordResetAdmission>,
 ) -> impl Fn() + Clone + Send + Sync + 'static {
     move || {
         provide_context::<Arc<dyn UserStorage>>(users.clone());
@@ -69,7 +66,6 @@ pub fn account_context_provider(
         provide_context::<Arc<dyn EmailVerificationStorage>>(email_verifications.clone());
         provide_context::<Arc<dyn PasswordResetStorage>>(password_resets.clone());
         provide_context::<Arc<dyn JobQueue>>(jobs.clone());
-        provide_context(Arc::clone(&password_reset_admission));
     }
 }
 
@@ -249,11 +245,6 @@ mod tests {
             env.email_verifications(),
             env.password_resets(),
             env.job_queue(),
-            Arc::new(crate::password_reset::PasswordResetAdmissions::new(
-                env.users(),
-                env.job_queue(),
-                env.write_scope(),
-            )),
         );
         let publication = publication_context_provider(
             env.posts(),
@@ -286,7 +277,6 @@ mod tests {
             expect_context::<Arc<dyn EmailVerificationStorage>>();
             expect_context::<Arc<dyn PasswordResetStorage>>();
             expect_context::<Arc<dyn JobQueue>>();
-            expect_context::<Arc<dyn PasswordResetAdmission>>();
             expect_context::<Arc<dyn PostStorage>>();
             expect_context::<WriteScope>();
             expect_context::<Arc<dyn SubscriptionStorage>>();

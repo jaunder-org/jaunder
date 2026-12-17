@@ -9,13 +9,12 @@ use rstest::*;
 use rstest_reuse::*;
 use storage::{
     BackupExportOptions, BackupMode, StorageFactory,
-    job_queue::{FailureClass, JobDiagnostic},
-    mail_jobs::{PasswordResetMail, VerificationMail},
+    job_queue::{Failure, FailureClass, JobAttempts, JobDiagnostic},
+    mail_jobs::{PasswordResetRequest, VerificationMail},
     test_support::{
         Backend, SeededUser, backends, job_queue::Fixture, recorded_postgres_url, sqlite_url,
     },
 };
-use web::password_reset::PasswordResetAdmission;
 
 use super::{
     tests::{invitation_job, seed_verified_user, shutdown_prepared_server, test_telemetry},
@@ -23,7 +22,13 @@ use super::{
 };
 use crate::{
     commands::job_queue as commands,
-    job_queue::mail::fixture::{ScriptedMailer, token},
+    job_queue::{
+        Handler,
+        mail::{
+            ResetRequestHandler,
+            fixture::{ScriptedMailer, token},
+        },
+    },
     test_support::{trace_capture_at, trace_text},
     websub::NoopWebSubClient,
 };
@@ -83,14 +88,20 @@ impl World {
             .expect("start")
     }
 
-    async fn admit(&self, identifier: PasswordResetIdentifier) {
-        let admissions = PasswordResetAdmissions::new(
+    /// Performs a reset request as its job's first attempt, outside the runner so
+    /// that the mail it enqueues is all there is.
+    async fn perform_reset_request(
+        &self,
+        identifier: PasswordResetIdentifier,
+    ) -> Result<(), Failure> {
+        let handler = ResetRequestHandler::new(
             self.factory.users(),
             self.factory.job_queue(),
             self.factory.write_scope(),
+            UtcInstant::now,
         );
-        admissions.admit(identifier);
-        admissions.shutdown().await;
+        let request = PasswordResetRequest { identifier };
+        handler.perform(&request, JobAttempts::saturating(1)).await
     }
 
     /// What `jaunder job-queue dead-letters list` prints.
@@ -132,14 +143,14 @@ fn after_first_backoff() -> UtcInstant {
         .expect("instant")
 }
 
-/// Every kind of mail that a stopped server leaves is sent by the next one.
+/// Every kind of mail that a stopped server leaves is sent by the next one, a reset
+/// request by way of the mail it becomes.
 #[apply(backends)]
 #[tokio::test]
 async fn mail_left_by_a_stopped_server_is_sent_when_it_is_reopened(#[case] backend: Backend) {
     let world = World::new(backend).await;
-    let user_id = seed_verified_user(&world.factory, "alice@example.com")
-        .await
-        .user_id;
+    let user = seed_verified_user(&world.factory, "alice@example.com").await;
+    let user_id = user.user_id;
     let capture = ServeCapturePaths {
         mail: world.jobs.env.base.path().join("mail.jsonl"),
         websub: world.jobs.env.base.path().join("websub.jsonl"),
@@ -154,7 +165,11 @@ async fn mail_left_by_a_stopped_server_is_sent_when_it_is_reopened(#[case] backe
     let now = UtcInstant::now();
     let address = parse_email("alice@example.com");
     let jobs = vec![
-        PasswordResetMail { user_id }.new_job(now).expect("job"),
+        PasswordResetRequest {
+            identifier: PasswordResetIdentifier::Username(user.username),
+        }
+        .new_job(now)
+        .expect("job"),
         VerificationMail { user_id, address }
             .new_job(now)
             .expect("job"),
@@ -208,7 +223,10 @@ async fn attempt_every_kind(
         PasswordResetIdentifier::Email(parse_email(ADDRESS)),
         PasswordResetIdentifier::Username(user.username.clone()),
     ] {
-        world.admit(identifier).await;
+        world
+            .perform_reset_request(identifier)
+            .await
+            .expect("admitted");
     }
     let verification = VerificationMail {
         user_id: user.user_id,
@@ -228,20 +246,22 @@ async fn attempt_every_kind(
     mailer.attempted()
 }
 
-/// Admits one reset whose enqueue fails and one whose lookup does. The database is
-/// of no use to a server afterwards.
-async fn fail_admissions(world: &World, user: &SeededUser) {
+/// Performs one reset request whose enqueue fails and one whose lookup does. The
+/// database is of no use to a server afterwards.
+async fn fail_reset_requests(world: &World, user: &SeededUser) {
     let env = &world.jobs.env;
     env.execute_raw_sql("ALTER TABLE job_queue RENAME TO hidden")
         .await;
-    world
-        .admit(PasswordResetIdentifier::Email(parse_email(ADDRESS)))
-        .await;
+    let enqueue = world.perform_reset_request(PasswordResetIdentifier::Email(parse_email(ADDRESS)));
+    let enqueue = enqueue.await.expect_err("no queue");
     env.execute_raw_sql("ALTER TABLE users RENAME TO hidden_users")
         .await;
-    world
-        .admit(PasswordResetIdentifier::Username(user.username.clone()))
-        .await;
+    let lookup =
+        world.perform_reset_request(PasswordResetIdentifier::Username(user.username.clone()));
+    let lookup = lookup.await.expect_err("no users");
+    for failure in [enqueue, lookup] {
+        assert!(failure.diagnostic.is_some(), "the operator is told why");
+    }
 }
 
 async fn invitation_codes(world: &World) -> Vec<String> {
@@ -304,12 +324,12 @@ async fn no_secret_reaches_a_log_the_cli_or_a_diagnostic_and_no_token_is_stored(
     assert!(rows.contains(ADDRESS));
     assert!(codes.iter().all(|code| rows.contains(code)));
 
-    fail_admissions(&world, &user).await;
+    fail_reset_requests(&world, &user).await;
     drop(trace);
 
     let trace = trace_text(&output);
     assert!(trace.contains("job.attempt.ended"), "{trace}");
-    assert_eq!(trace.matches("server.password_reset.admit").count(), 2);
+    assert_eq!(trace.matches("server.job_queue.mail.storage").count(), 2);
     let mut secrets = vec![format!("\"{}\"", user.username)];
     secrets.extend(tokens);
     secrets.extend(codes);

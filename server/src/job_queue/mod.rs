@@ -16,5 +16,8 @@ mod runner;
 pub(crate) use runner::LEASE;
 pub use runner::{JobRunner, JobRunnerGuard, POLL_INTERVAL, Registration};
 
+mod write;
+pub(crate) use write::write;
+
 #[cfg(test)]
 mod test_support;

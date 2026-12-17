@@ -11,10 +11,10 @@ use storage::{
     job_queue::{Failure, FailureClass, JobAttempts, JobQueue},
 };
 
-use super::steps::{enqueue, failure, gate_failure, snapshot_failure, write};
+use super::steps::{enqueue, failure, gate_failure, snapshot_failure, write_failure};
 use crate::{
     feed::regenerate::{self, RegenerationFailed},
-    job_queue::{Backoffs, Handler},
+    job_queue::{Backoffs, Handler, write},
     publisher::{PublisherFinalizationGuard, PublisherService},
 };
 
@@ -87,7 +87,7 @@ impl Handler for RegenerationHandler {
                 // The closure's clone ends with its operation, before COMMIT;
                 // `guard`, which this future owns, holds the gate until after it.
                 let held = Arc::clone(&guard);
-                write(write_scope, move |transaction| {
+                write(write_scope, write_failure, move |transaction| {
                     Box::pin(async move {
                         let committed = held
                             .commit_cache_in(transaction, snapshot.generation, row)

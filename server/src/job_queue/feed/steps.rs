@@ -1,13 +1,12 @@
 //! The steps both feed handlers take alike: reporting a failure, enqueueing a
-//! job in a transaction, and writing in a scope of their own.
+//! job in a transaction, and failing a write in a scope of their own.
 
 use std::fmt;
 
-use common::{MutationOutcome, time::UtcInstant};
-use futures_util::future::BoxFuture;
+use common::time::UtcInstant;
 use host::error::{self, ErrorClass, ErrorKind, SwallowedSource};
 use storage::{
-    WriteScope, WriteScopeError, WriteTransaction,
+    WriteTransaction,
     job_queue::{Failure, FailureClass, JobQueue, NewJob},
 };
 
@@ -67,25 +66,12 @@ pub(super) async fn enqueue(
         })
 }
 
-/// Runs `operation` in a write scope of its own. A commit that is not
-/// acknowledged fails the attempt, so the job runs again rather than lose what
-/// the commit may not have kept.
-pub(super) async fn write<T>(
-    write_scope: &WriteScope,
-    operation: impl for<'scope> FnOnce(
-        &'scope mut WriteTransaction,
-    ) -> BoxFuture<'scope, Result<T, Failure>>,
-) -> Result<T, Failure> {
-    let (class, context) = (FailureClass::Storage, "server.feed.write");
-    match write_scope.run(operation).await {
-        Ok(MutationOutcome::Confirmed(value)) => Ok(value),
-        Ok(MutationOutcome::CommitIndeterminate(_)) => Err(failure(
-            class,
-            context,
-            "feed write",
-            "commit acknowledgement was indeterminate",
-        )),
-        Err(WriteScopeError::Operation(failure)) => Err(failure),
-        Err(WriteScopeError::Begin(error)) => Err(failure(class, context, "feed write", error)),
-    }
+/// A write scope of a feed job's that could not begin or confirm its commit.
+pub(super) fn write_failure(error: &dyn fmt::Display) -> Failure {
+    failure(
+        FailureClass::Storage,
+        "server.feed.write",
+        "feed write",
+        error,
+    )
 }
