@@ -2,11 +2,11 @@
 
 Each test guards a way the verification could pass when it should fail: a
 hook that loses `dev`'s exit status, a required aggregate that is skipped
-(which branch protection accepts) or that passes a failed lane, and a
+(which branch protection accepts) or that passes a failed lane, a
 measurement step whose failure is continued, and a mutants report that
 reads trace artifacts as shard results. The Mutants jobs that run `dev`
-also keep their traces, as the validation lanes do. The hooks and the aggregates'
-verdict scripts run for real under bash. It needs the repository's
+also keep their traces, as the validation lanes do. The hooks and the
+aggregates' verdict scripts run for real under bash. It needs the repository's
 `.githooks/` and `.github/`, so CI's host lane runs it, not
 `checks.dev-python`.
 """
