@@ -3,15 +3,18 @@
 
 #[cfg(feature = "server")]
 use {
-    super::server::PasswordResetAdmission,
-    crate::error,
+    crate::error::{self, InternalError},
+    common::time::UtcInstant,
     host::{
         metrics::{self, PasswordResetEvent},
         password,
     },
     leptos::prelude::*,
     std::sync::Arc,
-    storage::{PasswordResetStorage, SessionStorage, UserStorage, WriteScope, account_mutations},
+    storage::{
+        PasswordResetStorage, SessionStorage, UserStorage, WriteScope, account_mutations,
+        job_queue::JobQueue, mail_jobs::PasswordResetRequest,
+    },
 };
 
 use crate::error::WebResult;
@@ -38,11 +41,29 @@ fn finalize_password_reset(outcome: &MutationOutcome<common::ids::UserId>) -> Mu
     }
 }
 
-/// Hands the request to the server and answers the same whoever it names: nothing
-/// here may depend on an account, or wait for work that does.
+/// Stores the request as a job and answers the same whoever it names: nothing
+/// here may depend on an account, or wait for work that does. The job looks the
+/// accounts up.
 #[macros::server(skip_all)]
 pub async fn request(identifier: PasswordResetIdentifier) -> WebResult<()> {
-    expect_context::<Arc<dyn PasswordResetAdmission>>().admit(identifier);
+    let write_scope = expect_context::<WriteScope>();
+    let jobs = expect_context::<Arc<dyn JobQueue>>();
+    let now = UtcInstant::now();
+    let job = PasswordResetRequest { identifier }
+        .new_job(now)
+        .map_err(InternalError::server)?;
+    // A commit that may have taken effect is answered as one that did: the
+    // requester who sees no mail asks again.
+    write_scope
+        .run(|transaction| {
+            Box::pin(async move {
+                jobs.enqueue_many(transaction, vec![job], now)
+                    .await
+                    .map_err(InternalError::storage)
+            })
+        })
+        .await
+        .map_err(error::from_write_scope_error)?;
     Ok(())
 }
 
@@ -93,6 +114,7 @@ mod tests {
     use super::*;
     use common::test_support::{parse_email, parse_username};
     use std::sync::{Mutex, PoisonError};
+    use storage::{job_queue::MockJobQueue, test_support::mock_write_scope};
 
     #[test]
     fn password_reset_indeterminate_outcome_preserves_uncertainty_and_erases_consumption() {
@@ -103,34 +125,32 @@ mod tests {
         assert!(matches!(outcome, MutationOutcome::CommitIndeterminate(())));
     }
 
-    #[derive(Default)]
-    struct RecordingAdmission(Mutex<Vec<PasswordResetIdentifier>>);
-
-    impl PasswordResetAdmission for RecordingAdmission {
-        fn admit(&self, identifier: PasswordResetIdentifier) {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(identifier);
-        }
-    }
-
-    // guard:no-backend — the context holds nothing but the admission, so a request
-    // that read an account, the site or a mailer would panic.
+    // guard:no-backend — the context holds nothing but a write scope and the queue,
+    // so a request that read an account, the site or a mailer would panic.
     #[tokio::test]
-    async fn a_request_only_hands_over_its_identifier() {
+    async fn a_request_only_enqueues_one_job() {
         let owner = Owner::new();
         owner.set();
-        let admission = Arc::new(RecordingAdmission::default());
-        provide_context(Arc::clone(&admission) as Arc<dyn PasswordResetAdmission>);
+        let enqueued = Arc::new(Mutex::new(Vec::new()));
+        let mut jobs = MockJobQueue::new();
+        let recorded = Arc::clone(&enqueued);
+        jobs.expect_enqueue_many().returning(move |_, jobs, _| {
+            recorded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(jobs.len());
+            Ok(())
+        });
+        provide_context(mock_write_scope());
+        provide_context(Arc::new(jobs) as Arc<dyn JobQueue>);
         let identifiers = [
             PasswordResetIdentifier::Username(parse_username("alice")),
             PasswordResetIdentifier::Email(parse_email("nobody@example.com")),
         ];
-        for identifier in identifiers.clone() {
+        for identifier in identifiers {
             assert_eq!(request(identifier).await, Ok(()));
         }
-        assert_eq!(*admission.0.lock().expect("admitted"), identifiers);
+        assert_eq!(*enqueued.lock().expect("enqueued"), [1, 1]);
         drop(owner);
     }
 }

@@ -1,19 +1,15 @@
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
-    mpsc::{Receiver, Sender, channel},
-};
+use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::MutationOutcome;
 use common::password_reset::PasswordResetIdentifier;
 use common::test_support::{parse_email, parse_username};
 use common::time::UtcInstant;
-use jaunder::password_reset::PasswordResetAdmissions;
 use server_fn::ServerFn;
 use storage::{
     EmailVerified, MockUserStorage, SessionStorage, UserStorage, WriteScope,
-    mail_jobs::PasswordResetMail,
+    mail_jobs::{PasswordResetMail, PasswordResetRequest},
+    test_support::write_scope_with_commit_acknowledgement_loss,
 };
 
 use crate::helpers::{
@@ -21,14 +17,14 @@ use crate::helpers::{
     make_app, post_password_reset_form_with_dependencies,
     post_password_reset_request_with_dependencies, post_server_fn, post_server_fn_request_fixture,
 };
-use storage::test_support::{Backend, SeedUser, TestEnv, backends};
+use storage::test_support::{Backend, TestEnv, backends};
 
 use rstest::*;
 use rstest_reuse::*;
 
-/// An app whose reset requests go to `$admission`, which the test can wait for.
+/// An app whose reset requests see `$users` and write through `$write_scope`.
 macro_rules! password_reset_app {
-    ($env:expr; $admission:expr) => {
+    ($env:expr; $users:expr, $write_scope:expr) => {
         make_app!(
             @build &($env).base, &($env).base, ($env).write_scope(),
             storage::InstanceId::new(),
@@ -37,14 +33,14 @@ macro_rules! password_reset_app {
             Arc::new(jaunder::media_ownership::LiveMediaReferenceOwnershipResolver::new());
             site_config = ($env).site_config(),
             passkeys = ($env).passkeys(),
-            users = ($env).users(),
+            users = $users,
             sessions = ($env).sessions(),
             invites = ($env).invites(),
             email_verifications = ($env).email_verifications(),
             password_resets = ($env).password_resets(),
             jobs = ($env).job_queue(),
             posts = ($env).posts(),
-            write_scope = ($env).write_scope(),
+            write_scope = $write_scope,
             subscriptions = ($env).subscriptions(),
             audiences = ($env).audiences(),
             media = ($env).media(),
@@ -52,7 +48,6 @@ macro_rules! password_reset_app {
             themes = ($env).themes(),
             feed_cache = ($env).feed_cache(),
             publisher = ($env).publisher(),
-            password_reset_admission = $admission.clone(),
         )
     };
 }
@@ -99,27 +94,27 @@ async fn create_user_with_verified_email(
     session
 }
 
-fn admissions(env: &TestEnv, users: Arc<dyn UserStorage>) -> Arc<PasswordResetAdmissions> {
-    Arc::new(PasswordResetAdmissions::new(
-        users,
-        env.job_queue(),
-        env.write_scope(),
-    ))
-}
-
 async fn request(app: &axum::Router, identifier: PasswordResetIdentifier) -> (StatusCode, String) {
     let request = web::password_reset::Request { identifier };
     post_password_reset_request_with_dependencies(app.clone(), &request).await
 }
 
-// The held lookup proves that the request answers before any account-dependent work,
-// and the answers prove that it answers alike. Mail is not configured here, and no
-// base URL is set: neither is read.
+/// The identifiers of the pending reset requests, in order.
+async fn requested(env: &TestEnv) -> Vec<String> {
+    let mut identifiers: Vec<String> = enqueued::<PasswordResetRequest>(env)
+        .await
+        .into_iter()
+        .map(|job| job.identifier.into())
+        .collect();
+    identifiers.sort();
+    identifiers
+}
+
+// Users that panic when asked prove that the request reads no account. Mail is not
+// configured here, and no base URL is set: neither is read.
 #[apply(backends)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reset_request_answers_alike_before_its_lookup_whoever_it_names(
-    #[case] backend: Backend,
-) {
+#[tokio::test]
+async fn a_reset_request_is_stored_and_answered_alike_whoever_it_names(#[case] backend: Backend) {
     let env = backend.setup().base_url(None).await;
     let session = create_user_with_verified_email(
         env.users(),
@@ -128,139 +123,65 @@ async fn a_reset_request_answers_alike_before_its_lookup_whoever_it_names(
         "alice@example.com",
     )
     .await;
-    let existing = env
-        .users()
-        .get_user(session.user_id)
-        .await
-        .expect("load seeded user");
+    let app = password_reset_app!(env; Arc::new(MockUserStorage::new()), env.write_scope());
     let mut answers = Vec::new();
-    for (identifier, found) in [
-        (session.username.clone(), existing),
-        (parse_username("nobody"), None),
-    ] {
-        let (entered_tx, entered_rx) = channel();
-        let (release_tx, release_rx): (Sender<()>, Receiver<()>) = channel();
-        let release_rx = Mutex::new(release_rx);
-        let exists = found.is_some();
-        let mut users = MockUserStorage::new();
-        users.expect_get_user_by_username().return_once(move |_| {
-            entered_tx.send(()).expect("the lookup is entered");
-            release_rx
-                .lock()
-                .expect("release mutex")
-                .recv()
-                .expect("the test releases the lookup");
-            Ok(found)
-        });
-        let admissions = admissions(&env, Arc::new(users));
-        let app = password_reset_app!(env; admissions);
-
-        answers.push(request(&app, PasswordResetIdentifier::Username(identifier)).await);
-        entered_rx.recv().expect("the lookup follows the answer");
-        assert_nothing_enqueued(&env).await;
-        release_tx.send(()).expect("release the lookup");
-        admissions.shutdown().await;
-        if exists {
-            let mail = enqueued::<PasswordResetMail>(&env).await;
-            assert_eq!(mail.len(), 1);
-            assert_eq!(mail[0].user_id, session.user_id);
-            env.execute_raw_sql("DELETE FROM job_queue").await;
-        } else {
-            assert_nothing_enqueued(&env).await;
-        }
-    }
-    assert_eq!(answers[0].0, StatusCode::OK);
-    assert_eq!(answers[0], answers[1]);
-}
-
-// Email lookup deliberately fans out to every verified exact match; an unverified
-// duplicate is excluded without suppressing either eligible User.
-#[apply(backends)]
-#[tokio::test]
-async fn a_reset_request_for_a_shared_address_enqueues_mail_for_each_verified_user(
-    #[case] backend: Backend,
-) {
-    let env = backend.setup().await;
-    let mut verified = Vec::new();
-    for _ in 0..2 {
-        let session = create_user_with_verified_email(
-            env.users(),
-            env.sessions(),
-            env.write_scope(),
-            "shared@example.com",
-        )
-        .await;
-        verified.push(session.user_id);
-    }
-    SeedUser::new()
-        .email("shared@example.com", EmailVerified::UNVERIFIED)
-        .seed(env.users(), env.write_scope())
-        .await;
-    let admissions = admissions(&env, env.users());
-    let app = password_reset_app!(env; admissions);
-
-    let (status, _) =
-        post_password_reset_form_with_dependencies(app, "identifier=shared%40example.com").await;
-    assert_eq!(status, StatusCode::OK);
-    admissions.shutdown().await;
-    let mut mailed: Vec<_> = enqueued::<PasswordResetMail>(&env)
-        .await
-        .iter()
-        .map(|mail| mail.user_id)
-        .collect();
-    mailed.sort();
-    assert_eq!(mailed, verified);
-}
-
-#[apply(backends)]
-#[tokio::test]
-async fn a_reset_request_for_nobody_verified_writes_nothing(#[case] backend: Backend) {
-    let env = backend.setup().await;
-    let unverified = SeedUser::new()
-        .email("alice@example.com", EmailVerified::UNVERIFIED)
-        .seed(env.users(), env.write_scope())
-        .await;
-    let without = SeedUser::new().seed(env.users(), env.write_scope()).await;
-    let admissions = admissions(&env, env.users());
-    let app = password_reset_app!(env; admissions);
     for identifier in [
-        PasswordResetIdentifier::Username(unverified.username),
-        PasswordResetIdentifier::Username(without.username),
+        PasswordResetIdentifier::Username(session.username.clone()),
         PasswordResetIdentifier::Username(parse_username("nobody")),
         PasswordResetIdentifier::Email(parse_email("alice@example.com")),
         PasswordResetIdentifier::Email(parse_email("nobody@example.com")),
+        // A repeat waits as the one before it.
+        PasswordResetIdentifier::Username(parse_username("nobody")),
     ] {
-        let (status, _) = request(&app, identifier).await;
-        assert_eq!(status, StatusCode::OK);
+        answers.push(request(&app, identifier).await);
     }
-    admissions.shutdown().await;
-    assert_nothing_enqueued(&env).await;
-}
-
-#[derive(Default)]
-struct CountingAdmission(AtomicUsize);
-
-impl web::password_reset::PasswordResetAdmission for CountingAdmission {
-    fn admit(&self, _identifier: PasswordResetIdentifier) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-    }
+    assert_eq!(answers[0].0, StatusCode::OK);
+    assert!(answers.iter().all(|answer| *answer == answers[0]));
+    let username: String = session.username.into();
+    let mut expected = vec![
+        username,
+        "nobody".to_owned(),
+        "alice@example.com".to_owned(),
+        "nobody@example.com".to_owned(),
+    ];
+    expected.sort();
+    assert_eq!(requested(&env).await, expected);
+    assert!(enqueued::<PasswordResetMail>(&env).await.is_empty());
 }
 
 #[apply(backends)]
 #[tokio::test]
-async fn an_invalid_reset_identifier_is_rejected_before_admission(#[case] backend: Backend) {
+async fn a_reset_request_whose_write_fails_is_an_error_and_an_unacknowledged_one_is_not(
+    #[case] backend: Backend,
+) {
     let env = backend.setup().await;
-    let admissions = Arc::new(CountingAdmission::default());
-    let app = password_reset_app!(env; admissions);
+    let alice = || PasswordResetIdentifier::Username(parse_username("alice"));
+    let lossy = write_scope_with_commit_acknowledgement_loss(&env.write_scope());
+    let app = password_reset_app!(env; env.users(), lossy);
+    assert_eq!(request(&app, alice()).await.0, StatusCode::OK);
+    assert_eq!(requested(&env).await, ["alice"]);
+
+    env.execute_raw_sql("DROP TABLE job_queue").await;
+    let app = password_reset_app!(env; env.users(), env.write_scope());
+    let (status, body) = request(&app, alice()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+}
+
+#[apply(backends)]
+#[tokio::test]
+async fn an_invalid_reset_identifier_is_rejected_before_it_is_stored(#[case] backend: Backend) {
+    let env = backend.setup().await;
+    let app = password_reset_app!(env; env.users(), env.write_scope());
     for identifier in ["invalid username", "invalid%40"] {
         let body = format!("identifier={identifier}");
         let (status, _) = post_password_reset_form_with_dependencies(app.clone(), body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
-    assert_eq!(admissions.0.load(Ordering::SeqCst), 0);
-    let valid = PasswordResetIdentifier::Username(parse_username("alice"));
-    assert_eq!(request(&app, valid).await.0, StatusCode::OK);
-    assert_eq!(admissions.0.load(Ordering::SeqCst), 1);
+    assert_nothing_enqueued(&env).await;
+    let (status, _) =
+        post_password_reset_form_with_dependencies(app, "identifier=Alice%40Example.COM").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(requested(&env).await, ["Alice@example.com"]);
 }
 
 // The nested request maps its token and password exactly, applies the

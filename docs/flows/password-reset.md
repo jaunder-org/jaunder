@@ -21,18 +21,18 @@ structurally valid request immediately renders the same neutral confirmation,
 that a reset link will be sent to a verified address if there is one, whether or
 not it selects an eligible User.
 
-The request hands the identifier to a server-owned admission task and answers
-without waiting for it. The task looks the identifier up and enqueues one Job
-per selected User: a Username selects its User, and an Email every User with
-that exact canonical Email, in both cases only with a verified address. Without
-one it writes nothing. A crash, or a failed lookup or enqueue, before the Job is
-stored loses the request without telling the browser; a graceful stop waits for
-the task. The browser has no delivery-status surface.
+The request reads no account. It stores a Job carrying the identifier and
+answers once that commits, so an answered request survives a crash; a failed
+write answers with an error instead. The job runner then looks the identifier up
+and enqueues one mail Job per selected User: a Username selects its User, and an
+Email every User with that exact canonical Email, in both cases only with a
+verified address. Without one it writes nothing. The browser has no
+delivery-status surface.
 
 The job runner sends the mail to the address verified at that moment, with a
 token it mints just before. It retries a temporary failure, across restarts,
-until the Job expires an hour after the request. A repeated request replaces a
-User's waiting Job. Each User's Job is independent, so one failure does not
+until the Job expires an hour after it was enqueued. A repeated request replaces
+a User's waiting Job. Each User's Job is independent, so one failure does not
 prevent delivery to another verified duplicate match.
 
 `/reset-password` remains the confirmation boundary: it reads the reset token
@@ -45,7 +45,6 @@ the token, replaces the password, revokes sessions, and redirects to `/login`.
 sequenceDiagram
     participant Browser
     participant Request as password_reset/request
-    participant Admission as admission task
     participant Users as UserStorage
     participant Jobs as JobQueue
     participant Runner as job runner
@@ -56,10 +55,11 @@ sequenceDiagram
     participant Account as account mutations
 
     Browser->>Request: submit username or email on /forgot-password
-    Request-)Admission: hand over the identifier
-    Request-->>Browser: immediate neutral confirmation
-    Admission->>Users: select matching User(s), verified Email only
-    Admission->>Jobs: enqueue one Job per selected User
+    Request->>Jobs: enqueue the request's Job
+    Request-->>Browser: neutral confirmation
+    Runner->>Jobs: claim the request's Job
+    Runner->>Users: select matching User(s), verified Email only
+    Runner->>Jobs: enqueue one mail Job per selected User, then complete
     loop each Job, retried until sent or expired
         Runner->>Jobs: claim
         Runner->>Users: read the currently verified address

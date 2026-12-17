@@ -7,6 +7,7 @@
 
 mod courier;
 mod invitation;
+mod reset_request;
 mod schedule;
 mod token;
 
@@ -15,4 +16,5 @@ pub(crate) mod fixture;
 
 pub use courier::Courier;
 pub use invitation::InvitationHandler;
+pub use reset_request::ResetRequestHandler;
 pub use token::{Mint, TokenMail, TokenMailHandler};

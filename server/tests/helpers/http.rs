@@ -116,10 +116,6 @@ macro_rules! make_app {
     (@backup_runner $site_config:expr, $env_base:expr, $storage_path:expr) => {
         $crate::helpers::backup_runner($site_config, $env_base, $storage_path)
     };
-    (@password_reset_admission $users:expr, $jobs:expr, $scope:expr, $admission:expr) => { $admission };
-    (@password_reset_admission $users:expr, $jobs:expr, $scope:expr) => {
-        std::sync::Arc::new(jaunder::password_reset::PasswordResetAdmissions::new($users, $jobs, $scope))
-    };
     (@preparer $preparer:expr) => { $preparer };
     (@preparer) => {
         host::image_privacy::UploadPreparer::new(std::path::PathBuf::from(env!("CARGO_BIN_EXE_jaunder")))
@@ -330,7 +326,6 @@ macro_rules! make_app {
         $(auth_write_scope = $auth_write_scope:expr,)?
         $(preparer = $preparer:expr,)?
         $(backup_runner = $backup_runner:expr,)?
-        $(password_reset_admission = $password_reset_admission:expr,)?
     ) => {{
         let themes: std::sync::Arc<dyn storage::ThemeStorage> = $themes;
         let application_stylesheet_url = $crate::helpers::install_app_system_inventory(
@@ -367,8 +362,6 @@ macro_rules! make_app {
             let resolver: std::sync::Arc<dyn storage::MediaReferenceOwnershipResolver> =
                 $resolver;
             let mail_availability = $mail;
-            let password_reset_admission: std::sync::Arc<dyn web::password_reset::PasswordResetAdmission> =
-                make_app!(@password_reset_admission users.clone(), jobs.clone(), write_scope.clone() $(, $password_reset_admission)?);
             let storage_path = std::sync::Arc::new(storage_path);
             let content_locks = std::sync::Arc::new(storage::MediaContentLocks::new(
                 std::sync::Arc::clone(&storage_path),
@@ -435,7 +428,6 @@ macro_rules! make_app {
                 let theme_asset_manager = theme_asset_manager.clone();
                 let theme_operation_coordinator = theme_operation_coordinator.clone();
                 let theme_manager = theme_manager.clone();
-                let password_reset_admission = password_reset_admission.clone();
                 let backup_runner = backup_runner.clone();
                 move || {
                     leptos::prelude::provide_context::<std::sync::Arc<dyn storage::UserStorage>>(users.clone());
@@ -468,7 +460,6 @@ macro_rules! make_app {
                     leptos::prelude::provide_context(backup_runner.clone());
                     leptos::prelude::provide_context(post_media_ownership.clone());
                     jaunder::context::provide_media_content_locks_context(&content_locks);
-                    leptos::prelude::provide_context(password_reset_admission.clone());
                     jaunder::context::provide_mail_availability_context(mail_availability);
                     jaunder::context::provide_media_manager_context(&media_manager);
                     jaunder::context::provide_theme_asset_manager_context(&theme_asset_manager);

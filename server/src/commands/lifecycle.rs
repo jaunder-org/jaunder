@@ -33,12 +33,11 @@ use crate::feed::worker::FeedWorker;
 use crate::job_queue::{
     self, JobRunner, JobRunnerGuard, Registration,
     feed::{PublicationHandler, RegenerationHandler},
-    mail::{Courier, InvitationHandler, TokenMailHandler},
+    mail::{Courier, InvitationHandler, ResetRequestHandler, TokenMailHandler},
     media::MediaReclaimHandler,
 };
 use crate::maintenance::{self, DatabaseMaintenance};
 use crate::metrics::{self, SaturationSources};
-use crate::password_reset::PasswordResetAdmissions;
 use crate::publisher::PublisherService;
 use crate::runtime_file::{self, RuntimeGuard, StartupCheck, StartupLockGuard};
 use crate::scheduled_worker::ScheduledWorkerGuard;
@@ -292,7 +291,6 @@ pub struct PreparedServer {
     /// The fully wired application router.
     pub router: Router,
     workers: BackgroundWorkers,
-    password_resets: Arc<PasswordResetAdmissions>,
     upload_manager: Arc<MediaManager>,
     /// Owns the OS-backed startup lock and removes the runtime-info file on drop.
     runtime_guard: RuntimeGuard,
@@ -559,6 +557,12 @@ fn job_runner(
     clock: fn() -> UtcInstant,
 ) -> anyhow::Result<JobRunner> {
     let courier = Courier::new(Arc::clone(&dependencies.site_config), mailer);
+    let reset_requests = ResetRequestHandler::new(
+        Arc::clone(&dependencies.users),
+        Arc::clone(&dependencies.job_queue),
+        dependencies.write_scope.clone(),
+        clock,
+    );
     let password_resets = TokenMailHandler::<PasswordResetMail>::new(
         courier.clone(),
         Arc::clone(&dependencies.users),
@@ -594,6 +598,7 @@ fn job_runner(
         dependencies.write_scope.clone(),
         clock,
         vec![
+            Registration::new(Arc::new(reset_requests)),
             Registration::new(Arc::new(password_resets)),
             Registration::new(Arc::new(verifications)),
             Registration::new(Arc::new(invitations)),
@@ -663,7 +668,6 @@ struct ServeHttpPolicy {
 /// Like `ServeHttpPolicy`, it never leaves the composition root (ADR-0016).
 struct ServeRequestServices {
     mail_availability: MailAvailability,
-    password_resets: Arc<PasswordResetAdmissions>,
     backup: Arc<dyn web::backup::ManualBackupRunner>,
 }
 
@@ -722,7 +726,6 @@ fn compose_server_router(
             Arc::clone(&dependencies.email_verifications),
             Arc::clone(&dependencies.password_resets),
             Arc::clone(&dependencies.job_queue),
-            services.password_resets,
         ),
         crate::context::publication_context_provider(
             Arc::clone(&dependencies.posts),
@@ -968,11 +971,6 @@ async fn prepare_server_with_trusted_proxies(
         telemetry,
     )
     .await?;
-    let password_resets = Arc::new(PasswordResetAdmissions::new(
-        Arc::clone(&dependencies.users),
-        Arc::clone(&dependencies.job_queue),
-        dependencies.write_scope.clone(),
-    ));
     let upload_manager = Arc::clone(&media.manager);
     let router = compose_server_router(
         &factory,
@@ -981,7 +979,6 @@ async fn prepare_server_with_trusted_proxies(
         &instance_id,
         ServeRequestServices {
             mail_availability: mailer.availability(),
-            password_resets: Arc::clone(&password_resets),
             backup: Arc::new(backup.clone()),
         },
         ServeHttpPolicy {
@@ -1006,7 +1003,6 @@ async fn prepare_server_with_trusted_proxies(
         listener,
         router,
         workers,
-        password_resets,
         upload_manager,
         runtime_guard,
         saturation_metrics,
@@ -1017,7 +1013,6 @@ async fn prepare_server_with_trusted_proxies(
 /// Ends everything that outlives the HTTP server, then takes the final backup.
 async fn drain(
     workers: BackgroundWorkers,
-    password_resets: &PasswordResetAdmissions,
     upload_manager: &MediaManager,
     saturation_metrics: Option<PreparedSaturationMetrics>,
     backup: &BackupRunner,
@@ -1027,9 +1022,6 @@ async fn drain(
     // current saturation sample must finish while both the storage lock and the
     // SIGINT forced-exit supervisor remain live.
     workers.stop();
-    // Before the final backup, so that what it enqueues is in it. After the jobs
-    // are told to stop, so that only a poll already admitted can still run it.
-    password_resets.shutdown().await;
     merge_worker_shutdown(
         serve_result,
         upload_manager.shutdown_uploads().await,
@@ -1284,7 +1276,6 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
         listener,
         router,
         workers,
-        password_resets,
         upload_manager,
         runtime_guard,
         saturation_metrics,
@@ -1317,7 +1308,6 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
     };
     drain(
         workers,
-        &password_resets,
         &upload_manager,
         saturation_metrics,
         &backup,
@@ -2854,78 +2844,6 @@ mod tests {
             .collect();
         assert_eq!(backups.len(), 1, "backups: {backups:?}");
         assert!(backups[0].join("manifest.json").is_file());
-    }
-
-    #[tokio::test]
-    async fn a_reset_still_being_admitted_at_the_stop_is_in_the_final_backup() {
-        let temp = TempDir::new().expect("temp dir");
-        let storage = sqlite_storage_args(&temp);
-        let destination = temp.path().join("backups");
-        initialize_with_backup_destination(&storage, &destination).await;
-        let telemetry = test_telemetry(None);
-        let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
-        let prepared = prepare_server(&storage, bind, false, &telemetry, false, None)
-            .await
-            .expect("prepare server");
-        let factory =
-            storage::open_existing_database(&storage.db, &StorageRuntimeConfig::default())
-                .await
-                .expect("open db");
-        let user = seed_verified_user(&factory, "alice@example.com").await;
-        // Holds SQLite's write lock, so the admission can look up but not enqueue.
-        let (held_tx, held_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
-        let write_scope = factory.write_scope();
-        let holder = tokio::spawn(async move {
-            run_confirmed(&write_scope, "hold write lock", move |_| {
-                Box::pin(async move {
-                    held_tx.send(()).expect("report the lock");
-                    release_rx.await.expect("release the lock");
-                    Ok::<_, sqlx::Error>(())
-                })
-            })
-            .await;
-        });
-        held_rx.await.expect("write lock");
-
-        web::password_reset::PasswordResetAdmission::admit(
-            prepared.password_resets.as_ref(),
-            common::password_reset::PasswordResetIdentifier::Username(user.username),
-        );
-        let password_resets = Arc::clone(&prepared.password_resets);
-        let drain = tokio::spawn(async move {
-            let mut serve_result = Ok(());
-            drain(
-                prepared.workers,
-                &prepared.password_resets,
-                &prepared.upload_manager,
-                prepared.saturation_metrics,
-                &prepared.backup,
-                &mut serve_result,
-            )
-            .await;
-            serve_result
-        });
-        // The admission is held, so only a stop that waits for it gets this far and
-        // no further.
-        while !password_resets.is_shutting_down() {
-            assert!(!drain.is_finished(), "the stop must wait for the admission");
-            tokio::task::yield_now().await;
-        }
-        assert!(!destination.exists(), "no backup before the admission ends");
-        release_tx.send(()).expect("release write lock");
-        holder.await.expect("lock holder");
-        drain.await.expect("drain").expect("graceful stop");
-
-        let backup = fs::read_dir(&destination)
-            .expect("shutdown backup destination")
-            .next()
-            .expect("one backup")
-            .expect("entry")
-            .path();
-        let jobs = fs::read_to_string(backup.join("db/job_queue.ndjson")).expect("jobs");
-        assert_eq!(jobs.lines().count(), 1, "{jobs}");
-        assert!(jobs.contains("mail.password_reset"), "{jobs}");
     }
 
     #[cfg(unix)]
