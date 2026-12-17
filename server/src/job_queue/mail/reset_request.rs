@@ -3,17 +3,15 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use common::{
-    mutation::MutationOutcome, password_reset::PasswordResetIdentifier, time::UtcInstant,
-};
+use common::{password_reset::PasswordResetIdentifier, time::UtcInstant};
 use storage::{
-    UserStorage, WriteScope, WriteScopeError,
+    UserStorage, WriteScope,
     job_queue::{Failure, FailureClass, JobAttempts, JobQueue},
     mail_jobs::{PasswordResetMail, PasswordResetRequest},
 };
 
 use super::{courier, schedule::BACKOFFS};
-use crate::job_queue::{Backoffs, Handler};
+use crate::job_queue::{Backoffs, Handler, write};
 
 /// Handles [`PasswordResetRequest`].
 pub struct ResetRequestHandler {
@@ -77,23 +75,21 @@ impl Handler for ResetRequestHandler {
             return Ok(());
         }
         let jobs = Arc::clone(&self.jobs);
-        let written = self
-            .write_scope
-            .run(move |transaction| {
-                Box::pin(async move { jobs.enqueue_many(transaction, mail, now).await })
-            })
-            .await;
-        match written {
-            Ok(MutationOutcome::Confirmed(())) => Ok(()),
-            // Completing now would lose the request if the commit did not take
-            // effect. Running again cannot duplicate mail that is still pending,
-            // which the user's key replaces.
-            Ok(MutationOutcome::CommitIndeterminate(())) => Err(courier::storage_failure(
-                "commit acknowledgement was indeterminate",
-            )),
-            Err(WriteScopeError::Begin(error)) => Err(courier::storage_failure(error)),
-            Err(WriteScopeError::Operation(error)) => Err(courier::storage_failure(error)),
-        }
+        // One batch, so that the users of a shared address get mail all or none.
+        // Running again cannot duplicate mail that is still pending, which the
+        // user's key replaces.
+        write(
+            &self.write_scope,
+            |error| courier::storage_failure(error),
+            move |transaction| {
+                Box::pin(async move {
+                    jobs.enqueue_many(transaction, mail, now)
+                        .await
+                        .map_err(courier::storage_failure)
+                })
+            },
+        )
+        .await
     }
 }
 
@@ -129,7 +125,7 @@ mod tests {
         fixture::run(&handler, PasswordResetRequest { identifier }).await
     }
 
-    /// Seeds a user with `address` and returns its id and username.
+    /// Seeds a user with `address` and returns its id and the identifier naming it.
     async fn seed(
         env: &TestEnv,
         address: &str,
@@ -270,6 +266,32 @@ mod tests {
             assert_eq!(lookup.class, FailureClass::Storage);
             assert!(lookup.diagnostic.is_some());
         }
+    }
+
+    // guard:no-backend — mocks count the batches.
+    #[tokio::test]
+    async fn the_users_of_a_shared_address_are_enqueued_in_one_batch() {
+        let mut users = MockUserStorage::new();
+        users.expect_get_users_by_email().return_once(|_| {
+            Ok([1, 2, 3]
+                .map(|id| user_record(id, "shared@example.com", EmailVerified::VERIFIED))
+                .into())
+        });
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many()
+            .withf(|_, jobs, _| jobs.len() == 3)
+            .times(1)
+            .returning(|_, _, _| Ok(()));
+        let handler = ResetRequestHandler::new(
+            Arc::new(users),
+            Arc::new(jobs),
+            mock_write_scope(),
+            UtcInstant::now,
+        );
+        let job = PasswordResetRequest {
+            identifier: email("shared@example.com"),
+        };
+        fixture::run(&handler, job).await.expect("performed");
     }
 
     // guard:no-backend — mocks inject both failures.

@@ -1,6 +1,7 @@
-//! The jobs that send mail, as producers enqueue them.
+//! The jobs that send mail, and the password-reset request that leads to them,
+//! as producers enqueue them.
 //!
-//! A payload says what to send and to whom. What can change before it is sent is
+//! A mail payload says what to send and to whom. What can change before it is sent is
 //! read then. Each constructor gives its job the key and expiry of its kind.
 
 use std::time::Duration;

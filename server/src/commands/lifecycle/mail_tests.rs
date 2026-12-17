@@ -90,7 +90,10 @@ impl World {
 
     /// Performs a reset request as its job's first attempt, outside the runner so
     /// that the mail it enqueues is all there is.
-    async fn admit(&self, identifier: PasswordResetIdentifier) -> Result<(), Failure> {
+    async fn perform_reset_request(
+        &self,
+        identifier: PasswordResetIdentifier,
+    ) -> Result<(), Failure> {
         let handler = ResetRequestHandler::new(
             self.factory.users(),
             self.factory.job_queue(),
@@ -220,7 +223,10 @@ async fn attempt_every_kind(
         PasswordResetIdentifier::Email(parse_email(ADDRESS)),
         PasswordResetIdentifier::Username(user.username.clone()),
     ] {
-        world.admit(identifier).await.expect("admitted");
+        world
+            .perform_reset_request(identifier)
+            .await
+            .expect("admitted");
     }
     let verification = VerificationMail {
         user_id: user.user_id,
@@ -240,24 +246,22 @@ async fn attempt_every_kind(
     mailer.attempted()
 }
 
-/// Performs one reset request whose enqueue fails and one whose lookup does, and
-/// returns their diagnostics. The database is of no use to a server afterwards.
-async fn fail_admissions(world: &World, user: &SeededUser) -> String {
+/// Performs one reset request whose enqueue fails and one whose lookup does. The
+/// database is of no use to a server afterwards.
+async fn fail_reset_requests(world: &World, user: &SeededUser) {
     let env = &world.jobs.env;
     env.execute_raw_sql("ALTER TABLE job_queue RENAME TO hidden")
         .await;
-    let enqueue = world.admit(PasswordResetIdentifier::Email(parse_email(ADDRESS)));
+    let enqueue = world.perform_reset_request(PasswordResetIdentifier::Email(parse_email(ADDRESS)));
     let enqueue = enqueue.await.expect_err("no queue");
     env.execute_raw_sql("ALTER TABLE users RENAME TO hidden_users")
         .await;
-    let lookup = world.admit(PasswordResetIdentifier::Username(user.username.clone()));
+    let lookup =
+        world.perform_reset_request(PasswordResetIdentifier::Username(user.username.clone()));
     let lookup = lookup.await.expect_err("no users");
-    [enqueue, lookup]
-        .iter()
-        .filter_map(|failure| failure.diagnostic.as_ref())
-        .map(JobDiagnostic::as_str)
-        .collect::<Vec<_>>()
-        .join(",")
+    for failure in [enqueue, lookup] {
+        assert!(failure.diagnostic.is_some(), "the operator is told why");
+    }
 }
 
 async fn invitation_codes(world: &World) -> Vec<String> {
@@ -320,13 +324,12 @@ async fn no_secret_reaches_a_log_the_cli_or_a_diagnostic_and_no_token_is_stored(
     assert!(rows.contains(ADDRESS));
     assert!(codes.iter().all(|code| rows.contains(code)));
 
-    let failed = fail_admissions(&world, &user).await;
+    fail_reset_requests(&world, &user).await;
     drop(trace);
 
     let trace = trace_text(&output);
     assert!(trace.contains("job.attempt.ended"), "{trace}");
     assert_eq!(trace.matches("server.job_queue.mail.storage").count(), 2);
-    assert!(!failed.is_empty(), "the operator is told why");
     let mut secrets = vec![format!("\"{}\"", user.username)];
     secrets.extend(tokens);
     secrets.extend(codes);

@@ -16,12 +16,12 @@ the final backup.
 
 After this change:
 
-| Step                | Where                                       | What happens                                                                                                                                                                       |
-| ------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Request          | `web` `password_reset::request`             | Opens a write scope and enqueues one `mail.password_reset_request` Job carrying the identifier; answers                                                                            |
-| 2. Runner claims it | existing `JobRunner`                        | No change                                                                                                                                                                          |
-| 3. Handler performs | new handler in `server/src/job_queue/mail/` | Calls the existing `enqueue_password_resets`, which looks the Users up and enqueues one `mail.password_reset` Job per verified User in a write scope of its own, or writes nothing |
-| 4. Reset mail       | existing `TokenMailHandler`                 | No change                                                                                                                                                                          |
+| Step                | Where                                       | What happens                                                                                                                                                                                                        |
+| ------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Request          | `web` `password_reset::request`             | Opens a write scope and enqueues one `mail.password_reset_request` Job carrying the identifier; answers                                                                                                             |
+| 2. Runner claims it | existing `JobRunner`                        | No change                                                                                                                                                                                                           |
+| 3. Handler performs | new handler in `server/src/job_queue/mail/` | Looks the Users up (the logic of `enqueue_password_resets`, moved here as its only caller) and enqueues one `mail.password_reset` Job per verified User in one batch in a write scope of its own, or writes nothing |
+| 4. Reset mail       | existing `TokenMailHandler`                 | No change                                                                                                                                                                                                           |
 
 The new Job type lives beside the others in `storage/src/mail_jobs.rs`: payload
 `{ "identifier": "<username or email>" }` (the identifier's existing string
@@ -33,7 +33,8 @@ Job is pending; one arriving while it is claimed waits and runs after it. The
 handler reuses the mail kinds' backoff schedule; with the 1-hour expiry its
 fifth attempt, about 43 minutes in, is its last.
 
-`enqueue_password_resets` changes to report its write's outcome. The handler
+`enqueue_password_resets` moves out of `storage` into the handler, which needs
+its write's outcome and the storage error's text for the diagnostic. The handler
 treats an **unacknowledged commit as a retryable failure**, as feed handlers do,
 since inside a Job "the user asks again" no longer holds and completing would
 lose a request whose commit did not take effect. Lookup and enqueue failures use
@@ -104,10 +105,12 @@ touched):
   an unacknowledged handler commit is a retried failure, not a completion; no
   trace contains the identifier.
 - A request Job left by a stopped server becomes reset mail when it is reopened
-  (extending `mail_left_by_a_stopped_server_is_sent_when_it_is_reopened`), and
-  the serve/mail lifecycle test that requests a reset still ends with the mail
-  sent, now through the runner. The no-secret lifecycle test's failure half
-  asserts the identifier appears in no trace or CLI output.
+  (extending `mail_left_by_a_stopped_server_is_sent_when_it_is_reopened`): the
+  runner proof of request to mail. The no-secret lifecycle test performs its
+  reset requests directly, so that the mail they enqueue is deterministic, and
+  its failure half asserts the identifier appears in no trace (a failed request
+  is retried, not dead-lettered, so it reaches no CLI output).
+- The Users of a shared address are enqueued in one batch.
 - The payload/kind stability and key/expiry tests cover the new kind.
 - A scoped e2e run of `end2end/tests/password_reset.spec.ts` passes.
 - `rg PasswordResetAdmission` finds nothing; the shutdown drain has no reset

@@ -1,4 +1,5 @@
-//! The handlers of the jobs that send mail.
+//! The handlers of the jobs that send mail, and of the password-reset request that
+//! decides whom reset mail goes to.
 //!
 //! Each reads what it needs when it performs, not when it was enqueued. One that
 //! mails a token mints it then, and stores its hash in a write scope of its own

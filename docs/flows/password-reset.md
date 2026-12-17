@@ -26,8 +26,8 @@ answers once that commits, so an answered request survives a crash; a failed
 write answers with an error instead. The job runner then looks the identifier up
 and enqueues one mail Job per selected User: a Username selects its User, and an
 Email every User with that exact canonical Email, in both cases only with a
-verified address. Without one it writes nothing. The browser has no
-delivery-status surface.
+verified address. Without one it writes nothing; a failed lookup or enqueue is
+retried within the request's hour. The browser has no delivery-status surface.
 
 The job runner sends the mail to the address verified at that moment, with a
 token it mints just before. It retries a temporary failure, across restarts,
