@@ -7,7 +7,7 @@ use crate::{
     WriteScope,
     job_queue::{
         ClaimedJob, DeadLetterQueue, Failure, Job, JobAttempts, JobError, JobKind, JobQueue,
-        JobVersion, NewJob, RunnerQueue, Selection,
+        JobVersion, NewJob, Requeued, RunnerQueue, Selection,
     },
 };
 use common::{ids::JobId, time::UtcInstant};
@@ -32,8 +32,12 @@ pub fn job_selection<J: Job>() -> Selection {
     }
 }
 
-/// Leaves a dead letter of each of `jobs`, of type `J`, terminated at `now`, and
-/// returns their ids. No other job of that type may be due.
+/// Leaves a dead letter of each of `jobs`, of type `J`, terminated at `now` by
+/// `failure`, and returns their ids. No other job of that type may be due.
+///
+/// # Panics
+///
+/// If the database fails, or `failure` is not terminal.
 pub async fn bury<J: Job>(
     queue: Arc<dyn WholeJobQueue>,
     write_scope: &WriteScope,
@@ -50,9 +54,14 @@ pub async fn bury<J: Job>(
                 .claim(transaction, &selection, free, lease, now)
                 .await?;
             for job in &claimed {
-                queue
-                    .dead_letter(transaction, job, failure.clone(), now)
+                let settled = queue
+                    .fail(transaction, job, failure.clone(), now, now)
                     .await?;
+                assert_eq!(
+                    settled,
+                    Requeued::DeadLettered,
+                    "a burial's failure is terminal"
+                );
             }
             Ok::<_, JobError>(claimed.iter().map(ClaimedJob::id).collect())
         })
@@ -328,6 +337,10 @@ pub mod queue {
             FailureClass::Transient.diagnosed(DIAGNOSTIC)
         }
 
+        pub(crate) fn rejected() -> Failure {
+            FailureClass::Rejected.diagnosed(DIAGNOSTIC)
+        }
+
         impl Fixture {
             pub(crate) fn completing(&self, job: &ClaimedJob) -> Operation<(), JobError> {
                 let (queue, job) = (Arc::clone(&self.queue), job.clone());
@@ -346,22 +359,25 @@ pub mod queue {
                 Box::new(move |transaction| {
                     Box::pin(async move {
                         queue
-                            .retry(transaction, &job, transient(), next_attempt_at, now)
+                            .fail(transaction, &job, transient(), next_attempt_at, now)
                             .await
                     })
                 })
             }
 
-            pub(crate) fn burying(
+            /// Fails `job` for good at `now`, which buries it.
+            pub(crate) fn rejecting(
                 &self,
                 job: &ClaimedJob,
                 now: UtcInstant,
             ) -> Operation<(), JobError> {
                 let (queue, job) = (Arc::clone(&self.queue), job.clone());
                 Box::new(move |transaction| {
-                    Box::pin(
-                        async move { queue.dead_letter(transaction, &job, transient(), now).await },
-                    )
+                    Box::pin(async move {
+                        let settled = queue.fail(transaction, &job, rejected(), now, now).await?;
+                        assert_eq!(settled, Requeued::DeadLettered);
+                        Ok(())
+                    })
                 })
             }
 
@@ -409,12 +425,12 @@ pub mod queue {
                 self.run(self.retrying(job, next_attempt_at, now)).await
             }
 
-            pub(crate) async fn dead_letter(
+            pub(crate) async fn reject(
                 &self,
                 job: &ClaimedJob,
                 now: UtcInstant,
             ) -> Result<(), WriteScopeError<JobError>> {
-                self.run(self.burying(job, now)).await
+                self.run(self.rejecting(job, now)).await
             }
 
             pub(crate) async fn redrive(
@@ -440,7 +456,7 @@ pub mod queue {
             /// `seconds`.
             pub(crate) async fn bury_letters(&self, jobs: Vec<NewJob>, seconds: u64) -> Vec<JobId> {
                 let (queue, scope) = (Arc::clone(&self.queue), self.env.write_scope());
-                bury::<Letter>(queue, &scope, jobs, transient(), at(seconds)).await
+                bury::<Letter>(queue, &scope, jobs, rejected(), at(seconds)).await
             }
 
             /// Leaves a dead letter with `key` behind, terminated at `seconds`.

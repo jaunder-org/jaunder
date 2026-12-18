@@ -175,7 +175,7 @@ mod tests {
             match settle {
                 Settle::Complete => self.completing(job),
                 Settle::Retry => discarding(self.retrying(job, now, now)),
-                Settle::DeadLetter => self.burying(job, now),
+                Settle::DeadLetter => self.rejecting(job, now),
             }
         }
 
@@ -232,7 +232,7 @@ mod tests {
             self.enqueue(vec![parcel(key)], at(0)).await;
             let claim = self.claiming(vec![job_selection::<Parcel>()], 1, at(0));
             let claimed = self.run(claim).await.unwrap();
-            self.run(self.burying(&claimed[0], at(0))).await.unwrap();
+            self.run(self.rejecting(&claimed[0], at(0))).await.unwrap();
             claimed[0].id()
         }
     }
@@ -599,7 +599,7 @@ mod tests {
         .await;
 
         let burying = if by_the_runner {
-            jobs.burying(&old, lapsed(0))
+            jobs.rejecting(&old, lapsed(0))
         } else {
             discarding(jobs.claiming_letters(lapsed(0)))
         };
@@ -631,7 +631,7 @@ mod tests {
         // held its row first, the claim would take that row to bury it, and
         // wait for the dead letter while the runner waited for the row.
         let gate = jobs.pause_dead_letter_deletions().await;
-        let burial = jobs.block(jobs.burying(&old, lapsed(1)), 1).await;
+        let burial = jobs.block(jobs.rejecting(&old, lapsed(1)), 1).await;
         assert!(jobs.pass_claiming_letters(lapsed(1)).await.is_empty());
         gate.commit().await;
         burial.await.unwrap().unwrap();
@@ -639,7 +639,7 @@ mod tests {
         let dead = jobs.dead().await;
         assert_eq!(dead.len(), 1);
         assert_eq!(dead[0].id, old.id());
-        assert_eq!(dead[0].failure, Some(FailureClass::Transient));
+        assert_eq!(dead[0].failure, Some(FailureClass::Rejected));
     }
 
     #[apply(postgres_only)]
@@ -657,7 +657,7 @@ mod tests {
 
         let redriving = || jobs.redriving(vec![dead], at(2));
         if by_the_runner {
-            let burial = jobs.hold(jobs.burying(&new, at(2))).await;
+            let burial = jobs.hold(jobs.rejecting(&new, at(2))).await;
             assert_refused(&jobs.pass(redriving()).await);
             burial.commit().await;
         } else {
@@ -682,7 +682,7 @@ mod tests {
         jobs.enqueue(vec![letter("new").keyed("key")], at(1)).await;
         let new = jobs.claim_letter(at(1)).await;
 
-        let burial = jobs.hold(jobs.burying(&new, at(2))).await;
+        let burial = jobs.hold(jobs.rejecting(&new, at(2))).await;
         let past_retention = at(1 + 168 * 3_600);
         assert_eq!(jobs.pass(jobs.pruning(past_retention)).await.unwrap(), 1);
         burial.commit().await;

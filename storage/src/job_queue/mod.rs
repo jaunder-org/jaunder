@@ -527,7 +527,6 @@ pub trait JobQueue: Send + Sync {
 
 /// The durable queue as the runner sees it: claiming jobs and settling them. A
 /// caller must roll back its transaction on any error.
-#[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
 #[async_trait]
 pub trait RunnerQueue: Send + Sync {
     /// Whether [`claim`](Self::claim) with the same arguments, and room for a
@@ -561,10 +560,12 @@ pub trait RunnerQueue: Send + Sync {
         job: &ClaimedJob,
     ) -> Result<(), JobError>;
 
-    /// Returns a failed job to wait until `next_attempt_at`. It becomes a dead
-    /// letter, keeping `failure`, if its attempts are used up or it would have
-    /// expired by then.
-    async fn retry(
+    /// Settles a failed job. It becomes a dead letter, keeping `failure`, if
+    /// the failure is terminal, its attempts are used up, or it would have
+    /// expired by `next_attempt_at`; a keyed dead letter replaces the one
+    /// before it for its kind and key. Otherwise it waits until
+    /// `next_attempt_at`.
+    async fn fail(
         &self,
         transaction: &mut WriteTransaction,
         job: &ClaimedJob,
@@ -572,16 +573,6 @@ pub trait RunnerQueue: Send + Sync {
         next_attempt_at: UtcInstant,
         now: UtcInstant,
     ) -> Result<Requeued, JobError>;
-
-    /// Gives up on a job. A keyed dead letter replaces the one before it for
-    /// its kind and key.
-    async fn dead_letter(
-        &self,
-        transaction: &mut WriteTransaction,
-        job: &ClaimedJob,
-        failure: Failure,
-        now: UtcInstant,
-    ) -> Result<(), JobError>;
 }
 
 /// The durable queue's dead letters, as operators and maintenance tend them. A
