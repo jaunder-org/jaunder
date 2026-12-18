@@ -394,6 +394,8 @@ macro_rules! make_app {
             ));
             let theme_operation_coordinator =
                 std::sync::Arc::new(host::theme_operations::ThemeOperationCoordinator::new());
+            let password_reset_admission =
+                std::sync::Arc::new(web::password_reset::PasswordResetAdmission::new());
             let theme_manager = std::sync::Arc::new(storage::ThemeManager::new(
                 themes.clone(),
                 media.clone(),
@@ -428,6 +430,7 @@ macro_rules! make_app {
                 let theme_asset_manager = theme_asset_manager.clone();
                 let theme_operation_coordinator = theme_operation_coordinator.clone();
                 let theme_manager = theme_manager.clone();
+                let password_reset_admission = password_reset_admission.clone();
                 let backup_runner = backup_runner.clone();
                 move || {
                     leptos::prelude::provide_context::<std::sync::Arc<dyn storage::UserStorage>>(users.clone());
@@ -465,6 +468,7 @@ macro_rules! make_app {
                     jaunder::context::provide_theme_asset_manager_context(&theme_asset_manager);
                     jaunder::context::provide_theme_operation_coordinator_context(&theme_operation_coordinator);
                     jaunder::context::provide_theme_manager_context(&theme_manager);
+                    jaunder::context::provide_password_reset_admission_context(&password_reset_admission);
                     leptos::prelude::provide_context(web::auth::CookieSettings {
                         secure: $secure_cookies,
                     });
@@ -825,7 +829,7 @@ where
 pub async fn post_password_reset_request_with_dependencies(
     app: axum::Router,
     input: &web::password_reset::Request,
-) -> (StatusCode, String) {
+) -> PasswordResetAnswer {
     post_password_reset_form_with_dependencies(
         app,
         serde_qs::to_string(input).expect("server function input encodes"),
@@ -839,7 +843,7 @@ pub async fn post_password_reset_request_with_dependencies(
 pub async fn post_password_reset_form_with_dependencies(
     app: axum::Router,
     body: impl Into<String>,
-) -> (StatusCode, String) {
+) -> PasswordResetAnswer {
     let request = Request::builder()
         .method("POST")
         .uri(<web::password_reset::Request as server_fn::ServerFn>::PATH)
@@ -848,8 +852,25 @@ pub async fn post_password_reset_form_with_dependencies(
         .expect("server function request builds");
     let response = app.oneshot(request).await.expect("router request succeeds");
     let status = response.status();
+    let signal = response
+        .headers()
+        .get("jaunder-signal")
+        .map(|value| value.to_str().expect("ASCII signal").to_owned());
     let body = body_string(response).await;
-    (status, body)
+    PasswordResetAnswer {
+        status,
+        signal,
+        body,
+    }
+}
+
+/// What a password-reset request was answered with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PasswordResetAnswer {
+    pub status: StatusCode,
+    /// The `Jaunder-Signal` header, if any.
+    pub signal: Option<String>,
+    pub body: String,
 }
 
 #[derive(serde::Serialize)]

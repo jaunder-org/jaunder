@@ -17,6 +17,7 @@ use storage::{
     ThemeStorage, UserConfigStorage, UserStorage, WriteScope,
     job_queue::{DeadLetterQueue, JobQueue},
 };
+use web::password_reset::PasswordResetAdmission;
 
 /// Places the shared media filesystem coordinator in the current Leptos
 /// request context.
@@ -44,13 +45,19 @@ pub fn provide_theme_operation_coordinator_context(coordinator: &Arc<ThemeOperat
     provide_context(Arc::clone(coordinator));
 }
 
+/// Places the process's password-reset admission limit in the request context.
+pub fn provide_password_reset_admission_context(admission: &Arc<PasswordResetAdmission>) {
+    provide_context(Arc::clone(admission));
+}
+
 /// Places in the request context whether mail can be sent, which a server function
 /// whose mail is sent later checks first.
 pub fn provide_mail_availability_context(availability: MailAvailability) {
     provide_context(availability);
 }
 
-/// Captures account-related storage handles for one server-function request.
+/// Captures account-related storage handles, and the process's password-reset
+/// admission limit, for one server-function request.
 pub fn account_context_provider(
     users: Arc<dyn UserStorage>,
     sessions: Arc<dyn SessionStorage>,
@@ -58,6 +65,7 @@ pub fn account_context_provider(
     email_verifications: Arc<dyn EmailVerificationStorage>,
     password_resets: Arc<dyn PasswordResetStorage>,
     jobs: Arc<dyn JobQueue>,
+    password_reset_admission: Arc<PasswordResetAdmission>,
 ) -> impl Fn() + Clone + Send + Sync + 'static {
     move || {
         provide_context::<Arc<dyn UserStorage>>(users.clone());
@@ -66,6 +74,7 @@ pub fn account_context_provider(
         provide_context::<Arc<dyn EmailVerificationStorage>>(email_verifications.clone());
         provide_context::<Arc<dyn PasswordResetStorage>>(password_resets.clone());
         provide_context::<Arc<dyn JobQueue>>(jobs.clone());
+        provide_password_reset_admission_context(&password_reset_admission);
     }
 }
 
@@ -238,6 +247,7 @@ mod tests {
     #[tokio::test]
     async fn storage_context_providers_publish_every_exact_handle() {
         let env = Backend::Sqlite.setup().await;
+        let password_reset_admission = Arc::new(PasswordResetAdmission::new());
         let accounts = account_context_provider(
             env.users(),
             env.sessions(),
@@ -245,6 +255,7 @@ mod tests {
             env.email_verifications(),
             env.password_resets(),
             env.job_queue(),
+            Arc::clone(&password_reset_admission),
         );
         let publication = publication_context_provider(
             env.posts(),
@@ -277,6 +288,10 @@ mod tests {
             expect_context::<Arc<dyn EmailVerificationStorage>>();
             expect_context::<Arc<dyn PasswordResetStorage>>();
             expect_context::<Arc<dyn JobQueue>>();
+            assert!(Arc::ptr_eq(
+                &expect_context::<Arc<PasswordResetAdmission>>(),
+                &password_reset_admission,
+            ));
             expect_context::<Arc<dyn PostStorage>>();
             expect_context::<WriteScope>();
             expect_context::<Arc<dyn SubscriptionStorage>>();

@@ -21,13 +21,18 @@ structurally valid request immediately renders the same neutral confirmation,
 that a reset link will be sent to a verified address if there is one, whether or
 not it selects an eligible User.
 
-The request reads no account. It stores a Job carrying the identifier and
-answers once that commits, so an answered request survives a crash; a failed
-write answers with an error instead. The job runner then looks the identifier up
-and enqueues one mail Job per selected User: a Username selects its User, and an
-Email every User with that exact canonical Email, in both cases only with a
-verified address. Without one it writes nothing; a failed lookup or enqueue is
-retried within the request's hour. The browser has no delivery-status surface.
+The request reads no account. It first takes a token from the server's global
+password-reset limit; with none left it answers "Too many password-reset
+requests right now. Try again in a few minutes." (503) and writes nothing.
+Otherwise it stores a Job carrying the identifier and answers once that commits,
+so an answered request survives a crash; a failed write answers with an error
+instead. Every request that reaches the endpoint carries the constant
+`Jaunder-Signal: password-reset-request` response header, for an operator's
+fail2ban. The job runner then looks the identifier up and enqueues one mail Job
+per selected User: a Username selects its User, and an Email every User with
+that exact canonical Email, in both cases only with a verified address. Without
+one it writes nothing; a failed lookup or enqueue is retried within the
+request's hour. The browser has no delivery-status surface.
 
 The job runner sends the mail to the address verified at that moment, with a
 token it mints just before. It retries a temporary failure, across restarts,
@@ -55,6 +60,7 @@ sequenceDiagram
     participant Account as account mutations
 
     Browser->>Request: submit username or email on /forgot-password
+    Request->>Request: take a token from the global limit, or answer 503
     Request->>Jobs: enqueue the request's Job
     Request-->>Browser: neutral confirmation
     Runner->>Jobs: claim the request's Job

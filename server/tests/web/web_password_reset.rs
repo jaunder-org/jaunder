@@ -13,8 +13,8 @@ use storage::{
 };
 
 use crate::helpers::{
-    SeededSession, assert_nothing_enqueued, create_session_for, create_user_and_session, enqueued,
-    make_app, post_password_reset_form_with_dependencies,
+    PasswordResetAnswer, SeededSession, assert_nothing_enqueued, create_session_for,
+    create_user_and_session, enqueued, make_app, post_password_reset_form_with_dependencies,
     post_password_reset_request_with_dependencies, post_server_fn, post_server_fn_request_fixture,
 };
 use storage::test_support::{Backend, TestEnv, backends};
@@ -94,7 +94,9 @@ async fn create_user_with_verified_email(
     session
 }
 
-async fn request(app: &axum::Router, identifier: PasswordResetIdentifier) -> (StatusCode, String) {
+const SIGNAL: &str = "password-reset-request";
+
+async fn request(app: &axum::Router, identifier: PasswordResetIdentifier) -> PasswordResetAnswer {
     let request = web::password_reset::Request { identifier };
     post_password_reset_request_with_dependencies(app.clone(), &request).await
 }
@@ -135,7 +137,8 @@ async fn a_reset_request_is_stored_and_answered_alike_whoever_it_names(#[case] b
     ] {
         answers.push(request(&app, identifier).await);
     }
-    assert_eq!(answers[0].0, StatusCode::OK);
+    assert_eq!(answers[0].status, StatusCode::OK);
+    assert_eq!(answers[0].signal.as_deref(), Some(SIGNAL));
     assert!(answers.iter().all(|answer| *answer == answers[0]));
     let username: String = session.username.into();
     let mut expected = vec![
@@ -158,13 +161,50 @@ async fn a_reset_request_whose_write_fails_is_an_error_and_an_unacknowledged_one
     let alice = || PasswordResetIdentifier::Username(parse_username("alice"));
     let lossy = write_scope_with_commit_acknowledgement_loss(&env.write_scope());
     let app = password_reset_app!(env; env.users(), lossy);
-    assert_eq!(request(&app, alice()).await.0, StatusCode::OK);
+    assert_eq!(request(&app, alice()).await.status, StatusCode::OK);
     assert_eq!(requested(&env).await, ["alice"]);
 
     env.execute_raw_sql("DROP TABLE job_queue").await;
     let app = password_reset_app!(env; env.users(), env.write_scope());
-    let (status, body) = request(&app, alice()).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let failed = request(&app, alice()).await;
+    assert_eq!(
+        failed.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        failed.body
+    );
+    assert_eq!(failed.signal.as_deref(), Some(SIGNAL));
+}
+
+// Every app has its own limit, so this one spends a fresh budget. Refill could
+// only keep it open if the requests took more than 140 s.
+#[apply(backends)]
+#[tokio::test]
+async fn reset_requests_past_the_limit_are_refused_without_a_write(#[case] backend: Backend) {
+    let env = backend.setup().await;
+    let app = password_reset_app!(env; env.users(), env.write_scope());
+    let nobody = || PasswordResetIdentifier::Username(parse_username("nobody"));
+    let refused = async {
+        for _ in 0..100 {
+            let answer = request(&app, nobody()).await;
+            if answer.status != StatusCode::OK {
+                return answer;
+            }
+        }
+        panic!("the limit was never reached");
+    }
+    .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        refused.body
+    );
+    assert_eq!(refused.signal.as_deref(), Some(SIGNAL));
+    assert!(refused.body.contains("Try again in a few minutes."));
+    // The repeats collapsed into the one pending request; the refused one wrote
+    // nothing beside it.
+    assert_eq!(requested(&env).await, ["nobody"]);
 }
 
 #[apply(backends)]
@@ -174,13 +214,15 @@ async fn an_invalid_reset_identifier_is_rejected_before_it_is_stored(#[case] bac
     let app = password_reset_app!(env; env.users(), env.write_scope());
     for identifier in ["invalid username", "invalid%40"] {
         let body = format!("identifier={identifier}");
-        let (status, _) = post_password_reset_form_with_dependencies(app.clone(), body).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let answer = post_password_reset_form_with_dependencies(app.clone(), body).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        // It never reached the endpoint, so it carries no signal.
+        assert_eq!(answer.signal, None);
     }
     assert_nothing_enqueued(&env).await;
-    let (status, _) =
+    let answer =
         post_password_reset_form_with_dependencies(app, "identifier=Alice%40Example.COM").await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(requested(&env).await, ["Alice@example.com"]);
 }
 
