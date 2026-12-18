@@ -15,7 +15,7 @@ use crate::source_contracts::scan::run_source_scan;
 
 const POLICED_ROOTS: &[&str] = &["storage/src", "server/src", "web/src"];
 
-/// The authoritative, closed application-mutation census. Counts add to 97.
+/// The authoritative, closed application-mutation census. Counts add to 96.
 const AUDITED_TRAITS: &[(&str, &[&str])] = &[
     (
         "AudienceStorage",
@@ -86,10 +86,7 @@ const AUDITED_TRAITS: &[(&str, &[&str])] = &[
             "commit_cache",
         ],
     ),
-    (
-        "RunnerQueue",
-        &["claim", "complete", "retry", "dead_letter"],
-    ),
+    ("RunnerQueue", &["claim", "complete", "fail"]),
     (
         "SessionStorage",
         &[
@@ -579,7 +576,7 @@ mod tests {
                 .iter()
                 .map(|(_, names)| names.len())
                 .sum::<usize>(),
-            97
+            96
         );
         for method in methods {
             assert!(expected.contains(&method));

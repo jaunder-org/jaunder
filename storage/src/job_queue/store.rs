@@ -619,11 +619,11 @@ where
     }
 
     #[tracing::instrument(
-        name = "storage.job_queue.retry",
+        name = "storage.job_queue.fail",
         skip_all,
         fields(db.system = DB::DB_SYSTEM)
     )]
-    async fn retry(
+    async fn fail(
         &self,
         transaction: &mut WriteTransaction,
         job: &ClaimedJob,
@@ -632,7 +632,7 @@ where
         now: UtcInstant,
     ) -> Result<Requeued, JobError> {
         let connection = DB::write_connection(transaction)?;
-        if job.is_spent_by(next_attempt_at) {
+        if failure.is_terminal() || job.is_spent_by(next_attempt_at) {
             Self::bury_claimed(connection, job, failure, now).await?;
             return Ok(Requeued::DeadLettered);
         }
@@ -679,22 +679,6 @@ where
             .push_storage_bind(job.key.clone());
         query.build().execute(&mut *connection).await?;
         Ok(Requeued::Superseded)
-    }
-
-    #[tracing::instrument(
-        name = "storage.job_queue.dead_letter",
-        skip_all,
-        fields(db.system = DB::DB_SYSTEM)
-    )]
-    async fn dead_letter(
-        &self,
-        transaction: &mut WriteTransaction,
-        job: &ClaimedJob,
-        failure: Failure,
-        now: UtcInstant,
-    ) -> Result<(), JobError> {
-        let connection = DB::write_connection(transaction)?;
-        Self::bury_claimed(connection, job, failure, now).await
     }
 }
 
@@ -994,7 +978,7 @@ mod tests {
             Backend, backends, backends_matrix, bury,
             job_queue::{
                 DIAGNOSTIC, Fixture, LEASE, Letter, Parcel, assert_lost, assert_refused, at,
-                lapsed, letter, recipient, transient,
+                lapsed, letter, recipient, rejected,
             },
             job_selection,
         },
@@ -1057,7 +1041,7 @@ mod tests {
                         .await?;
                     let failure = Failure::from(FailureClass::Rejected);
                     runner
-                        .dead_letter(transaction, &claimed[0], failure, at(0))
+                        .fail(transaction, &claimed[0], failure, at(0), at(0))
                         .await?;
                     Ok::<_, JobError>(vec![claimed[0].id()])
                 })
@@ -1254,6 +1238,40 @@ mod tests {
         );
         assert_eq!(jobs.dead().await[0].id, expiring.id());
         assert_eq!(recipient(&jobs.claim_letter(at(11)).await), "c");
+    }
+
+    /// A terminal failure buries its job on the first attempt, and before a
+    /// newer pending job of its key could supersede it.
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_terminal_failure_is_buried_at_once(#[case] backend: Backend) {
+        let jobs = Fixture::new(backend).await;
+        jobs.enqueue(vec![letter("old").keyed(1)], at(0)).await;
+        let old = jobs.claim_letter(at(0)).await;
+        jobs.enqueue(vec![letter("new").keyed(1)], at(1)).await;
+
+        let queue = Arc::clone(&jobs.queue);
+        let failing = old.clone();
+        let settled = jobs
+            .run(Box::new(move |transaction| {
+                Box::pin(async move {
+                    queue
+                        .fail(transaction, &failing, rejected(), at(60), at(2))
+                        .await
+                })
+            }))
+            .await
+            .unwrap();
+        assert_eq!(settled, Requeued::DeadLettered);
+        let dead = jobs.dead().await;
+        assert_eq!(dead.len(), 1);
+        assert_eq!(dead[0].id, old.id());
+        assert_eq!(dead[0].attempts, JobAttempts::saturating(1));
+        assert_eq!(dead[0].terminal_at, at(2));
+        assert_eq!(dead[0].failure, Some(FailureClass::Rejected));
+        let diagnostic = dead[0].diagnostic.as_ref().map(JobDiagnostic::as_str);
+        assert_eq!(diagnostic, Some(DIAGNOSTIC));
+        assert_eq!(recipient(&jobs.claim_letter(at(2)).await), "new");
     }
 
     #[apply(backends)]
@@ -1489,7 +1507,7 @@ mod tests {
         assert_eq!(dead.len(), 2);
         assert_eq!(dead[0].failure, None);
         assert_eq!(dead[0].attempts, JobAttempts::saturating(0));
-        assert_eq!(dead[1].failure, Some(FailureClass::Transient));
+        assert_eq!(dead[1].failure, Some(FailureClass::Rejected));
     }
 
     #[apply(backends)]
@@ -1679,7 +1697,7 @@ mod tests {
         let letter_id = jobs.bury("letter", "letter", 10).await;
         let (queue, scope) = (Arc::clone(&jobs.queue), jobs.env.write_scope());
         let parcel = NewJob::new(&Parcel {}).unwrap().keyed("parcel");
-        let failure = transient();
+        let failure = rejected();
         let parcel_id = bury::<Parcel>(queue, &scope, vec![parcel], failure, at(10)).await[0];
         let redrive = |ids: Vec<JobId>| {
             let queue = Arc::clone(&jobs.queue);

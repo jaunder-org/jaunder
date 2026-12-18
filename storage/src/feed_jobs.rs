@@ -280,7 +280,7 @@ mod tests {
     async fn feed_dead_letters_show_their_path_and_kind_newest_first(#[case] backend: Backend) {
         let fixture = Fixture::new(backend).await;
         let regeneration = FeedRegeneration { path: fp(SITE) }.new_job();
-        let render = FailureClass::Internal.diagnosed("render failed");
+        let render = FailureClass::Rejected.diagnosed("render failed");
         let regenerated = bury_one::<FeedRegeneration>(&fixture, regeneration, render, 10).await;
         let publication = FeedPublication { path: fp(ALICE) }.new_job();
         let gone = FailureClass::Rejected.diagnosed("410 gone");
@@ -324,11 +324,11 @@ mod tests {
         #[case] backend: Backend,
     ) {
         let fixture = Fixture::new(backend).await;
-        let failure = FailureClass::Internal.into();
+        let failure = FailureClass::Rejected.into();
         let bad = FeedRegeneration { path: fp(SITE) }.new_job();
         let bad = bury_one::<FeedRegeneration>(&fixture, bad, failure, 10).await;
         let good = FeedRegeneration { path: fp(ALICE) }.new_job();
-        let failure = FailureClass::Internal.into();
+        let failure = FailureClass::Rejected.into();
         let good = bury_one::<FeedRegeneration>(&fixture, good, failure, 20).await;
         fixture
             .env
@@ -351,7 +351,7 @@ mod tests {
     #[tokio::test]
     async fn a_feed_redrive_refuses_a_mail_jobs_id(#[case] backend: Backend) {
         let fixture = Fixture::new(backend).await;
-        let failure = FailureClass::Internal.into();
+        let failure = FailureClass::Rejected.into();
         let feed = FeedRegeneration { path: fp(SITE) }.new_job();
         let feed = bury_one::<FeedRegeneration>(&fixture, feed, failure, 10).await;
         let mail = VerificationMail {

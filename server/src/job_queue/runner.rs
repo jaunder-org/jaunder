@@ -274,16 +274,9 @@ impl JobRunner {
             .run(move |transaction| {
                 let job = returning;
                 Box::pin(async move {
-                    if failure.is_terminal() {
-                        queue
-                            .dead_letter(transaction, &job, failure, now)
-                            .await
-                            .map(|()| Requeued::DeadLettered)
-                    } else {
-                        queue
-                            .retry(transaction, &job, failure, next_attempt_at, now)
-                            .await
-                    }
+                    queue
+                        .fail(transaction, &job, failure, next_attempt_at, now)
+                        .await
                 })
             })
             .await;
@@ -356,7 +349,7 @@ mod tests {
     use rstest_reuse::*;
     use serde::{Deserialize, Serialize};
     use storage::{
-        job_queue::{Job, JobAttempts, JobDiagnostic, MockRunnerQueue, NewJob},
+        job_queue::{Job, JobAttempts, JobDiagnostic, NewJob},
         test_support::{
             Backend, backends, job_queue::Fixture, job_selection, mock_write_scope,
             write_scope_with_commit_acknowledgement_loss,
@@ -1059,25 +1052,24 @@ mod tests {
         assert_eq!(*harness.events(), [PERFORMED, "shut down"]);
     }
 
+    #[apply(backends)]
     #[tokio::test]
-    async fn a_poll_that_finds_no_work_opens_no_write_scope() {
-        let mut queue = MockRunnerQueue::new();
-        queue.expect_has_work().returning(|_, _, _| Ok(false));
-        let runner =
-            JobRunner::new(Arc::new(queue), mock_write_scope(), now, Vec::new()).expect("runner");
-        // The mock queue would panic at a claim.
+    async fn a_poll_that_finds_no_work_opens_no_write_scope(#[case] backend: Backend) {
+        let jobs = Fixture::new(backend).await;
+        let greets = vec![Registration::new(Greeter::new(Step::Ends(Ok(()))))];
+        let queue = Arc::clone(&jobs.queue);
+        let runner = JobRunner::new(queue, mock_write_scope(), now, greets).expect("runner");
+        // A claim in the mock scope's transaction would fail.
         assert!(runner.claim().await.expect("claim").is_empty());
     }
 
-    #[test]
-    fn a_runner_refuses_an_unusable_interval_or_a_second_handler() {
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_runner_refuses_an_unusable_interval_or_a_second_handler(#[case] backend: Backend) {
+        let jobs = Fixture::new(backend).await;
         let runner = |registrations| {
-            JobRunner::new(
-                Arc::new(MockRunnerQueue::new()),
-                mock_write_scope(),
-                now,
-                registrations,
-            )
+            let queue = Arc::clone(&jobs.queue);
+            JobRunner::new(queue, jobs.env.write_scope(), now, registrations)
         };
         let idle = runner(Vec::new()).expect("runner");
         assert!(idle.start(Duration::ZERO).is_err());

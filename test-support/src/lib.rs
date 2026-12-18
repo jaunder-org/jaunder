@@ -337,8 +337,9 @@ pub async fn seed_dead_letters(
                     .await?;
                 for (index, job) in claimed.iter().enumerate() {
                     let diagnostic = format!("fixture {phase:?} failure {index}");
-                    let failure = FailureClass::Transient.diagnosed(diagnostic);
-                    runner.dead_letter(transaction, job, failure, now).await?;
+                    let failure = FailureClass::Rejected.diagnosed(diagnostic);
+                    // A rejection is terminal, so the job is buried.
+                    runner.fail(transaction, job, failure, now, now).await?;
                 }
                 let mut ids: Vec<JobId> = claimed.iter().map(ClaimedJob::id).collect();
                 ids.sort_unstable();

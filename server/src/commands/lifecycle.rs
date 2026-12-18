@@ -1752,10 +1752,10 @@ mod tests {
     }
 
     /// A runner of no kinds.
-    fn idle_job_runner() -> JobRunner {
+    fn idle_job_runner(factory: &storage::StorageFactory) -> JobRunner {
         JobRunner::new(
-            Arc::new(storage::job_queue::MockRunnerQueue::new()),
-            storage::test_support::mock_write_scope(),
+            factory.runner_queue(),
+            factory.write_scope(),
             UtcInstant::now,
             Vec::new(),
         )
@@ -2050,7 +2050,7 @@ mod tests {
     async fn background_workers_roll_back_maintenance_when_backup_config_load_fails() {
         let temp = TempDir::new().expect("temp dir");
         let storage = sqlite_storage_args(&temp);
-        storage::open_database(&storage.db, &StorageRuntimeConfig::default())
+        let factory = storage::open_database(&storage.db, &StorageRuntimeConfig::default())
             .await
             .expect("open db");
         let mut site_config = storage::MockSiteConfigStorage::new();
@@ -2065,7 +2065,7 @@ mod tests {
                 &storage,
                 Arc::new(site_config),
                 Duration::from_secs(1),
-                idle_job_runner(),
+                idle_job_runner(&factory),
                 Duration::from_secs(1),
             )
             .await,
@@ -2119,7 +2119,7 @@ mod tests {
                 &storage,
                 factory.site_config(),
                 feed_interval,
-                idle_job_runner(),
+                idle_job_runner(&factory),
                 job_runner_interval,
             )
             .await,

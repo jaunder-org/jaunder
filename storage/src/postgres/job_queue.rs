@@ -639,7 +639,7 @@ mod tests {
         let dead = jobs.dead().await;
         assert_eq!(dead.len(), 1);
         assert_eq!(dead[0].id, old.id());
-        assert_eq!(dead[0].failure, Some(FailureClass::Transient));
+        assert_eq!(dead[0].failure, Some(FailureClass::Rejected));
     }
 
     #[apply(postgres_only)]

@@ -827,10 +827,10 @@ Details in the testing section.
   ([structural write scopes and mutation outcomes](adr/0164-structural-write-scopes-and-mutation-outcomes.md)).
   Its explicit `run` boundary supplies a sealed mutable `WriteTransaction`
   capability, never storage lookup or arbitrary SQL. The closed audited
-  application surface has exactly 97 declarations: Audience (5), Dead Letter
+  application surface has exactly 96 declarations: Audience (5), Dead Letter
   Queue (2), Email Verification (3), Feed Cache (2), Invite (2), Job Queue (1),
   Media (2), Password Reset (2), Passkey (11), Post (11), Publisher (5), Runner
-  Queue (4), Session (5), Site Config (11), Subscription (2), User Config (2),
+  Queue (3), Session (5), Site Config (11), Subscription (2), User Config (2),
   Theme (22), and User (5). Theme Copy and editor Save include audited source
   validation (`validate_system_copy_source`), coherent saved-source and
   serialized selection reads (`copy_snapshot`, `selection_for_update`), and
@@ -841,7 +841,7 @@ Details in the testing section.
   Each declaration takes `&mut WriteTransaction`; there are no pool-backed,
   auto-committing, standalone, or compatibility mutation paths. The structural
   gate derives the observed declarations, compares them with the closed
-  97-method list, rejects unknown, missing, and duplicate declarations, and
+  96-method list, rejects unknown, missing, and duplicate declarations, and
   rejects production transaction starts that bypass the
   `WriteScope`/`WriteTransaction` composition. It excludes administrative
   lifecycle work, dialect code, and internal helpers. `run` holds a pooled
