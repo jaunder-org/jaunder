@@ -365,8 +365,8 @@ pub mod queue {
                 })
             }
 
-            /// Fails `job` for good at `now`.
-            pub(crate) fn burying(
+            /// Fails `job` for good at `now`, which buries it.
+            pub(crate) fn rejecting(
                 &self,
                 job: &ClaimedJob,
                 now: UtcInstant,
@@ -425,12 +425,12 @@ pub mod queue {
                 self.run(self.retrying(job, next_attempt_at, now)).await
             }
 
-            pub(crate) async fn dead_letter(
+            pub(crate) async fn reject(
                 &self,
                 job: &ClaimedJob,
                 now: UtcInstant,
             ) -> Result<(), WriteScopeError<JobError>> {
-                self.run(self.burying(job, now)).await
+                self.run(self.rejecting(job, now)).await
             }
 
             pub(crate) async fn redrive(

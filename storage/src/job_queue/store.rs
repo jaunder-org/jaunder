@@ -1102,7 +1102,7 @@ mod tests {
                 at(1)
             }
             Reclaimed::Redriven => {
-                jobs.dead_letter(&stale, at(0)).await.unwrap();
+                jobs.reject(&stale, at(0)).await.unwrap();
                 jobs.redrive(vec![stale.id()], at(1)).await.unwrap();
                 at(1)
             }
@@ -1111,7 +1111,7 @@ mod tests {
 
         assert_lost(&jobs.complete(&stale).await);
         assert_lost(&jobs.retry(&stale, now, now).await);
-        assert_lost(&jobs.dead_letter(&stale, now).await);
+        assert_lost(&jobs.reject(&stale, now).await);
         jobs.complete(&current).await.unwrap();
     }
 
@@ -1585,7 +1585,7 @@ mod tests {
         )
         .await;
         let brief = jobs.claim_letter(at(10)).await;
-        jobs.dead_letter(&brief, at(10)).await.unwrap();
+        jobs.reject(&brief, at(10)).await.unwrap();
         let before = jobs.dead().await;
 
         // Absent, and expired.
@@ -1754,7 +1754,7 @@ mod tests {
         assert_db(&jobs.run(jobs.claiming(vec![selection], 1, at(0))).await);
         assert_db(&jobs.complete(&job).await);
         assert_db(&jobs.retry(&job, at(1), at(0)).await);
-        assert_db(&jobs.dead_letter(&job, at(0)).await);
+        assert_db(&jobs.reject(&job, at(0)).await);
         assert_db(&jobs.run(jobs.pruning(at(0))).await);
         assert!(matches!(
             jobs.redrive(vec![job.id()], at(0)).await,
