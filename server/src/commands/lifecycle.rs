@@ -727,7 +727,7 @@ fn compose_server_router(
             Arc::clone(&dependencies.email_verifications),
             Arc::clone(&dependencies.password_resets),
             Arc::clone(&dependencies.job_queue),
-            Arc::new(PasswordResetAdmission::new()),
+            Arc::new(PasswordResetAdmission::default()),
         ),
         crate::context::publication_context_provider(
             Arc::clone(&dependencies.posts),

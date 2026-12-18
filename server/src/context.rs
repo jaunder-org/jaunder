@@ -247,7 +247,7 @@ mod tests {
     #[tokio::test]
     async fn storage_context_providers_publish_every_exact_handle() {
         let env = Backend::Sqlite.setup().await;
-        let password_reset_admission = Arc::new(PasswordResetAdmission::new());
+        let password_reset_admission = Arc::new(PasswordResetAdmission::default());
         let accounts = account_context_provider(
             env.users(),
             env.sessions(),

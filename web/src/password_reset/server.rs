@@ -22,16 +22,11 @@ pub struct PasswordResetAdmission {
 
 impl Default for PasswordResetAdmission {
     fn default() -> Self {
-        Self::new()
+        Self::with_burst(BURST)
     }
 }
 
 impl PasswordResetAdmission {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::with_burst(BURST)
-    }
-
     /// A limit that admits `burst` requests at once; tests pick a small one to
     /// spend.
     pub(super) fn with_burst(burst: u32) -> Self {
@@ -60,7 +55,7 @@ mod tests {
 
     #[test]
     fn a_burst_is_admitted_then_one_request_per_period() {
-        let admission = PasswordResetAdmission::new();
+        let admission = PasswordResetAdmission::default();
         let now = Instant::now();
         for _ in 0..BURST {
             assert!(admission.admit_at(now));

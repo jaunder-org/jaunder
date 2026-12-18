@@ -395,7 +395,7 @@ macro_rules! make_app {
             let theme_operation_coordinator =
                 std::sync::Arc::new(host::theme_operations::ThemeOperationCoordinator::new());
             let password_reset_admission =
-                std::sync::Arc::new(web::password_reset::PasswordResetAdmission::new());
+                std::sync::Arc::new(web::password_reset::PasswordResetAdmission::default());
             let theme_manager = std::sync::Arc::new(storage::ThemeManager::new(
                 themes.clone(),
                 media.clone(),
