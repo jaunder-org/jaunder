@@ -38,10 +38,11 @@ statuses, failures and `job.attempt.ended` outcomes stay the same.
     in `store.rs`. Two tests assert that class and change to `Rejected`
     (`store.rs` and `postgres/job_queue.rs`, one each). The spent-retry test
     keeps `Transient`, because its job is spent.
-  - test-support's `seed_dead_letters` uses `Rejected`, and it returns an error,
-    not a panic, if `fail` does not report `DeadLettered`. The e2e WebSub
-    fixture's class therefore changes from Transient to Rejected; no e2e test
-    reads it.
+  - test-support's `seed_dead_letters` uses `Rejected`, which is always
+    terminal, so it needs no runtime check (that line could never run, and the
+    coverage gate measures every line). Its own test already lists every seeded
+    job as a dead letter. The e2e WebSub fixture's class therefore changes from
+    Transient to Rejected; no e2e test reads it.
 - **No more `MockRunnerQueue`.** It has three users, and all move to the real
   store. `automock` is then removed from `RunnerQueue`.
   - The two runner tests run on both backends. The no-work test keeps
