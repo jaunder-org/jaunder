@@ -401,10 +401,12 @@ line has its own release branch
   and ask. Until then the base is `main`.
 - **Sync.** About weekly, and after any migration or large refactor on `main`,
   make `sync-main-<YYYY-MM-DD>` from `origin/next` and rebase it onto
-  `origin/main`. It needs no issue. If it has commits that `origin/main` lacks,
-  open a pull request from it to `next` and wait for the required checks; a push
-  to `next` runs no CI. Then force-push it to `next`, leased on the `next`
-  commit it was made from:
+  `origin/main`. It needs no issue and no pull request. If it has commits that
+  `origin/main` lacks (`git rev-list origin/main..HEAD`), run
+  `traced-run -- dev validate` on it: a push to `next` runs no CI, and a pull
+  request's run would test the branch merged into the old `next`, not this tree.
+  In either case, force-push it to `next`, leased on the `next` commit it was
+  made from:
   `git push --force-with-lease=next:<old-next-sha> origin sync-main-<YYYY-MM-DD>:next`.
   Only repository admins can, through `next`'s ruleset bypass, and the push
   needs its own approval, as a merge would. Move any branch built on the old

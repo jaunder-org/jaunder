@@ -20,31 +20,29 @@ It costs a sync merge commit every week or so in `next`'s history, merging
 ## Decision
 
 `next` is synced by rebasing it onto `main` and force-pushing the result with a
-lease. Its own commits are replayed on top of `main`, and its earlier sync
-merges drop out.
+lease on the `next` commit it was made from. Its own commits are replayed on top
+of `main`, and its earlier sync merges drop out. Migration renumbering and
+promoted-draft citations are handled as before. CONTRIBUTING.md's "Integration
+branches" section holds the procedure.
 
-1. Fetch, and create `sync-main-<YYYY-MM-DD>` from `origin/next`.
-2. Rebase it onto `origin/main`.
-3. Renumber `next`'s own migrations after `main`'s, and update `next`'s
-   citations of drafts that `main` has since promoted, as before.
-4. If the branch has commits that `origin/main` lacks, open a pull request from
-   it to `next` and wait for the required checks to pass. A push to `next` runs
-   no CI, so this is where the rebased tree is tested. If it has none, the
-   branch is `main` itself, which `main`'s merge queue has already checked.
-5. Force-push it to `next`, leased on the `next` commit it was made from. The
-   push takes the human approval a sync merge took. GitHub then marks the sync
-   pull request, if there is one, merged.
+Three rules bound it:
+
+- **The pushed tree is the tested tree.** When `next` has commits that `main`
+  lacks, `dev validate` runs on the rebased branch before the push. A push to
+  `next` runs no CI. A pull request would not help either: its `pull_request`
+  run tests the branch merged into the old `next`, not the rebased tree. When
+  `next` has no commits of its own, the rebased branch is `main` itself, which
+  `main`'s merge queue has already checked.
+- **The push takes the human approval a sync merge took.**
+- **Only repository admins can push it.** `next` has its own ruleset, with no
+  non-fast-forward rule and an admin bypass. It keeps the deletion block, the
+  pull-request requirement, the required checks and the merge queue for ordinary
+  work. `main`'s ruleset covers `main` alone and is unchanged: `main` is never
+  rebased or force-pushed.
 
 The sync is done when
 `git merge-base --is-ancestor <synced-main-sha> origin/next` succeeds after a
 fetch.
-
-The repository rules follow from this. `next` has its own ruleset, with no
-non-fast-forward rule and a bypass for repository admins, so a maintainer can
-push the rebased branch. It keeps the deletion block, the pull-request
-requirement, the required checks and the merge queue for ordinary work. `main`'s
-ruleset covers `main` alone and is unchanged: `main` is never rebased or
-force-pushed.
 
 This amends ADR-0281's sync rule only. The rest of ADR-0281 stands: the `Base:`
 line, convergence, and the merge approval per base.
@@ -54,9 +52,8 @@ line, convergence, and the merge approval per base.
 - Each sync rewrites `next`'s own commits. A branch or pull request built on
   `next` is moved onto the new tip with
   `git rebase --onto origin/next <old-next-sha>`.
-- The force-push skips the merge queue. The required checks for the rebased tree
-  run on the sync pull request instead, and only when `next` has commits of its
-  own.
+- The force-push skips the merge queue and CI. The local `dev validate` run
+  stands in for both, and only when `next` has commits of its own.
 - Ordinary pull requests still land on `next` through the merge queue as merge
   commits. Making them linear too would need repository-wide rebase merges and a
   per-base merge method in `dev pr-land`. That is not decided here.

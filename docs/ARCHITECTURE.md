@@ -6086,9 +6086,10 @@ where its issues land
 ([integration branches decision](adr/0281-main-and-next-integration-branches.md)).
 `next` is synced by rebasing it onto `main` and force-pushing it with a lease,
 so `main` stays its ancestor and `next`'s own commits stay on top. When `next`
-has commits of its own, a sync pull request to `next` runs the required checks
-on the rebased tree first. `next` has its own ruleset with no non-fast-forward
-rule and an admin bypass. `main` is never rebased or force-pushed
+has commits of its own, `dev validate` runs on the rebased tree before the push,
+since a push to `next` runs no CI. `next` has its own ruleset with no
+non-fast-forward rule and an admin bypass. `main` is never rebased or
+force-pushed
 ([sync by rebase draft](adr/drafts/sync-next-by-rebasing-onto-main.md)).
 
 **Landing changes: the merge queue and its observer.** `main` is behind a GitHub
