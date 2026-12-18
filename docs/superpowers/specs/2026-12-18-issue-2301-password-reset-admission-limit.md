@@ -54,13 +54,14 @@ simplest system.
   amended only where they pinned the dropped fraction.
 - **The password-reset limit** is `PasswordResetAdmission`, in the
   password-reset vertical (`web/src/password_reset/server.rs`). It holds one
-  `TokenBucket` behind a mutex, plus a `fn() -> Instant` clock. It is one
-  instance per process (ADR-0016), and the endpoint reads it with
-  `expect_context`, as it reads `ResponseOptions`, so missing wiring fails
-  loudly.
+  `TokenBucket` behind a mutex. Its tests pass the instant in, as
+  `TokenBucket`'s do, instead of injecting a clock. It is one instance per
+  process (ADR-0016), and the endpoint reads it with `expect_context`, as it
+  reads `ResponseOptions`, so missing wiring fails loudly.
 - **Wiring sites:**
   - the production composition root (`server/src/commands/lifecycle.rs`) and
-    `server/src/context.rs`, including its exhaustive provider tests;
+    `server/src/context.rs`'s `account_context_provider`, beside the
+    password-reset storage and queue, including its exhaustive provider tests;
   - `make_app!`'s `provide_contexts` (`server/tests/helpers/http.rs`), so that
     every test app gets a fresh limiter;
   - the unit test's guard comment in `api.rs`, which becomes "write scope,
@@ -89,12 +90,13 @@ Proof to execute; storage-touching tests run on both backends:
   - time spent full does not accumulate.
 - **The existing tests still pass:** theme operations, and the client-telemetry
   limiter's refill and cleanup.
+- **`PasswordResetAdmission` unit test:** a burst is admitted, then one request
+  per period.
 - **Unit tests (no backend), `web` `password_reset::api`:**
   - with tokens left, a request enqueues one job and answers `Ok`;
   - after the burst, a request, for a hit or a miss alike, answers
     `WebError::Unavailable` and makes no `enqueue_many` call;
   - each request, whatever it names, takes exactly one token;
-  - the limit refills on its injected clock;
   - the response carries `Jaunder-Signal: password-reset-request` on an admitted
     request, a refused request and a failed write.
 - **HTTP test (`server/tests/web/web_password_reset.rs`):**

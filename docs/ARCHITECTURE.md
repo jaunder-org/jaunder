@@ -2420,12 +2420,12 @@ by ADR-0056 before either):
   …).
 
 `web/src/pages/` is gone. Of the 28 directories under `web/src/`, all have
-`mod.rs`, 25 carry a `component.rs`, 15 carry an `api.rs`, and 8 (`audiences`,
-`auth`, `error`, `posts`, `site`, `subscriptions`, `timeline`, `websub`) need a
-`server.rs`. The three without a `component.rs` — `error`, `reactive`, `taglist`
-— are a wire-type home, a primitive, and a pure-markup helper: none has UI, so
-the absence is structural, not lag. Two mechanisms enforce the layout. The
-`target-arch-placement` source contract
+`mod.rs`, 25 carry a `component.rs`, 15 carry an `api.rs`, and 10 (`audiences`,
+`auth`, `backup`, `error`, `password_reset`, `posts`, `site`, `subscriptions`,
+`timeline`, `websub`) need a `server.rs`. The three without a `component.rs` —
+`error`, `reactive`, `taglist` — are a wire-type home, a primitive, and a
+pure-markup helper: none has UI, so the absence is structural, not lag. Two
+mechanisms enforce the layout. The `target-arch-placement` source contract
 (`tools/repository-policy/src/source_contracts/target_arch_placement_check.rs`,
 policing `web/src`, `client/src` and `csr/src`) admits a `target_arch` gate in
 exactly two shapes: an inner `#![cfg(…)]` in a `lib.rs` — the whole-crate gate

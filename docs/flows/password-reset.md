@@ -28,7 +28,10 @@ Otherwise it stores a Job carrying the identifier and answers once that commits,
 so an answered request survives a crash; a failed write answers with an error
 instead. Every request that reaches the endpoint carries the constant
 `Jaunder-Signal: password-reset-request` response header, for an operator's
-fail2ban. The job runner then looks the identifier up and enqueues one mail Job
+fail2ban; one whose identifier fails to decode never reaches it, carries no
+signal and writes nothing. The limit counts requests, not whom they name, so a
+flood from one source or many can deny password reset to everyone until it
+refills. The job runner then looks the identifier up and enqueues one mail Job
 per selected User: a Username selects its User, and an Email every User with
 that exact canonical Email, in both cases only with a verified address. Without
 one it writes nothing; a failed lookup or enqueue is retried within the

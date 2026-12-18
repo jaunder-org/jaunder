@@ -53,14 +53,14 @@ impl ClientTelemetryClock for SystemClock {
 }
 
 struct Bucket {
-    tokens: TokenBucket,
+    limit: TokenBucket,
     last_activity: Instant,
 }
 
 impl Bucket {
     const fn new(now: Instant) -> Self {
         Self {
-            tokens: TokenBucket::full(BURST, REFILL, now),
+            limit: TokenBucket::full(BURST, REFILL, now),
             last_activity: now,
         }
     }
@@ -121,7 +121,7 @@ impl ClientTelemetryLimiter {
             }
         };
         bucket.last_activity = now;
-        let accepted = bucket.tokens.try_take(now);
+        let accepted = bucket.limit.try_take(now);
         if inserted {
             state.ring.push_back(user_id);
         }
@@ -136,7 +136,7 @@ impl ClientTelemetryLimiter {
                 let Some(bucket) = state.buckets.get_mut(&user_id) else {
                     unreachable!("ring entries always have buckets");
                 };
-                bucket.tokens.is_full(now) && now.duration_since(bucket.last_activity) > STALE
+                bucket.limit.is_full(now) && now.duration_since(bucket.last_activity) > STALE
             };
             if should_evict {
                 let _removed_user_id = state.ring.pop_front();

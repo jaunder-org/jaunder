@@ -183,13 +183,18 @@ async fn a_reset_request_whose_write_fails_is_an_error_and_an_unacknowledged_one
 async fn reset_requests_past_the_limit_are_refused_without_a_write(#[case] backend: Backend) {
     let env = backend.setup().await;
     let app = password_reset_app!(env; env.users(), env.write_scope());
-    let nobody = || PasswordResetIdentifier::Username(parse_username("nobody"));
+    // Distinct identifiers, so that each admitted request stores its own Job and a
+    // refused one would show if it wrote.
+    let mut admitted = Vec::new();
     let refused = async {
-        for _ in 0..100 {
-            let answer = request(&app, nobody()).await;
+        for n in 0..100 {
+            let name = format!("nobody{n:03}");
+            let identifier = PasswordResetIdentifier::Username(parse_username(&name));
+            let answer = request(&app, identifier).await;
             if answer.status != StatusCode::OK {
                 return answer;
             }
+            admitted.push(name);
         }
         panic!("the limit was never reached");
     }
@@ -202,9 +207,7 @@ async fn reset_requests_past_the_limit_are_refused_without_a_write(#[case] backe
     );
     assert_eq!(refused.signal.as_deref(), Some(SIGNAL));
     assert!(refused.body.contains("Try again in a few minutes."));
-    // The repeats collapsed into the one pending request; the refused one wrote
-    // nothing beside it.
-    assert_eq!(requested(&env).await, ["nobody"]);
+    assert_eq!(requested(&env).await, admitted);
 }
 
 #[apply(backends)]
