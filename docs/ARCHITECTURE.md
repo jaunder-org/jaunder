@@ -2054,11 +2054,32 @@ one `mail.password_reset_request` [Job](#background-jobs) carrying the
 identifier, in a write scope of its own, and answers once it commits. So a
 request answered is never lost to a crash. A failed write answers with an
 internal error, and an unacknowledged commit answers as a success; neither
-depends on an account. Every request therefore takes the write lock and stores
-the identifier as submitted, including one that names nobody, until its Job
-finishes, as a dead letter for seven days, and in any backup taken meanwhile.
-The Job is keyed by the identifier, so repeated requests collapse while one is
-pending; many distinct identifiers do not, and nothing limits a flood.
+depends on an account. Every admitted request therefore takes the write lock and
+stores the identifier as submitted, including one that names nobody, until its
+Job finishes, as a dead letter for seven days (#2303), and in any backup taken
+meanwhile. The Job is keyed by the identifier, so repeated requests collapse
+while one is pending.
+
+Before that write, the request takes a token from the process's one
+`PasswordResetAdmission` limit (`web/src/password_reset/server.rs`, on the
+shared `host::rate_limit::TokenBucket`): a burst of 30, then one more every two
+seconds. With none left it answers 503 "Too many password-reset requests right
+now. Try again in a few minutes." and writes nothing. The limit counts requests,
+not whom they name, so a refusal says nothing about an account. It is reported
+with the client error class, so a flood logs at DEBUG, and the
+`jaunder.errors{kind=unavailable}` metric counts it. It bounds what a flood of
+distinct identifiers adds to the shared job queue. It also means a flood, from
+one source or many, can deny password reset to everyone until the limit refills;
+other work is unaffected. The limit is per process, and its constants are not
+configuration. Per-client banning belongs to the operator's fail2ban (#2304),
+which reads the signal below from Caddy's access log
+([ADR-0290](adr/0290-caddy-structured-log-files.md)).
+
+**Signal contract.** Every request that reaches the endpoint, whether admitted,
+refused or failed, carries the response header
+`Jaunder-Signal: password-reset-request`. It is constant, so it tells the client
+nothing. A request whose arguments fail to decode never reaches the endpoint,
+carries no signal, and writes nothing.
 
 The request's handler (`server/src/job_queue/mail/reset_request.rs`) looks the
 identifier up and enqueues one `mail.password_reset` Job per selected User, all
@@ -2398,13 +2419,13 @@ by ADR-0056 before either):
   (`compose_state.rs`, `input_state.rs`, `model.rs`, `state.rs`, `render.rs`,
   …).
 
-`web/src/pages/` is gone. Of the 28 directories under `web/src/`, all have
-`mod.rs`, 25 carry a `component.rs`, 15 carry an `api.rs`, and 8 (`audiences`,
-`auth`, `error`, `posts`, `site`, `subscriptions`, `timeline`, `websub`) need a
-`server.rs`. The three without a `component.rs` — `error`, `reactive`, `taglist`
-— are a wire-type home, a primitive, and a pure-markup helper: none has UI, so
-the absence is structural, not lag. Two mechanisms enforce the layout. The
-`target-arch-placement` source contract
+`web/src/pages/` is gone. Of the 33 directories under `web/src/`, all have
+`mod.rs`, 30 carry a `component.rs`, 19 carry an `api.rs`, and 10 (`audiences`,
+`auth`, `backup`, `error`, `password_reset`, `posts`, `site`, `subscriptions`,
+`timeline`, `websub`) need a `server.rs`. The three without a `component.rs` —
+`error`, `reactive`, `taglist` — are a wire-type home, a primitive, and a
+pure-markup helper: none has UI, so the absence is structural, not lag. Two
+mechanisms enforce the layout. The `target-arch-placement` source contract
 (`tools/repository-policy/src/source_contracts/target_arch_placement_check.rs`,
 policing `web/src`, `client/src` and `csr/src`) admits a `target_arch` gate in
 exactly two shapes: an inner `#![cfg(…)]` in a `lib.rs` — the whole-crate gate

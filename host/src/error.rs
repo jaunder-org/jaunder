@@ -341,6 +341,17 @@ impl InternalError {
         )
     }
 
+    /// Refuses a request because an admission limit is spent: an expected
+    /// outcome, answered "try again later", that a flood must not log loudly.
+    pub fn rate_limited(message: impl Into<String>) -> Self {
+        Self::new(
+            ErrorKind::Unavailable,
+            ErrorClass::Client,
+            message.into(),
+            None,
+        )
+    }
+
     pub fn not_found(resource: impl Into<String>) -> Self {
         Self::new(
             ErrorKind::NotFound,
@@ -747,6 +758,14 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::Forbidden);
         assert_eq!(error.class(), ErrorClass::Client);
         assert_eq!(error.public_message(), "operator access required");
+    }
+
+    #[test]
+    fn a_spent_limit_is_a_quiet_unavailable_with_a_public_message() {
+        let error = InternalError::rate_limited("try again later");
+        assert_eq!(error.kind(), ErrorKind::Unavailable);
+        assert_eq!(error.class(), ErrorClass::Client);
+        assert_eq!(error.public_message(), "try again later");
     }
 
     #[test]

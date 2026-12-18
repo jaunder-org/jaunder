@@ -12,8 +12,10 @@ use std::{
 
 use common::ids::UserId;
 
+use crate::rate_limit::TokenBucket;
+
 const REFILL_AFTER: Duration = Duration::from_secs(1);
-const BURST: u8 = 4;
+const BURST: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeOperationRejected {
@@ -23,28 +25,8 @@ pub enum ThemeOperationRejected {
 
 #[derive(Default)]
 struct State {
-    buckets: HashMap<UserId, Bucket>,
+    buckets: HashMap<UserId, TokenBucket>,
     in_flight: HashSet<UserId>,
-}
-struct Bucket {
-    tokens: u8,
-    last: Instant,
-}
-impl Bucket {
-    fn new(now: Instant) -> Self {
-        Self {
-            tokens: BURST,
-            last: now,
-        }
-    }
-    fn refill(&mut self, now: Instant) {
-        let elapsed = now.saturating_duration_since(self.last);
-        let tokens = u8::try_from(elapsed.as_secs() / REFILL_AFTER.as_secs()).unwrap_or(u8::MAX);
-        if tokens != 0 {
-            self.tokens = self.tokens.saturating_add(tokens).min(BURST);
-            self.last = now;
-        }
-    }
 }
 
 /// Shared rate and one-in-flight gate for one authenticated principal.
@@ -84,12 +66,10 @@ impl ThemeOperationCoordinator {
         let bucket = state
             .buckets
             .entry(principal)
-            .or_insert_with(|| Bucket::new(now));
-        bucket.refill(now);
-        if bucket.tokens == 0 {
+            .or_insert_with(|| TokenBucket::full(BURST, REFILL_AFTER, now));
+        if !bucket.try_take(now) {
             return Err(ThemeOperationRejected::RateLimited);
         }
-        bucket.tokens -= 1;
         state.in_flight.insert(principal);
         Ok(ThemeOperationPermit {
             coordinator: self,
@@ -117,26 +97,6 @@ impl Drop for ThemeOperationPermit<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn refills_at_the_elapsed_second_boundary_and_caps_at_the_burst() {
-        let now = Instant::now();
-        let mut bucket = Bucket {
-            tokens: 0,
-            last: now.checked_sub(REFILL_AFTER).expect("monotonic instant"),
-        };
-
-        bucket.refill(now);
-        assert_eq!(bucket.tokens, 1);
-        assert_eq!(bucket.last, now);
-
-        bucket.tokens = BURST - 1;
-        bucket.last = now
-            .checked_sub(REFILL_AFTER * u32::from(BURST))
-            .expect("monotonic instant");
-        bucket.refill(now);
-        assert_eq!(bucket.tokens, BURST);
-    }
 
     #[test]
     fn default_coordinator_is_ready_to_admit_operations() {

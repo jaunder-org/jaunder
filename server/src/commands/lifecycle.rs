@@ -53,6 +53,7 @@ use storage::{
     job_queue::{DeadLetterQueue, JobQueue, RunnerQueue},
     mail_jobs::{PasswordResetMail, VerificationMail},
 };
+use web::password_reset::PasswordResetAdmission;
 
 /// Focused storage handles minted once by the serve composition root.
 ///
@@ -726,6 +727,7 @@ fn compose_server_router(
             Arc::clone(&dependencies.email_verifications),
             Arc::clone(&dependencies.password_resets),
             Arc::clone(&dependencies.job_queue),
+            Arc::new(PasswordResetAdmission::default()),
         ),
         crate::context::publication_context_provider(
             Arc::clone(&dependencies.posts),
