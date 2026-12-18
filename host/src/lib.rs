@@ -11,7 +11,8 @@
 //! Syndication Feed policy/serialization, and sanitization; [`config_key`]
 //! owns the validated site-wide and per-user configuration registries; [`password`] owns the
 //! validated domain secret and Argon2 operations, paired with the persisted
-//! [`stored_password_hash::StoredPasswordHash`]; [`retention`] owns the bounded
+//! [`stored_password_hash::StoredPasswordHash`]; [`rate_limit`] owns the token
+//! bucket shared by in-process admission limits; [`retention`] owns the bounded
 //! database-maintenance vocabulary; [`metrics`] and [`telemetry`] own process
 //! observability; and [`smtp_config`] holds the validated outbound relay aggregate.
 
@@ -29,6 +30,7 @@ pub mod mail;
 pub mod metrics;
 pub mod passkey;
 pub mod password;
+pub mod rate_limit;
 pub mod render;
 pub mod retention;
 pub mod smtp_config;

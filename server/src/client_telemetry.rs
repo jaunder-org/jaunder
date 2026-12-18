@@ -21,11 +21,14 @@ use common::{
     client_telemetry::{ClientErrorContext, ClientErrorKind, ClientTelemetryEvent},
     ids::UserId,
 };
-use host::error::{ErrorClass, ErrorKind};
+use host::{
+    error::{ErrorClass, ErrorKind},
+    rate_limit::TokenBucket,
+};
 use storage::{SessionAuthError, SessionStorage, WriteScope, WriteScopeError};
 
 const MAX_BODY_BYTES: usize = 1_024;
-const BURST: u8 = 5;
+const BURST: u32 = 5;
 const REFILL: Duration = Duration::from_mins(1);
 const STALE: Duration = Duration::from_mins(15);
 const MAX_CLEANUP: usize = 64;
@@ -50,39 +53,15 @@ impl ClientTelemetryClock for SystemClock {
 }
 
 struct Bucket {
-    tokens: u8,
-    last_refill: Instant,
+    tokens: TokenBucket,
     last_activity: Instant,
 }
 
 impl Bucket {
-    fn new(now: Instant) -> Self {
+    const fn new(now: Instant) -> Self {
         Self {
-            tokens: BURST,
-            last_refill: now,
+            tokens: TokenBucket::full(BURST, REFILL, now),
             last_activity: now,
-        }
-    }
-
-    fn refill(&mut self, now: Instant) {
-        if self.tokens == BURST {
-            // Capacity accumulated while already full is discarded. A token
-            // consumed after an idle period therefore waits a complete minute.
-            self.last_refill = now;
-            return;
-        }
-
-        let intervals = now.duration_since(self.last_refill).as_secs() / REFILL.as_secs();
-        if intervals == 0 {
-            return;
-        }
-        let available = u64::from(BURST - self.tokens);
-        let added = intervals.min(available);
-        self.tokens += u8::try_from(added).unwrap_or(BURST);
-        if self.tokens == BURST {
-            self.last_refill = now;
-        } else {
-            self.last_refill += REFILL * u32::try_from(intervals).unwrap_or(u32::from(BURST));
         }
     }
 }
@@ -141,14 +120,8 @@ impl ClientTelemetryLimiter {
                 (entry.insert(Bucket::new(now)), true)
             }
         };
-        bucket.refill(now);
         bucket.last_activity = now;
-        let accepted = if bucket.tokens == 0 {
-            false
-        } else {
-            bucket.tokens -= 1;
-            true
-        };
+        let accepted = bucket.tokens.try_take(now);
         if inserted {
             state.ring.push_back(user_id);
         }
@@ -163,8 +136,7 @@ impl ClientTelemetryLimiter {
                 let Some(bucket) = state.buckets.get_mut(&user_id) else {
                     unreachable!("ring entries always have buckets");
                 };
-                bucket.refill(now);
-                bucket.tokens == BURST && now.duration_since(bucket.last_activity) > STALE
+                bucket.tokens.is_full(now) && now.duration_since(bucket.last_activity) > STALE
             };
             if should_evict {
                 let _removed_user_id = state.ring.pop_front();
