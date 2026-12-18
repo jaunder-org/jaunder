@@ -2419,8 +2419,8 @@ by ADR-0056 before either):
   (`compose_state.rs`, `input_state.rs`, `model.rs`, `state.rs`, `render.rs`,
   …).
 
-`web/src/pages/` is gone. Of the 28 directories under `web/src/`, all have
-`mod.rs`, 25 carry a `component.rs`, 15 carry an `api.rs`, and 10 (`audiences`,
+`web/src/pages/` is gone. Of the 33 directories under `web/src/`, all have
+`mod.rs`, 30 carry a `component.rs`, 19 carry an `api.rs`, and 10 (`audiences`,
 `auth`, `backup`, `error`, `password_reset`, `posts`, `site`, `subscriptions`,
 `timeline`, `websub`) need a `server.rs`. The three without a `component.rs` —
 `error`, `reactive`, `taglist` — are a wire-type home, a primitive, and a

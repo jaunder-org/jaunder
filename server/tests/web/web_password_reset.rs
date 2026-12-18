@@ -101,7 +101,7 @@ async fn request(app: &axum::Router, identifier: PasswordResetIdentifier) -> Pas
     post_password_reset_request_with_dependencies(app.clone(), &request).await
 }
 
-/// The identifiers of the pending reset requests, in order.
+/// The identifiers of the pending reset requests, sorted.
 async fn requested(env: &TestEnv) -> Vec<String> {
     let mut identifiers: Vec<String> = enqueued::<PasswordResetRequest>(env)
         .await
