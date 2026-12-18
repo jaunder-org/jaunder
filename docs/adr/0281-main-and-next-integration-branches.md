@@ -48,3 +48,16 @@ This extends the merge queue of [ADR-0077](0077-adopt-github-merge-queue.md) to
 - A pull request onto a branch that requires no checks, such as another feature
   branch, is never `ready-to-land`. It used to be judged by `main`'s rules.
 - Another long-lived branch needs a code change in the two commands that act.
+
+## Addendum (2026-12-18): `next` is synced by rebase (#2305)
+
+Until 2026-12-18, `main` was merged into `next` through pull requests, and
+`next` was never rebased or force-pushed. The stated reason, that a rebase would
+stop `main` being an ancestor of `next`, did not hold: a rebase onto `main`
+keeps it one by construction. As of
+[#2305](https://github.com/jaunder-org/jaunder/issues/2305), `next` is synced by
+rebasing it onto `main` and force-pushing it with a lease, and it has its own
+ruleset without the non-fast-forward rule
+([sync by rebase draft](drafts/sync-next-by-rebasing-onto-main.md)). `main` is
+still never rebased or force-pushed, and the rest of this decision stands.
+Current state: [ARCHITECTURE.md, "Integration branches"](../ARCHITECTURE.md).
