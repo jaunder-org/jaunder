@@ -376,7 +376,7 @@ def test_host_checks_never_inherit_the_hooks_repository(
 
 def test_host_checks_never_inherit_the_hooks_pathspec_mode(repo: Repo) -> None:
     """A check that lists files by a glob pathspec finds them when the hook was
-    started by git with literal pathspecs, as Magit runs it (#2311)."""
+    started by git with literal pathspecs, as Magit runs it."""
     repo.fmt(
         "listed = subprocess.run(['git', 'ls-files', '--', '*.txt'],"
         " capture_output=True, check=True).stdout\n"

@@ -55,12 +55,12 @@ _HANDLED = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 # Changes to one step's environment; None unsets a name.
 Environment = Mapping[str, str | None]
 
-# What a Git hook exports that changes how any Git a step runs behaves. No
-# step inherits them. The repository ones would point every such Git,
-# including a test's `git init` of a scratch repository, at the repository
-# being committed; the pathspec modes (Magit runs Git with
-# `--literal-pathspecs`) would make a step's glob pathspec match nothing. Only
-# the index custody of `dev precommit`/`dev prepush` (`index`) honours them.
+# What a Git hook exports that changes how a step's Git behaves. No step
+# inherits them. The repository ones would point that Git, including a test's
+# `git init` of a scratch repository, at the repository being committed; the
+# pathspec modes (Magit runs Git with `--literal-pathspecs`) would make a
+# step's glob pathspec match nothing. Only the index custody of
+# `dev precommit`/`dev prepush` (`index`) honours them.
 GIT_OVERRIDES = (
     "GIT_DIR",
     "GIT_WORK_TREE",
