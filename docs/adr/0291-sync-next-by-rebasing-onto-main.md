@@ -1,16 +1,16 @@
-# ADR-DRAFT: `next` is synced by rebasing it onto `main`
+# ADR-0291: `next` is synced by rebasing it onto `main`
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-18
 - Issue: [#2305](https://github.com/jaunder-org/jaunder/issues/2305)
 
 ## Context
 
-[ADR-0281](../0281-main-and-next-integration-branches.md) made `main` the
-release line and `next` the branch for later work. It said `main` is merged into
-`next` through pull requests, and that neither branch, nor a sync branch, is
-ever rebased or force-pushed. CONTRIBUTING.md gave the reason: otherwise `main`
-would stop being an ancestor of `next`.
+[ADR-0281](0281-main-and-next-integration-branches.md) made `main` the release
+line and `next` the branch for later work. It said `main` is merged into `next`
+through pull requests, and that neither branch, nor a sync branch, is ever
+rebased or force-pushed. CONTRIBUTING.md gave the reason: otherwise `main` would
+stop being an ancestor of `next`.
 
 That reason does not hold. Rebasing `next` onto `main` makes `main` an ancestor
 of `next` by construction. A merge-only rule buys nothing beyond that guarantee.

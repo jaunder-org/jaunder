@@ -393,7 +393,7 @@ carries later work and is not tied to a version number. `next` is kept on top of
 `main` by rebasing; `next` reaches `main` only at convergence, after `main`'s
 line has its own release branch
 ([integration branches decision](docs/adr/0281-main-and-next-integration-branches.md),
-[sync by rebase draft](docs/adr/drafts/sync-next-by-rebasing-onto-main.md)).
+[sync by rebase draft](docs/adr/0291-sync-next-by-rebasing-onto-main.md)).
 
 - **Base.** Each open milestone's description has one `Base: main` or
   `Base: next` line, and an issue takes its milestone's base. This takes effect
