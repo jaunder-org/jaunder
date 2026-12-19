@@ -374,6 +374,20 @@ def test_host_checks_never_inherit_the_hooks_repository(
     assert repo.status() == b"M  guide.txt\n"
 
 
+def test_host_checks_never_inherit_the_hooks_pathspec_mode(repo: Repo) -> None:
+    """A check that lists files by a glob pathspec finds them when the hook was
+    started by git with literal pathspecs, as Magit runs it (#2311)."""
+    repo.fmt(
+        "listed = subprocess.run(['git', 'ls-files', '--', '*.txt'],"
+        " capture_output=True, check=True).stdout\n"
+        "sys.exit(0 if listed == b'guide.txt\\n' else 1)"
+    )
+    repo.write("guide.txt", "staged\n")
+    repo.git("add", "guide.txt")
+    result = repo.dev("precommit", GIT_LITERAL_PATHSPECS="1")
+    assert result.returncode == 0, result
+
+
 @shared_docs
 def test_a_markdown_change_checks_markdown_then_requests_the_docs_verdict(
     repo: Repo,
