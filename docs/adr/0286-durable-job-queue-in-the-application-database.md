@@ -150,6 +150,20 @@ Feed regeneration and WebSub publication ran on this queue, as the kinds
 
 Current state: [Background jobs](../ARCHITECTURE.md#background-jobs).
 
+## Addendum (2026-12-18): #2218 decided
+
+The Context's "#2218 owns that question" and the Consequence that left other
+kinds of work open in #2218 were decided on 2026-12-17
+([server application shape](drafts/server-application-shape.md)). Deferred work
+caused by a mutation became a Job kind on this queue wherever it needed
+durability and retry; periodic work stayed on scheduled loops and offline code
+migrations on their own queue. The Admission rule above was restated: a producer
+may reject without a write on any fact the requester is entitled to learn, and a
+check whose outcome the requester may not learn changes neither the response nor
+its timing, so for password reset it runs in the Job.
+
+Current state: [Background jobs](../ARCHITECTURE.md#background-jobs).
+
 <!--
 Shipping an ADR includes updating docs/ARCHITECTURE.md (and CONTEXT.md when
 the ubiquitous language changes) in the same change — the view is the home
