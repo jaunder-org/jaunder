@@ -58,6 +58,6 @@ keeps it one by construction. As of 2026-12-18
 ([#2305](https://github.com/jaunder-org/jaunder/issues/2305)), the sync rule
 became a rebase onto `main` and a leased force-push, and `next` was given its
 own ruleset without the non-fast-forward rule
-([sync by rebase draft](drafts/sync-next-by-rebasing-onto-main.md)). The rule
-for `main` and the rest of this decision were unchanged. Current state:
+([sync by rebase draft](0291-sync-next-by-rebasing-onto-main.md)). The rule for
+`main` and the rest of this decision were unchanged. Current state:
 [ARCHITECTURE.md, "Integration branches"](../ARCHITECTURE.md).

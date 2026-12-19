@@ -6111,7 +6111,7 @@ has commits of its own, `dev validate` runs on the rebased tree before the push,
 since a push to `next` runs no CI. `next` has its own ruleset with no
 non-fast-forward rule and an admin bypass. `main` is never rebased or
 force-pushed
-([sync by rebase draft](adr/drafts/sync-next-by-rebasing-onto-main.md)).
+([sync by rebase draft](adr/0291-sync-next-by-rebasing-onto-main.md)).
 
 **Landing changes: the merge queue and its observer.** `main` is behind a GitHub
 merge queue ([ADR-0077](adr/0077-adopt-github-merge-queue.md)), and `next` needs
