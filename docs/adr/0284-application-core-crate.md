@@ -64,3 +64,9 @@ removed and a later ADR supersedes this one.
 _Superseded by #2259:_ as of 2026-12-09, the crate was withdrawn once it was
 empty, without deciding the server's decision/effect shape
 ([empty application crate withdrawal](0287-withdraw-the-empty-application-crate.md)).
+
+_Addendum (2026-12-18):_ the "decided separately by #2218" above was decided on
+2026-12-17: no workflow moved into a decision crate, request decisions were to
+be pure functions in the module that owns each workflow, and Crux took no server
+role ([server application shape](drafts/server-application-shape.md)). Current
+state: [Background jobs](../ARCHITECTURE.md#background-jobs).
