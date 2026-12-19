@@ -389,21 +389,29 @@ or stash is not an accepted decision.
 ### Integration branches
 
 `main` is the current release line (1.x) and keeps all the automation. `next`
-carries later work and is not tied to a version number. Changes flow from `main`
-to `next` by merge; `next` reaches `main` only at convergence, after `main`'s
+carries later work and is not tied to a version number. `next` is kept on top of
+`main` by rebasing; `next` reaches `main` only at convergence, after `main`'s
 line has its own release branch
-([integration branches decision](docs/adr/0281-main-and-next-integration-branches.md)).
+([integration branches decision](docs/adr/0281-main-and-next-integration-branches.md),
+[sync by rebase draft](docs/adr/drafts/sync-next-by-rebasing-onto-main.md)).
 
 - **Base.** Each open milestone's description has one `Base: main` or
   `Base: next` line, and an issue takes its milestone's base. This takes effect
   once every open milestone has its line; after that, a missing line means stop
   and ask. Until then the base is `main`.
 - **Sync.** About weekly, and after any migration or large refactor on `main`,
-  make `sync-main-<YYYY-MM-DD>` from `origin/next`, merge `origin/main` and open
-  a pull request to `next`. It needs no issue, but does need the usual checks
-  and its own merge approval, and it lands as a merge commit. If it conflicts,
-  merge `origin/next` into it. Never rebase or force-push it or `next`: `main`
-  would stop being an ancestor of `next`.
+  make `sync-main-<YYYY-MM-DD>` from `origin/next` and rebase it onto
+  `origin/main`. It needs no issue and no pull request. If it has commits that
+  `origin/main` lacks (`git rev-list origin/main..HEAD`), run
+  `traced-run -- dev validate` on it: a push to `next` runs no CI, and a pull
+  request's run would test the branch merged into the old `next`, not this tree.
+  In either case, force-push it to `next`, leased on the `next` commit it was
+  made from:
+  `git push --force-with-lease=next:<old-next-sha> origin sync-main-<YYYY-MM-DD>:next`.
+  Only repository admins can, through `next`'s ruleset bypass, and the push
+  needs its own approval, as a merge would. Move any branch built on the old
+  `next` with `git rebase --onto origin/next <old-next-sha>`. `main` itself is
+  never rebased or force-pushed.
 - **Migrations.** Only numbers on `main` are final. A sync renumbers `next`'s
   own migrations after them, on both backends and in the version literals that
   tests and code use. Databases created on `next` are disposable: never deploy
@@ -414,9 +422,9 @@ line has its own release branch
   an issue landed on `next` explicitly.
 - **Automation.** Scheduled workflows run only on `main`. Test an upgrade to
   `next` with `dev upgrade-dispatch --from <commit> --ref next`, where the
-  commit is the newest release already merged into `next`. Dependencies that
-  exist only on `next` get no daily advisory scan, which is accepted; pull
-  requests that change dependencies are still checked.
+  commit is the newest release `next` already contains. Dependencies that exist
+  only on `next` get no daily advisory scan, which is accepted; pull requests
+  that change dependencies are still checked.
 
 ### Artifact lifecycle
 

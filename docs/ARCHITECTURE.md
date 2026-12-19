@@ -6102,9 +6102,16 @@ future edition move changes the language and not the formatting
 **Integration branches.** `main` is the current release line and keeps all the
 automation: ADR promotion, the compile cache, performance baselines and
 scheduled workflows. `next` carries later work and is not tied to a version.
-`main` merges into `next` through pull requests, and `next` reaches `main` only
-at convergence. A milestone's `Base:` line decides where its issues land
+`next` reaches `main` only at convergence. A milestone's `Base:` line decides
+where its issues land
 ([integration branches decision](adr/0281-main-and-next-integration-branches.md)).
+`next` is synced by rebasing it onto `main` and force-pushing it with a lease,
+so `main` stays its ancestor and `next`'s own commits stay on top. When `next`
+has commits of its own, `dev validate` runs on the rebased tree before the push,
+since a push to `next` runs no CI. `next` has its own ruleset with no
+non-fast-forward rule and an admin bypass. `main` is never rebased or
+force-pushed
+([sync by rebase draft](adr/drafts/sync-next-by-rebasing-onto-main.md)).
 
 **Landing changes: the merge queue and its observer.** `main` is behind a GitHub
 merge queue ([ADR-0077](adr/0077-adopt-github-merge-queue.md)), and `next` needs
