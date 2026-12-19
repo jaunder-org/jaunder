@@ -577,14 +577,14 @@ those **override `-C <dir>`**. So a test that builds a throwaway repo with
 invoke `dev precommit`/`dev prepush`, whose host tests then run that code), be
 redirected at the **real** repository — corrupting HEAD, the index, and the
 shared worktree config. `dev` runs every step (cargo test, nextest and pytest
-included) without those vars, nor the pathspec modes a hook can inherit
-(`GIT_LITERAL_PATHSPECS`, which Magit sets, and its siblings), under which a
-step's glob pathspec would match nothing; `tools/dev/tests/conftest.py` drops
-every `GIT_*` variable for its tests; keep both. Build every Rust test's git
-command (and any production helper it calls) through a constructor that
-`env_remove`s those vars — see `git::at()` in `tools/host-tool/src/git.rs`.
-Read-only production queries (`rev-parse`/`log`/`diff`/`ls-files`) are safe
-unscrubbed since they don't mutate.
+included) without those vars or the hook's pathspec modes
+(`GIT_LITERAL_PATHSPECS`, which Magit sets, and its siblings), which would make
+a step's glob pathspec match nothing. `tools/dev/tests/conftest.py` drops every
+`GIT_*` variable for its tests; keep both. Build every Rust test's git command
+(and any production helper it calls) through a constructor that `env_remove`s
+the repository vars — see `git::at()` in `tools/host-tool/src/git.rs`. Read-only
+production queries (`rev-parse`/`log`/`diff`/`ls-files`) are safe unscrubbed
+since they don't mutate.
 
 ### Evaluating the web UX interactively
 
