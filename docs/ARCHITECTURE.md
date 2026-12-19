@@ -51,8 +51,8 @@ There is no `application` crate. The host-only decision crate of
 [ADR-0284](adr/0284-application-core-crate.md) was withdrawn when its only
 module, `feed_publication`, was removed and left it empty
 ([empty application crate withdrawal](adr/0287-withdraw-the-empty-application-crate.md)).
-There is no separate decision crate either: request decisions belong in the
-module that owns the workflow, and a crate would need its own ADR
+There is no separate decision crate either; one would need its own ADR, made on
+evidence across workflows
 ([server application shape](adr/drafts/server-application-shape.md);
 [Background jobs](#background-jobs)).
 
@@ -608,17 +608,12 @@ work caused by a mutation is a Job kind wherever it needs durability and retry,
 enqueued in that mutation's transaction. Periodic work stays on the scheduled
 workers ([ADR-0282](adr/0282-scheduled-worker-loop.md)), and offline code
 migrations on their own queue
-([Offline code migrations](adr/0226-offline-code-migration-queue.md)). Post
-update's in-transaction decisions are one pure function,
-`storage/src/posts/update_decision.rs`, called inside `WriteScope::run` and
-unit-tested with no database, network or async runtime
-([Content model](#content-model)); other request-driven workflows are to follow
-it ([Committed direction](#committed-direction)). A handler may keep its
-decisions inline where they interleave with a held resource, a write scope and
-HTTP, as the feed handlers do. Modules connect only through durable state such
-as Job rows, never through in-memory events or a bus: one subsystem reaches
-another through that subsystem's typed enqueue function. Crux has no server
-role, and there is no decision crate.
+([Offline code migrations](adr/0226-offline-code-migration-queue.md)). How
+request-driven transactional work separates its decisions is under
+[Committed direction](#committed-direction). A handler may keep its decisions
+inline where they interleave with a held resource, a write scope and HTTP, as
+the feed handlers do. Modules connect only through durable state such as Job
+rows, never through in-memory events or a bus. Crux has no server role.
 
 **Queue.** `storage/src/job_queue/` owns the `job_queue` table, the types
 producers name, and one trait per caller: producers enqueue through `JobQueue`,
@@ -689,8 +684,8 @@ work.
 fact the requester is entitled to learn: its shape, its rate, its own
 credentials. The runner takes no part. A check whose outcome the requester may
 not learn, such as whether an account exists, changes neither the response nor
-its timing, so it runs in the Job: for password reset, the request's handler
-looks the account up
+its timing, so it runs in the Job: for password reset, the
+`mail.password_reset_request` Job's handler looks the account up
 ([Password-reset request boundary](#password-reset-request-boundary)). Each
 kind's producer owns its checks, and there is no shared interface
 ([server application shape](adr/drafts/server-application-shape.md)).
@@ -899,7 +894,8 @@ Details in the testing section.
   the module that owns the workflow, called inside `WriteScope::run` and
   unit-tested with no database, network or async runtime
   ([server application shape](adr/drafts/server-application-shape.md)). Post
-  update (#1420) is in this form, though not yet completely: its stale-title
+  update is in this form (`storage/src/posts/update_decision.rs`, #1420;
+  [Content model](#content-model)), though not yet completely: its stale-title
   decision is still made outside the lock (#2277). Nothing structural enforces
   the form; only review keeps a decision from reaching storage.
 

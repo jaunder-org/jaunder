@@ -16,18 +16,19 @@ durable job runner should spread through the server. Three proofs reported:
 - [#1420](https://github.com/jaunder-org/jaunder/issues/1420) made Post update's
   in-transaction decisions one pure function, called inside `WriteScope::run`
   (`storage/src/posts/update_decision.rs`). Post update came out 303 lines
-  (5.9%) smaller, mostly because it dropped its per-backend copies.
+  (5.9%) smaller, mostly because it dropped its per-backend copies. Workflows
+  without that duplication would show a smaller or negative change.
 - [#2259](https://github.com/jaunder-org/jaunder/issues/2259) moved Syndication
   Feed regeneration and WebSub publication onto the queue, and
   [#2280](https://github.com/jaunder-org/jaunder/issues/2280) removed the
   runner's commit phase and `feed_events`.
 
-#2256's media reclaim kind needed nothing new from the queue. The `application`
-crate of [ADR-0284](../0284-application-core-crate.md) had already been
-withdrawn once it was empty
-([ADR-0287](../0287-withdraw-the-empty-application-crate.md)), without deciding
-the shape. This records the human decision on #2218 (D8, 2026-12-17), with its
-item 6 as amended by D9 (2026-12-18).
+Media reclaim ([#2276](https://github.com/jaunder-org/jaunder/issues/2276))
+needed nothing new from the queue. The `application` crate of
+[ADR-0284](../0284-application-core-crate.md) had already been withdrawn once it
+was empty ([ADR-0287](../0287-withdraw-the-empty-application-crate.md)), without
+deciding the shape. This records the human decision on #2218 (D8, 2026-12-17),
+with its item 6 as amended by D9 (2026-12-18).
 
 ## Decision
 
@@ -57,12 +58,11 @@ item 6 as amended by D9 (2026-12-18).
    Q8 of `docs/hub-architecture.md`.
 5. **Modules connect only through durable state,** such as Job rows
    ([ADR-0137](../0137-publisher-side-websub.md)), never through in-memory
-   events or a publish/subscribe bus. One subsystem reaches another through that
-   subsystem's typed enqueue function.
+   events or a publish/subscribe bus.
 6. **Admission.** Cheap admission may reject, without a write, on any fact the
    requester is entitled to learn: its shape, its rate, its own credentials. A
    check whose outcome the requester may not learn must change neither the
-   response nor its timing. For password reset, that puts the check in the Job.
+   response nor its timing. For password reset, that puts the check in the job.
 
 State lives in the database, with no in-memory model: Jobs carry identifiers,
 and handlers re-read current state. Handlers are constructor-injected and
