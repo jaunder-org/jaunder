@@ -154,7 +154,7 @@ Current state: [Background jobs](../ARCHITECTURE.md#background-jobs).
 
 The Context's "#2218 owns that question" and the Consequence that left other
 kinds of work open in #2218 were decided on 2026-12-17
-([server application shape](drafts/server-application-shape.md)). Deferred work
+([server application shape](0292-server-application-shape.md)). Deferred work
 caused by a mutation became a Job kind on this queue wherever it needed
 durability and retry; periodic work stayed on scheduled loops and offline code
 migrations on their own queue. The Admission rule above was restated: a producer

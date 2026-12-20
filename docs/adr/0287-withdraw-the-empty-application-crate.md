@@ -43,6 +43,6 @@ As of 2026-12-17, #2218 decided the shape this ADR left open. This withdrawal
 stood and no decision crate returned: request decisions were to be pure
 functions in the module that owns each workflow, and a crate would need its own
 ADR made on evidence across workflows
-([server application shape](drafts/server-application-shape.md)). Current state:
+([server application shape](0292-server-application-shape.md)). Current state:
 [Workspace](../ARCHITECTURE.md#workspace) and
 [Background jobs](../ARCHITECTURE.md#background-jobs).

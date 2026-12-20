@@ -1,6 +1,6 @@
-# ADR-DRAFT: The server's application shape: jobs, pure decisions, no Crux
+# ADR-0292: The server's application shape: jobs, pure decisions, no Crux
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-18
 - Issue: [#2297](https://github.com/jaunder-org/jaunder/issues/2297)
 
@@ -12,7 +12,7 @@ durable job runner should spread through the server. Three proofs reported:
 
 - [#2227](https://github.com/jaunder-org/jaunder/issues/2227) moved account mail
   onto the durable job queue
-  ([ADR-0286](../0286-durable-job-queue-in-the-application-database.md)).
+  ([ADR-0286](0286-durable-job-queue-in-the-application-database.md)).
 - [#1420](https://github.com/jaunder-org/jaunder/issues/1420) made Post update's
   in-transaction decisions one pure function, called inside `WriteScope::run`
   (`storage/src/posts/update_decision.rs`). Post update came out 303 lines
@@ -25,8 +25,8 @@ durable job runner should spread through the server. Three proofs reported:
 
 Media reclaim ([#2276](https://github.com/jaunder-org/jaunder/issues/2276))
 needed nothing new from the queue. The `application` crate of
-[ADR-0284](../0284-application-core-crate.md) had already been withdrawn once it
-was empty ([ADR-0287](../0287-withdraw-the-empty-application-crate.md)), without
+[ADR-0284](0284-application-core-crate.md) had already been withdrawn once it
+was empty ([ADR-0287](0287-withdraw-the-empty-application-crate.md)), without
 deciding the shape. This records the human decision on #2218 (D8, 2026-12-17),
 with its item 6 as amended by D9 (2026-12-18).
 
@@ -39,9 +39,9 @@ with its item 6 as amended by D9 (2026-12-18).
    - Handlers write in short write scopes of their own. The runner has no commit
      phase, and delivery is at least once.
    - Periodic work stays on scheduled loops
-     ([ADR-0282](../0282-scheduled-worker-loop.md)). Offline code migrations
-     stay on their queue ([ADR-0226](../0226-offline-code-migration-queue.md)),
-     which must drain before any server runs.
+     ([ADR-0282](0282-scheduled-worker-loop.md)). Offline code migrations stay
+     on their queue ([ADR-0226](0226-offline-code-migration-queue.md)), which
+     must drain before any server runs.
 2. **Request-driven transactional work separates its decisions from its
    effects.**
    - The decisions are pure functions in the module that owns the workflow,
@@ -57,8 +57,8 @@ with its item 6 as amended by D9 (2026-12-18).
    question, and [#284](https://github.com/jaunder-org/jaunder/issues/284) keeps
    Q8 of `docs/hub-architecture.md`.
 5. **Modules connect only through durable state,** such as Job rows
-   ([ADR-0137](../0137-publisher-side-websub.md)), never through in-memory
-   events or a publish/subscribe bus.
+   ([ADR-0137](0137-publisher-side-websub.md)), never through in-memory events
+   or a publish/subscribe bus.
 6. **Admission.** Cheap admission may reject, without a write, on any fact the
    requester is entitled to learn: its shape, its rate, its own credentials. A
    check whose outcome the requester may not learn must change neither the
@@ -67,14 +67,14 @@ with its item 6 as amended by D9 (2026-12-18).
 State lives in the database, with no in-memory model: Jobs carry identifiers,
 and handlers re-read current state. Handlers are constructor-injected and
 registered at the composition root
-([ADR-0016](../0016-dependency-injection-and-appstate.md)).
+([ADR-0016](0016-dependency-injection-and-appstate.md)).
 
 ## Alternatives considered
 
 - **Crux** ([#2217](https://github.com/jaunder-org/jaunder/issues/2217)) added
   20 registry packages and barely used its model and view. It turned a WebSub
   ping without the publisher gate
-  ([ADR-0173](../0173-publisher-generation-gate.md)) from a compile error into a
+  ([ADR-0173](0173-publisher-generation-gate.md)) from a compile error into a
   runtime fault.
 - **A decision crate with one effect trait per module** (ADR-0284) needed
   mapping code between storage records and its inputs; #1420 estimated 60 to 100

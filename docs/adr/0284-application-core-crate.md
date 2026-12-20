@@ -68,5 +68,5 @@ empty, without deciding the server's decision/effect shape
 _Addendum (2026-12-18):_ the "decided separately by #2218" above was decided on
 2026-12-17: no workflow moved into a decision crate, request decisions were to
 be pure functions in the module that owns each workflow, and Crux took no server
-role ([server application shape](drafts/server-application-shape.md)). Current
+role ([server application shape](0292-server-application-shape.md)). Current
 state: [Background jobs](../ARCHITECTURE.md#background-jobs).
