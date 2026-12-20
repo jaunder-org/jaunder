@@ -53,7 +53,7 @@ module, `feed_publication`, was removed and left it empty
 ([empty application crate withdrawal](adr/0287-withdraw-the-empty-application-crate.md)).
 There is no separate decision crate either; one would need its own ADR, made on
 evidence across workflows
-([server application shape](adr/drafts/server-application-shape.md);
+([server application shape](adr/0292-server-application-shape.md);
 [Background jobs](#background-jobs)).
 
 | Crate          | Target      | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -603,7 +603,7 @@ publication ([Syndication feeds](#syndication-feeds)), and the reclaim of a
 deleted Media Record's file.
 
 **Application shape**
-([server application shape](adr/drafts/server-application-shape.md)). Deferred
+([server application shape](adr/0292-server-application-shape.md)). Deferred
 work caused by a mutation is a Job kind wherever it needs durability and retry,
 enqueued in that mutation's transaction. Periodic work stays on the scheduled
 workers ([ADR-0282](adr/0282-scheduled-worker-loop.md)), and offline code
@@ -688,7 +688,7 @@ its timing, so it runs in the Job: for password reset, the
 `mail.password_reset_request` Job's handler looks the account up
 ([Password-reset request boundary](#password-reset-request-boundary)). Each
 kind's producer owns its checks, and there is no shared interface
-([server application shape](adr/drafts/server-application-shape.md)).
+([server application shape](adr/0292-server-application-shape.md)).
 
 **Kinds.** The job types and their keys and expiries are in
 `storage/src/mail_jobs.rs` and `storage/src/media_jobs.rs`; the handlers are in
@@ -893,7 +893,7 @@ Details in the testing section.
   separates its decisions from its effects: the decisions are pure functions in
   the module that owns the workflow, called inside `WriteScope::run` and
   unit-tested with no database, network or async runtime
-  ([server application shape](adr/drafts/server-application-shape.md)). Post
+  ([server application shape](adr/0292-server-application-shape.md)). Post
   update is in this form (`storage/src/posts/update_decision.rs`, #1420;
   [Content model](#content-model)), though not yet completely: its stale-title
   decision is still made outside the lock (#2277). Nothing structural enforces
