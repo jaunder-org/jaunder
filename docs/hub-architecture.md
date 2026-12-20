@@ -92,6 +92,11 @@ What the survey established, in brief:
   and **peers** (other AP/AT servers) consume the server's interoperable
   endpoints instead and share none of it. This survived intact and became the
   trinity (§4) and the `jaunder-core` / `jaunder-client` split (§7 Q8).
+  _2026-12-18:_ the server runs no Crux-style application runtime: its decisions
+  belong in pure functions in the module that owns each workflow, and deferred
+  work runs as Jobs (`docs/adr/drafts/server-application-shape.md`, #2218 D8).
+  That leaves the shared library above as it was and places no constraint on the
+  client, whose question stays with #2216, #1418 and Q8.
 - **Offline + live are one "local-first" system** — the UI observes a local
   store that a background sync engine keeps fresh; offline works because the UI
   always reads local, live works because new events land in the store and the
