@@ -3073,7 +3073,9 @@ main = putStrLn "hello"
                 summary: None,
                 tags: vec![],
                 audiences: vec![common::visibility::AudienceTarget::Public],
-                draft: false,
+                // The rebuild never writes publication state; the instant is
+                // held fixed so the comparison covers only authored columns.
+                published_at: None,
             }
             .etag()
         };

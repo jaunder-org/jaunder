@@ -253,6 +253,24 @@ pub(crate) fn audience_target_from_row(
     }
 }
 
+/// Selects a Post's stored audience rows in a deterministic order, so the
+/// targets mapped from them compare and render the same on every read.
+pub(crate) const POST_AUDIENCE_ROWS_SQL: &str = "SELECT tk.name, pa.audience_id \
+     FROM post_audiences pa \
+     JOIN target_kinds tk ON tk.kind_id = pa.target_kind_id \
+     WHERE pa.post_id = $1 \
+     ORDER BY tk.name, pa.audience_id";
+
+/// One stored audience row: its target kind and, for a named audience, its id.
+pub(crate) type AudienceRow = (TargetKind, Option<AudienceId>);
+
+/// Maps stored audience rows to their targets with [`audience_target_from_row`].
+pub(crate) fn audience_targets_from_rows(rows: &[AudienceRow]) -> Vec<AudienceTarget> {
+    rows.iter()
+        .filter_map(|(kind, audience_id)| audience_target_from_row(*kind, *audience_id))
+        .collect()
+}
+
 /// Compares audience collections as normalized relation rows, ignoring caller
 /// order, duplicate selections, and `Private`'s deliberate absence of a row.
 pub(crate) fn audiences_are_equal(

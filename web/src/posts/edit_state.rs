@@ -1,10 +1,12 @@
 use common::MutationOutcome;
+use common::etag::ETag;
+use common::ids::PostId;
 use common::post_body::PostBody;
 use common::time::{self, UtcInstant};
 use leptos::prelude::*;
 use thiserror::Error;
 
-use super::api::SavedPost;
+use super::api::UpdatedPost;
 use super::compose_state::{self, PublicationIntent};
 use crate::forms::Field;
 
@@ -85,28 +87,50 @@ pub enum EditPublicationState {
     Live(PublicationTimeEditState),
 }
 
-/// Last confirmed publication transition for the mounted editor.
+/// Last confirmed publication transition and content etag for the mounted editor.
 ///
 /// Failed and commit-indeterminate settlements deliberately leave this state
 /// untouched, so a confirmed pullback to Draft cannot regress to the stale
-/// publication branch loaded when the editor mounted.
+/// publication branch loaded when the editor mounted. Keeping the etag after an
+/// indeterminate commit is safe either way: if the write landed, the next save
+/// is refused as stale; if it did not, the etag is still current (#2316).
 #[derive(Clone, Copy)]
 pub struct EditLifecycleState {
+    post_id: PostId,
     confirmed_draft: RwSignal<bool>,
+    // Not reactive: only the save dispatch reads it, and a confirmed save must
+    // not rebuild the form.
+    content_etag: StoredValue<ETag>,
 }
 
 impl EditLifecycleState {
+    /// Starts from the content etag the editor loaded with the Post.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(post_id: PostId, content_etag: ETag) -> Self {
         Self {
+            post_id,
             confirmed_draft: RwSignal::new(false),
+            content_etag: StoredValue::new(content_etag),
         }
     }
 
-    pub fn adopt_settlement<E>(&self, settlement: &Result<MutationOutcome<SavedPost>, E>) {
-        if let Ok(MutationOutcome::Confirmed(saved)) = settlement {
-            self.confirmed_draft.set(saved.published_at.is_none());
+    /// Adopts a confirmed save of this editor's Post. The update action outlives
+    /// a route change between Posts and replays its last value to a newly loaded
+    /// editor, so a settlement for another Post is ignored.
+    pub fn adopt_settlement<E>(&self, settlement: &Result<MutationOutcome<UpdatedPost>, E>) {
+        if let Ok(MutationOutcome::Confirmed(saved)) = settlement
+            && saved.post.post_id == self.post_id
+        {
+            self.confirmed_draft.set(saved.post.published_at.is_none());
+            self.content_etag.set_value(saved.content_etag.clone());
         }
+    }
+
+    /// The etag the next save sends: the loaded one until a save is confirmed,
+    /// then the one of the state that save wrote.
+    #[must_use]
+    pub fn content_etag(&self) -> ETag {
+        self.content_etag.get_value()
     }
 
     #[must_use]
@@ -120,12 +144,6 @@ impl EditLifecycleState {
         } else {
             loaded
         }
-    }
-}
-
-impl Default for EditLifecycleState {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -200,9 +218,14 @@ impl EditPublicationState {
 /// The two disabled signals differ for a published Post: an invalid publication
 /// time blocks Save, while explicit Unpublish ignores that irrelevant field but
 /// still requires every field it persists to be valid and loaded.
+///
+/// Both actions stay closed while an update is pending: a second save sent
+/// before the first settles would carry the same content etag and be refused
+/// as stale (#2316).
 #[must_use]
 pub fn edit_submit_gate(
     body: Field<PostBody>,
+    update_pending: Signal<bool>,
     also_blocked: Signal<bool>,
     publication: EditPublicationState,
     on_submit: Callback<(PostBody, PublicationIntent)>,
@@ -212,6 +235,7 @@ pub fn edit_submit_gate(
     Signal<Option<InvalidSchedule>>,
     Callback<bool>,
 ) {
+    let also_blocked = Signal::derive(move || update_pending.get() || also_blocked.get());
     match publication {
         EditPublicationState::Draft(publish_at) => {
             let (disabled, on_click) = compose_state::submit_gate(
@@ -279,22 +303,93 @@ fn published_submit_gate(
 mod tests {
     use super::*;
     use crate::forms::Field;
+    use crate::posts::SavedPost;
     use crate::posts::compose_state::PublicationIntent;
     use common::post_body::PostBody;
-    use common::time::UtcInstant;
+    use common::test_support::parse_etag;
+    use common::time::{PublicationTimezone, UtcInstant};
+
+    /// The Post every fixture settlement saves, and the editors load.
+    const POST: i64 = 1;
 
     fn instant(value: &str) -> UtcInstant {
         value.parse().unwrap()
     }
 
-    fn saved(published_at: Option<UtcInstant>) -> SavedPost {
-        SavedPost {
-            timezone: common::time::PublicationTimezone::utc(),
-            post_id: 1_i64.into(),
-            slug: "post".parse().unwrap(),
-            published_at,
-            permalink: "/~alice/2026/01/01/post".parse().unwrap(),
+    fn saved(published_at: Option<UtcInstant>) -> UpdatedPost {
+        saved_with_etag(published_at, "\"sha256-saved\"")
+    }
+
+    fn saved_with_etag(published_at: Option<UtcInstant>, etag: &str) -> UpdatedPost {
+        UpdatedPost {
+            post: SavedPost {
+                timezone: PublicationTimezone::utc(),
+                post_id: PostId::from(POST),
+                slug: "post".parse().unwrap(),
+                published_at,
+                permalink: "/~alice/2026/01/01/post".parse().unwrap(),
+            },
+            content_etag: parse_etag(etag),
         }
+    }
+
+    #[test]
+    fn lifecycle_state_sends_the_loaded_etag_until_a_save_is_confirmed() {
+        Owner::new().with(|| {
+            let loaded = parse_etag("\"sha256-loaded\"");
+            let state = EditLifecycleState::new(PostId::from(POST), loaded.clone());
+            assert_eq!(state.content_etag(), loaded);
+
+            state.adopt_settlement::<()>(&Ok(MutationOutcome::CommitIndeterminate(
+                saved_with_etag(None, "\"sha256-maybe\""),
+            )));
+            assert_eq!(
+                state.content_etag(),
+                loaded,
+                "an indeterminate commit keeps the etag the editor had"
+            );
+
+            state.adopt_settlement(&Err::<MutationOutcome<UpdatedPost>, _>(()));
+            assert_eq!(state.content_etag(), loaded, "a failed save keeps the etag");
+
+            state.adopt_settlement::<()>(&Ok(MutationOutcome::Confirmed(saved_with_etag(
+                None,
+                "\"sha256-written\"",
+            ))));
+            assert_eq!(
+                state.content_etag(),
+                parse_etag("\"sha256-written\""),
+                "a confirmed save adopts the etag of the state it wrote"
+            );
+        });
+    }
+
+    #[test]
+    fn lifecycle_state_ignores_a_confirmed_save_of_another_post() {
+        Owner::new().with(|| {
+            let loaded = parse_etag("\"sha256-loaded\"");
+            let state = EditLifecycleState::new(PostId::from(POST + 1), loaded.clone());
+            let draft_publish_at = RwSignal::new(String::new());
+            let live = EditPublicationState::from_loaded(
+                LoadedPublication::Live(instant("2026-09-10T12:00:00Z")),
+                RwSignal::new(String::new()),
+            );
+
+            state.adopt_settlement::<()>(&Ok(MutationOutcome::Confirmed(saved_with_etag(
+                None,
+                "\"sha256-other-post\"",
+            ))));
+
+            assert_eq!(
+                state.content_etag(),
+                loaded,
+                "a replayed save of the previous Post must not become this Post's etag"
+            );
+            assert!(matches!(
+                state.current_publication(live, draft_publish_at),
+                EditPublicationState::Live(_)
+            ));
+        });
     }
 
     #[test]
@@ -356,7 +451,8 @@ mod tests {
                 RwSignal::new(String::new()),
             );
             let draft_publish_at = RwSignal::new(String::new());
-            let state = EditLifecycleState::default();
+            let state =
+                EditLifecycleState::new(PostId::from(POST), parse_etag("\"sha256-loaded\""));
 
             state.adopt_settlement::<()>(&Ok(MutationOutcome::CommitIndeterminate(saved(None))));
             assert!(matches!(
@@ -370,7 +466,7 @@ mod tests {
                 EditPublicationState::Draft(_)
             ));
 
-            state.adopt_settlement(&Err::<MutationOutcome<SavedPost>, _>(()));
+            state.adopt_settlement(&Err::<MutationOutcome<UpdatedPost>, _>(()));
             assert!(matches!(
                 state.current_publication(loaded, draft_publish_at),
                 EditPublicationState::Draft(_)
@@ -381,6 +477,48 @@ mod tests {
                 state.current_publication(loaded, draft_publish_at),
                 EditPublicationState::Live(_)
             ));
+        });
+    }
+
+    #[test]
+    fn a_pending_update_closes_save_and_unpublish_on_every_branch() {
+        Owner::new().with(|| {
+            let draft = EditPublicationState::from_loaded(
+                LoadedPublication::Draft,
+                RwSignal::new(String::new()),
+            );
+            let live = EditPublicationState::from_loaded(
+                LoadedPublication::Live(instant("2026-09-10T12:00:00Z")),
+                RwSignal::new(String::new()),
+            );
+            for publication in [draft, live] {
+                let body = Field::<PostBody>::new();
+                body.set_value("body");
+                let pending = RwSignal::new(true);
+                let sent = RwSignal::new(0_u8);
+                let (save_disabled, unpublish_disabled, _, click) = edit_submit_gate(
+                    body,
+                    pending.into(),
+                    Signal::derive(|| false),
+                    publication,
+                    Callback::new(move |_| sent.update(|n| *n += 1)),
+                );
+
+                assert!(save_disabled.get());
+                assert!(unpublish_disabled.get());
+                click.run(true);
+                click.run(false);
+                assert_eq!(
+                    sent.get(),
+                    0,
+                    "a second save would reuse the in-flight etag"
+                );
+
+                pending.set(false);
+                assert!(!save_disabled.get());
+                click.run(false);
+                assert_eq!(sent.get(), 1);
+            }
         });
     }
 
@@ -398,6 +536,7 @@ mod tests {
             assert!(publication.publication_time().is_none());
             let (save_disabled, _, schedule_error, click) = edit_submit_gate(
                 body,
+                Signal::derive(|| false),
                 Signal::derive(|| false),
                 publication,
                 Callback::new(move |(_, intent)| seen.set(Some(intent))),
@@ -449,6 +588,7 @@ mod tests {
             assert!(publication.publication_time().is_some());
             let (save_disabled, unpublish_disabled, schedule_error, click) = edit_submit_gate(
                 body,
+                Signal::derive(|| false),
                 Signal::derive(|| false),
                 publication,
                 Callback::new(move |(_, intent)| seen.set(Some(intent))),

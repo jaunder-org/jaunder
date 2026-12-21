@@ -37,7 +37,6 @@
     "posts::delete",
     "posts::execute_management_operation",
     "posts::get",
-    "posts::get_audience_selection",
     "posts::get_default_audience_selection",
     "posts::get_post_history",
     "posts::get_preview",

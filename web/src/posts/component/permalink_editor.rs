@@ -6,7 +6,8 @@ use crate::error::{WebError, WebResult};
 use crate::forms::Field;
 use crate::posts;
 use crate::posts::{
-    ComposeState, EditPublicationState, NamedAudienceState, PublicationIntent, SavedPost,
+    ComposeState, EditPublicationState, EditSaveFeedback, NamedAudienceState, PublicationIntent,
+    SavedPost, UpdatedPost,
 };
 use crate::taglist::TagCtx;
 use crate::topbar::Topbar;
@@ -238,7 +239,6 @@ pub fn EditPostPage() -> impl IntoView {
     let named = audience::load_named_audiences();
     // Page-level so the form rebuild after a confirmed save reuses the resolved flag.
     let uploads_enabled = composers::load_uploads_enabled();
-    let lifecycle = posts::EditLifecycleState::new();
     // The redirect-on-publish effect reacts to the client-only ServerAction
     // dispatch. Whether a settled update redirects at all, and to where, is the
     // host-tested `publish_redirect` (#306), leaving this the bare `Effect`
@@ -247,14 +247,6 @@ pub fn EditPostPage() -> impl IntoView {
     support::on_settled_ok(
         move || posts::publish_redirect(update_post_action.value().get()),
         move |permalink: RootRelativeUrl| navigate(&permalink, NavigateOptions::default()),
-    );
-    // The host-tested lifecycle state owns the transition; this Effect is only
-    // reactive wiring from the server action settlement.
-    support::on_settled(
-        move || update_post_action.value().get(),
-        move |settlement: Result<MutationOutcome<SavedPost>, WebError>| {
-            lifecycle.adopt_settlement(&settlement);
-        },
     );
 
     // A missing or unparseable `post_id` is honest absence, not a real id: derive
@@ -270,11 +262,6 @@ pub fn EditPostPage() -> impl IntoView {
     let post = Resource::new(post_id_param, |post_id| {
         posts::with_post_id(post_id, posts::get_preview)
     });
-    // Await the complete selection alongside the Post. A failed audience fetch
-    // must not render an editor seeded with the Public placeholder.
-    let current_audience = Resource::new(post_id_param, |post_id| {
-        posts::with_post_id(post_id, posts::get_audience_selection)
-    });
 
     view! {
         <Topbar title="Edit Post" sub="Long-form" />
@@ -282,25 +269,31 @@ pub fn EditPostPage() -> impl IntoView {
             view! { <p class="j-loading">"Loading\u{2026}"</p> }
         }>
             {move || Suspend::new(async move {
-                match post.await.inspect(|fetched| state.seed_from(&fetched.post)) {
+                match post.await.inspect(|fetched| state.seed_from(&fetched.snapshot.post)) {
                     Ok(fetched) => {
-                        slug_field.set_value(fetched.post.post.slug.as_ref());
+                        let loaded = &fetched.snapshot.post.post;
+                        slug_field.set_value(loaded.slug.as_ref());
                         let loaded_publication = posts::loaded_publication(
-                            fetched.post.post.published_at,
-                            fetched.fetched_at,
+                            loaded.published_at,
+                            fetched.snapshot.fetched_at,
                         );
                         let publication = EditPublicationState::from_loaded(
                             loaded_publication,
                             state.publish_at,
                         );
-                        match current_audience.await {
-                            Ok(selection) => state.audience.set(selection),
-                            Err(err) => {
-                                return view! { <p class="error">{err.to_string()}</p> }.into_any();
-                            }
-                        }
-                        let post_id = fetched.post.post.post_id;
-                        let timezone = fetched.post.post.timezone.clone();
+                        state.audience.set(fetched.audience.clone());
+                        let post_id = loaded.post_id;
+                        let lifecycle = posts::EditLifecycleState::new(
+                            post_id,
+                            fetched.content_etag.clone(),
+                        );
+                        support::on_settled(
+                            move || update_post_action.value().get(),
+                            move |settlement: Result<MutationOutcome<UpdatedPost>, WebError>| {
+                                lifecycle.adopt_settlement(&settlement);
+                            },
+                        );
+                        let timezone = loaded.timezone.clone();
                         // The slug is not part of the bundle (the compact shape has
                         // none) — see `seed_from`. A confirmed Unpublish is
                         // authoritative for the new Draft branch, while the fields
@@ -317,6 +310,7 @@ pub fn EditPostPage() -> impl IntoView {
                                         timezone=timezone.clone()
                                         publication=current_publication
                                         delete_publication=loaded_publication
+                                        lifecycle=lifecycle
                                         action=update_post_action
                                         delete_action=delete_post_action
                                         named=named
@@ -349,6 +343,11 @@ fn EditPostForm(
     publication: EditPublicationState,
     /// The immutable server-snapshot classification that owns delete navigation.
     delete_publication: posts::LoadedPublication,
+    /// Holds the content etag each save sends. Built when the snapshot loads, so
+    /// it starts from the loaded etag; it outlives this form, which rebuilds after
+    /// a confirmed Unpublish. The host-tested state owns the transition; the
+    /// settlement `Effect` beside its construction is only reactive wiring.
+    lifecycle: posts::EditLifecycleState,
     /// The named-audience load shared by the picker and the action gate.
     named: RwSignal<NamedAudienceState>,
     /// The page-level flag load, so this form's rebuilds never refetch it (#2113).
@@ -375,6 +374,7 @@ fn EditPostForm(
     let (save_disabled, unpublish_disabled, schedule_error, dispatch_update) =
         posts::edit_submit_gate(
             state.body,
+            action.pending().into(),
             also_blocked,
             publication,
             Callback::new(move |(body, publication): (PostBody, PublicationIntent)| {
@@ -384,7 +384,11 @@ fn EditPostForm(
                     let mut post = state.inputs(body, publication, slug_field.parsed());
                     post.timezone =
                         Some(expect_context::<posts::EditingTimezoneNotice>().capture());
-                    action.dispatch(posts::Update { post_id, post });
+                    action.dispatch(posts::Update {
+                        post_id,
+                        post,
+                        content_etag: Some(lifecycle.content_etag()),
+                    });
                 }
             }),
         );
@@ -489,12 +493,13 @@ fn EditDeleteControl(
     }
 }
 
-/// The save summary under the editor: the draft-saved block (slug + permalink) when a
-/// draft save is confirmed, a "Redirecting…" notice when confirmed publication is about
-/// to navigate away, or error-like refresh guidance when the commit is indeterminate.
-/// A server error is rendered directly, and nothing appears until the action has a value.
+/// The save summary under the editor, rendering the host-tested
+/// [`posts::edit_save_feedback`] classification: the draft-saved block (slug +
+/// permalink), a "Redirecting…" notice, refresh guidance when the commit is
+/// indeterminate, reload guidance when the Post changed elsewhere, or the server
+/// error. Nothing appears until the action has a value.
 ///
-/// Split out of [`EditPostPage`] (#306); this component owns that outcome decision.
+/// Split out of [`EditPostPage`] (#306).
 #[component]
 fn EditSaveOutcome(action: ServerAction<posts::Update>) -> impl IntoView {
     view! {
@@ -502,8 +507,8 @@ fn EditSaveOutcome(action: ServerAction<posts::Update>) -> impl IntoView {
             action
                 .value()
                 .get()
-                .map(|result: Result<MutationOutcome<SavedPost>, WebError>| match result {
-                    Ok(MutationOutcome::Confirmed(updated)) if updated.published_at.is_none() => {
+                .map(|result| match posts::edit_save_feedback(result) {
+                    EditSaveFeedback::DraftSaved(updated) => {
                         let slug_value = updated.slug.to_string();
                         let slug_for_attr = slug_value.clone();
                         view! {
@@ -520,10 +525,10 @@ fn EditSaveOutcome(action: ServerAction<posts::Update>) -> impl IntoView {
                         }
                             .into_any()
                     }
-                    Ok(MutationOutcome::Confirmed(_)) => {
+                    EditSaveFeedback::Redirecting => {
                         view! { <p>"Redirecting\u{2026}"</p> }.into_any()
                     }
-                    Ok(MutationOutcome::CommitIndeterminate(_)) => {
+                    EditSaveFeedback::Indeterminate => {
                         view! {
                             <p class="error">
                                 "The post may have been saved, but its status could not be confirmed. Refresh to check."
@@ -531,7 +536,17 @@ fn EditSaveOutcome(action: ServerAction<posts::Update>) -> impl IntoView {
                         }
                             .into_any()
                     }
-                    Err(err) => view! { <p class="error">{err.to_string()}</p> }.into_any(),
+                    EditSaveFeedback::ChangedElsewhere => {
+                        view! {
+                            <p class="error" data-test="edit-save-conflict">
+                                "This post was changed elsewhere after you opened it. Reload to edit the current version; your unsaved text stays here until you do."
+                            </p>
+                        }
+                            .into_any()
+                    }
+                    EditSaveFeedback::Failed(message) => {
+                        view! { <p class="error">{message}</p> }.into_any()
+                    }
                 })
         }}
     }

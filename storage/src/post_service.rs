@@ -13,8 +13,8 @@ use crate::{
     BulkPostMutationError, BulkPostMutationResult, BulkPostOperation, CreatePostError,
     CreatePostInput, CreatedPost, ManagementSelectionSnapshot, MediaContentLocks,
     PostBookkeepingExpectation, PostFormat, PostMediaOwnership, PostMutation, PostRecord,
-    PostStorage, PublishUpdate, UpdatePostError, UpdatePostInput, WriteScope, WriteScopeError,
-    WriteTransaction,
+    PostStorage, PostUpdateMutation, PublishUpdate, UpdatePostError, UpdatePostInput, WriteScope,
+    WriteScopeError, WriteTransaction,
     feed_jobs::{enqueue_failure, enqueue_regenerations},
     job_queue::JobQueue,
 };
@@ -588,6 +588,9 @@ pub struct PostUpdate<'a> {
 
 /// Updates a post after resolving rendered references before its storage write.
 ///
+/// The result carries the post-write record, audiences and content validator
+/// captured inside the write transaction, for the caller's response.
+///
 /// # Errors
 ///
 /// Returns [`PerformUpdateError`] when canonicalization, media resolution or
@@ -599,7 +602,7 @@ pub async fn perform_post_update_with_media_ownership(
     jobs: Arc<dyn JobQueue>,
     ownership: &PostMediaOwnership,
     input: PostUpdate<'_>,
-) -> Result<MutationOutcome<PostRecord>, PerformUpdateError> {
+) -> Result<MutationOutcome<PostUpdateMutation>, PerformUpdateError> {
     let PostUpdate {
         timezone,
         post_id,
@@ -651,9 +654,10 @@ pub async fn perform_post_update_with_media_ownership(
             let storage = Arc::clone(&storage);
             let jobs = Arc::clone(&jobs);
             Box::pin(async move {
-                let mutation = storage
+                let update = storage
                     .update_post(transaction, post_id, editor_user_id, &input, &local_media)
                     .await?;
+                let mutation = &update.mutation;
                 if mutation.changed {
                     let current_has_public_audience =
                         input.has_public_audience(mutation.previous_has_public_audience);
@@ -673,7 +677,7 @@ pub async fn perform_post_update_with_media_ownership(
                         .map_err(|error| UpdatePostError::Internal(enqueue_failure(error)))?;
                     }
                 }
-                Ok::<PostRecord, UpdatePostError>(mutation.record)
+                Ok::<PostUpdateMutation, UpdatePostError>(update)
             })
         })
         .await
@@ -1132,8 +1136,8 @@ mod tests {
     use super::*;
     use crate::MediaRecord;
     use crate::test_support::{
-        Backend, SeedUser, backends, confirmed, fixture_post_media_ownership, media_ref_for,
-        media_url_for, seed_media, seed_users,
+        Backend, SeedRawPost, SeedUser, backends, confirmed, fixture_post_media_ownership,
+        media_ref_for, media_url_for, seed_media, seed_users,
     };
     #[cfg(feature = "test-utils")]
     use crate::test_support::{SeedPost, mock_write_scope};
@@ -1150,6 +1154,7 @@ mod tests {
     };
     #[cfg(feature = "test-utils")]
     use common::test_support::{parse_tag, parse_tag_label};
+    use common::visibility::ViewerIdentity;
     use jiff::ToSpan;
     #[cfg(feature = "test-utils")]
     use sqlx::Error as SqlxError;
@@ -2842,7 +2847,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(confirmed(updated_draft).slug, changed_slug);
+        assert_eq!(confirmed(updated_draft).mutation.record.slug, changed_slug);
 
         let updated_published = perform_post_update_with_media_ownership(
             &env.write_scope(),
@@ -2854,7 +2859,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(confirmed(updated_published).slug, published.slug);
+        assert_eq!(
+            confirmed(updated_published).mutation.record.slug,
+            published.slug
+        );
     }
 
     #[apply(backends)]
@@ -2904,7 +2912,74 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(confirmed(record).published_at, Some(clock));
+        assert_eq!(confirmed(record).mutation.record.published_at, Some(clock));
+    }
+
+    // The update result's validator is what the next conditional write must
+    // send, so both the changed and the no-op path return the validator of the
+    // state they leave (#2316).
+    #[apply(backends)]
+    #[tokio::test]
+    async fn update_returns_the_content_etag_of_the_post_write_state(#[case] backend: Backend) {
+        let env = backend.setup().await;
+        let storage = Arc::clone(&env.posts());
+        let user_id = SeedUser::new()
+            .seed(Arc::clone(&env.users()), env.write_scope().clone())
+            .await
+            .user_id;
+        let draft = SeedRawPost::new(user_id)
+            .draft()
+            .seed(Arc::clone(&env.posts()), env.write_scope().clone())
+            .await;
+        let update = || PostUpdate {
+            timezone: None,
+            post_id: draft.post_id,
+            editor_user_id: user_id,
+            body: parse_post_body("changed body"),
+            title: None,
+            format: PostFormat::Markdown,
+            slug_override: None,
+            publish: PublishUpdate::Unpublish,
+            summary: None,
+            audiences: Some(vec![AudienceTarget::Subscribers]),
+            tags: Some(Vec::new()),
+            request_clock: UtcInstant::now(),
+            expectations: PostBookkeepingExpectation::default(),
+        };
+        let stored_etag = || async {
+            let record = storage
+                .get_post_by_id(draft.post_id, &ViewerIdentity::local(user_id))
+                .await
+                .unwrap()
+                .unwrap();
+            let audiences = storage.get_post_audiences(draft.post_id).await.unwrap();
+            record.content_etag(&audiences)
+        };
+        let before = stored_etag().await;
+
+        let mut written = Vec::new();
+        for _ in 0..2 {
+            let outcome = perform_post_update_with_media_ownership(
+                &env.write_scope(),
+                &env.media_content_locks(),
+                Arc::clone(&storage),
+                Arc::clone(&env.jobs()),
+                &fixture_post_media_ownership(),
+                update(),
+            )
+            .await
+            .unwrap();
+            let updated = confirmed(outcome);
+            assert_eq!(updated.audiences, vec![AudienceTarget::Subscribers]);
+            assert_eq!(updated.content_etag, stored_etag().await);
+            written.push((updated.mutation.changed, updated.content_etag));
+        }
+
+        let [(true, changed), (false, unchanged)] = written.as_slice() else {
+            panic!("expected a changed then a no-op update: {written:?}");
+        };
+        assert_ne!(changed, &before);
+        assert_eq!(unchanged, changed);
     }
 
     #[apply(backends)]
@@ -3274,7 +3349,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let updated = confirmed(updated);
+        let updated = confirmed(updated).mutation.record;
         assert!(
             updated
                 .rendered_html
@@ -3414,7 +3489,7 @@ mod tests {
         .await
         .unwrap();
 
-        let record = confirmed(record);
+        let record = confirmed(record).mutation.record;
         assert_eq!(record.title.as_deref(), Some("Second"));
         assert!(
             !record.body.contains("#+TITLE:"),

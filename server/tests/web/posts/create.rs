@@ -18,7 +18,7 @@ use crate::helpers::{
 };
 use storage::test_support::{Backend, backends, backends_matrix, confirmed_for};
 
-use super::fixtures::{list_drafts, login_and_env};
+use super::fixtures::{editor_snapshot, list_drafts, login_and_env};
 
 #[apply(backends)]
 #[tokio::test]
@@ -1044,15 +1044,9 @@ async fn create_org_header_merges_structured_metadata_and_stores_canonical_body(
     assert_eq!(record.summary.as_deref(), Some("Structured summary"));
     assert_eq!(record.body, "#+UNKNOWN: preserved\n\nBody\n");
     assert!(record.tags.is_empty());
-    let (status, body) = post_form(
-        app.clone(),
-        <web::posts::GetAudienceSelection as ServerFn>::PATH,
-        format!("post_id={}", created.post_id),
-        Some(&cookie),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "audience body: {body}");
-    let audience: common::visibility::AudienceSelection = serde_json::from_str(&body).unwrap();
+    let audience = editor_snapshot(app.clone(), created.post_id, &cookie)
+        .await
+        .audience;
     assert!(!audience.public);
     assert!(!audience.subscribers);
     assert!(audience.named.is_empty());
@@ -1189,15 +1183,9 @@ async fn create_org_header_named_audience_is_author_scoped_and_opaque(#[case] ba
     let (status, body) = create_post_json(app.clone(), post(owned), Some(&cookie)).await;
     assert_eq!(status, StatusCode::OK, "create body: {body}");
     let created = confirmed_created_post(&body);
-    let (status, body) = post_form(
-        app.clone(),
-        <web::posts::GetAudienceSelection as ServerFn>::PATH,
-        format!("post_id={}", created.post_id),
-        Some(&cookie),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "audience body: {body}");
-    let selection: common::visibility::AudienceSelection = serde_json::from_str(&body).unwrap();
+    let selection = editor_snapshot(app.clone(), created.post_id, &cookie)
+        .await
+        .audience;
     assert_eq!(selection.named, vec![owned]);
 
     let (foreign_status, foreign_body) =

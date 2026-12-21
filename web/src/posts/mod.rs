@@ -64,12 +64,13 @@ pub use parse::{DraftRowDisplay, draft_row_display, parse_permalink_route};
 // `component`, so without these the host build sees every one of them as `dead_code`.
 pub use page_state::{
     AuthenticatedHistoryState, DraftListPaint, DraftListState, DraftLoadMoreClaim,
-    DraftLoadMorePaint, HistoryCollectionDisplay, HistoryDisplayRow, HistoryListState,
-    InitialAudienceState, ListingRoute, NamedAudienceState, ValidatedListingRoute,
-    authenticated_history_state, current_history_rows, load_authenticated_history, notify,
-    notify_create_settlement, notify_with_fallback, permalink_destination, public_destination,
-    publish_redirect, refetch_unpublished_post_if_needed, revision_collection_displays,
-    revision_history_rows, settle_listing_mutation, settle_unpublish_mutation, with_post_id,
+    DraftLoadMorePaint, EditSaveFeedback, HistoryCollectionDisplay, HistoryDisplayRow,
+    HistoryListState, InitialAudienceState, ListingRoute, NamedAudienceState,
+    ValidatedListingRoute, authenticated_history_state, current_history_rows, edit_save_feedback,
+    load_authenticated_history, notify, notify_create_settlement, notify_with_fallback,
+    permalink_destination, public_destination, publish_redirect,
+    refetch_unpublished_post_if_needed, revision_collection_displays, revision_history_rows,
+    settle_listing_mutation, settle_unpublish_mutation, with_post_id,
 };
 
 // Same reason again: the composer and editor state seams are consumed by the
@@ -108,15 +109,14 @@ pub use render::edit_post_url;
 // registrar keep the stable `crate::posts::…` paths despite living in `api.rs`.
 pub use api::{
     AuthoredPostSnapshot, ClassifiedSavedPost, Create, CreatePublication, CurrentPostHistory,
-    Delete, ExecuteManagementOperation, Get, GetAudienceSelection, GetDefaultAudienceSelection,
-    GetPostHistory, GetPreview, GetRevisionHistoryDetail, ListDrafts, ListHistory,
-    ListManagedPosts, ListScheduled, PostInputs, PostRevisionHistory, Publish,
-    ResolveManagementSelection, RevisionHistoryCursor, RevisionHistoryMetadata,
-    RevisionHistoryPage, RevisionLifecycle, SavedPost, Unpublish, UnpublishedPost,
-    UnpublishedPostLabel, Update, create, delete, execute_management_operation, get,
-    get_audience_selection, get_default_audience_selection, get_post_history, get_preview,
-    get_revision_history_detail, list_drafts, list_history, list_managed_posts, list_scheduled,
-    publish, resolve_management_selection, unpublish, update,
+    Delete, ExecuteManagementOperation, Get, GetDefaultAudienceSelection, GetPostHistory,
+    GetPreview, GetRevisionHistoryDetail, ListDrafts, ListHistory, ListManagedPosts, ListScheduled,
+    PostEditorSnapshot, PostInputs, PostRevisionHistory, Publish, ResolveManagementSelection,
+    RevisionHistoryCursor, RevisionHistoryMetadata, RevisionHistoryPage, RevisionLifecycle,
+    SavedPost, Unpublish, UnpublishedPost, UnpublishedPostLabel, Update, UpdatedPost, create,
+    delete, execute_management_operation, get, get_default_audience_selection, get_post_history,
+    get_preview, get_revision_history_detail, list_drafts, list_history, list_managed_posts,
+    list_scheduled, publish, resolve_management_selection, unpublish, update,
 };
 pub use manage::{
     BulkManageOperation, BulkManageResult, BulkSelectionTarget, ManageAudienceFilter,

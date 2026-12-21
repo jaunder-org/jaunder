@@ -11,15 +11,18 @@ use crate::media_ownership::ProvenLocalMediaRefs;
 use crate::posts::errors::{UpdatePostError, is_active_post_slug_conflict};
 use crate::posts::lifecycle::capture_complete_post_revision;
 use crate::posts::media::replace_post_media;
-use crate::posts::models::{PostMutation, RenderedHtml, RenderedPostTitle, UpdatePostInput};
+use crate::posts::models::{
+    PostMutation, PostUpdateMutation, RenderedHtml, RenderedPostTitle, UpdatePostInput,
+};
 use crate::posts::search::StoredPostSearchText;
 use crate::posts::store::PostDialect;
 use crate::posts::tags::apply_post_tag_diff;
 use crate::posts::update_decision::{
-    AudienceRow, LockedPost, MediaRefRow, PublishedAtChange, UpdateRejection, check_editable,
-    decide_post_update,
+    LockedPost, MediaRefRow, PublishedAtChange, UpdateRejection, check_editable, decide_post_update,
 };
-use crate::posts::visibility::replace_post_audiences;
+use crate::posts::visibility::{
+    AudienceRow, POST_AUDIENCE_ROWS_SQL, audience_targets_from_rows, replace_post_audiences,
+};
 use crate::sql::QueryStorageExt;
 use crate::write_scope::WriteTransaction;
 use common::ids::{AudienceId, PostId, RevisionId, TagId, UserId};
@@ -44,14 +47,15 @@ impl From<UpdateRejection> for UpdatePostError {
 }
 
 /// Updates an owner's Post inside the caller's write scope, writing only what
-/// the decision's plan names.
+/// the decision's plan names, and returns the post-write state and its content
+/// validator read under the same lock.
 pub(crate) async fn update_post<DB>(
     transaction: &mut WriteTransaction,
     post_id: PostId,
     editor_user_id: UserId,
     input: &UpdatePostInput,
     local_media: &ProvenLocalMediaRefs,
-) -> Result<PostMutation, UpdatePostError>
+) -> Result<PostUpdateMutation, UpdatePostError>
 where
     DB: PostDialect,
     (UserId, Option<UtcInstant>, Option<UtcInstant>): for<'r> FromRow<'r, DB::Row>,
@@ -98,13 +102,10 @@ where
         editor_user_id,
     )?;
     let previous = DB::fetch_lifecycle_post(connection, post_id).await?;
-    let audiences = query_as::<_, AudienceRow>(
-        "SELECT tk.name, pa.audience_id FROM post_audiences pa
-         JOIN target_kinds tk ON tk.kind_id = pa.target_kind_id WHERE pa.post_id = $1",
-    )
-    .bind_storage(post_id)
-    .fetch_all(&mut *connection)
-    .await?;
+    let audiences = query_as::<_, AudienceRow>(POST_AUDIENCE_ROWS_SQL)
+        .bind_storage(post_id)
+        .fetch_all(&mut *connection)
+        .await?;
     let media = query_as::<_, MediaRefRow>(
         "SELECT source, sha256, filename, reference_kind, reference_form FROM post_media
          WHERE post_id = $1 AND subject_kind = 'current' AND revision_id = 0",
@@ -119,12 +120,16 @@ where
     };
     let previous_has_public_audience = locked.has_public_audience();
     let Some(plan) = decide_post_update(&locked, input)? else {
-        return Ok(PostMutation {
-            record: previous.clone(),
-            previous,
-            previous_has_public_audience,
-            changed: false,
-        });
+        // Nothing is written, so the locked state is the post-write state.
+        return Ok(post_update_mutation(
+            PostMutation {
+                record: previous.clone(),
+                previous,
+                previous_has_public_audience,
+                changed: false,
+            },
+            &audiences,
+        ));
     };
 
     DB::lock_media_references(connection, &plan.media_locks).await?;
@@ -173,10 +178,29 @@ where
     replace_post_media::<DB>(connection, post_id, input.rendered.media()).await?;
     DB::materialize_proven_local_media(connection, editor_user_id, local_media).await?;
     let record = DB::fetch_lifecycle_post(connection, post_id).await?;
-    Ok(PostMutation {
-        record,
-        previous,
-        previous_has_public_audience,
-        changed: true,
-    })
+    let audiences = query_as::<_, AudienceRow>(POST_AUDIENCE_ROWS_SQL)
+        .bind_storage(post_id)
+        .fetch_all(&mut *connection)
+        .await?;
+    Ok(post_update_mutation(
+        PostMutation {
+            record,
+            previous,
+            previous_has_public_audience,
+            changed: true,
+        },
+        &audiences,
+    ))
+}
+
+/// Pairs the mutation evidence with its record's stored audiences and the
+/// validator the next under-lock check computes from the same rows.
+fn post_update_mutation(mutation: PostMutation, rows: &[AudienceRow]) -> PostUpdateMutation {
+    let audiences = audience_targets_from_rows(rows);
+    let content_etag = mutation.record.content_etag(&audiences);
+    PostUpdateMutation {
+        mutation,
+        audiences,
+        content_etag,
+    }
 }

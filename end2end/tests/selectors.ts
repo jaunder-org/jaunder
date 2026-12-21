@@ -10,6 +10,8 @@
 export const SEL = {
   /** Save-summary panel shown after a successful compose/publish. */
   saveSummary: ".j-save-summary",
+  /** The editor's "changed elsewhere — reload" outcome for a stale save (#2316). */
+  editSaveConflict: '[data-test="edit-save-conflict"]',
   /** Post-composer body textarea. */
   postBody: 'textarea[name="body"]',
   /** Post summary textarea (compose + edit). Keyed on `name` since #568 — the
