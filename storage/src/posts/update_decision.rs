@@ -9,8 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use common::etag;
-use common::ids::{AudienceId, UserId};
+use common::ids::UserId;
 use common::media::{
     ContentHash, Filename, MediaRef, MediaReference, MediaReferenceForm, MediaReferenceKind,
     MediaSource,
@@ -25,10 +24,7 @@ use crate::posts::media::media_lock_set;
 use crate::posts::models::{PostRecord, UpdatePostInput};
 use crate::posts::search::StoredPostSearchText;
 use crate::posts::tags::{PostTagDiff, post_tag_diff};
-use crate::posts::visibility::{audience_targets_from_rows, audiences_are_equal};
-
-/// One stored audience row: its target kind and, for a named audience, its id.
-pub(crate) type AudienceRow = (TargetKind, Option<AudienceId>);
+use crate::posts::visibility::{AudienceRow, audience_targets_from_rows, audiences_are_equal};
 
 /// One stored current-subject media reference row.
 pub(crate) type MediaRefRow = (
@@ -235,6 +231,7 @@ mod tests {
     use crate::posts::models::PostBookkeepingExpectation;
     use crate::posts::tags::PostTag;
     use crate::test_support::media_url_for;
+    use common::etag;
     use common::ids::{PostId, TagId};
     use common::post_update::PublicationIntent;
     use common::render::PostFormat;
@@ -242,7 +239,6 @@ mod tests {
         parse_post_body, parse_post_summary, parse_post_title, parse_slug, parse_tag_label,
         parse_username, parse_utc_instant,
     };
-    use host::etag;
     use host::render::{PostRenderOutput, render_post_scoped};
 
     const POST: i64 = 7;

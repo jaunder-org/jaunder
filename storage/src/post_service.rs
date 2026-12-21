@@ -1137,8 +1137,8 @@ mod tests {
     use super::*;
     use crate::MediaRecord;
     use crate::test_support::{
-        Backend, SeedUser, backends, confirmed, fixture_post_media_ownership, media_ref_for,
-        media_url_for, seed_media, seed_users,
+        Backend, SeedRawPost, SeedUser, backends, confirmed, fixture_post_media_ownership,
+        media_ref_for, media_url_for, seed_media, seed_users,
     };
     #[cfg(feature = "test-utils")]
     use crate::test_support::{SeedPost, mock_write_scope};
@@ -2925,7 +2925,7 @@ mod tests {
             .seed(Arc::clone(&env.users()), env.write_scope().clone())
             .await
             .user_id;
-        let draft = crate::test_support::SeedRawPost::new(user_id)
+        let draft = SeedRawPost::new(user_id)
             .draft()
             .seed(Arc::clone(&env.posts()), env.write_scope().clone())
             .await;

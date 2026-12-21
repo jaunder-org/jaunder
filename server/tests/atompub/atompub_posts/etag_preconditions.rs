@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::{
     body::Body,
     http::{Method, StatusCode, header},
@@ -412,8 +414,8 @@ async fn put_response_etag_is_the_written_states_validator(#[case] backend: Back
     let env = backend.setup().await;
     let base = &env.base;
     let session = create_user_and_session(
-        std::sync::Arc::clone(&env.users()),
-        std::sync::Arc::clone(&env.sessions()),
+        Arc::clone(&env.users()),
+        Arc::clone(&env.sessions()),
         env.write_scope(),
     )
     .await;

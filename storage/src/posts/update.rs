@@ -18,11 +18,10 @@ use crate::posts::search::StoredPostSearchText;
 use crate::posts::store::PostDialect;
 use crate::posts::tags::apply_post_tag_diff;
 use crate::posts::update_decision::{
-    AudienceRow, LockedPost, MediaRefRow, PublishedAtChange, UpdateRejection, check_editable,
-    decide_post_update,
+    LockedPost, MediaRefRow, PublishedAtChange, UpdateRejection, check_editable, decide_post_update,
 };
 use crate::posts::visibility::{
-    POST_AUDIENCE_ROWS_SQL, audience_targets_from_rows, replace_post_audiences,
+    AudienceRow, POST_AUDIENCE_ROWS_SQL, audience_targets_from_rows, replace_post_audiences,
 };
 use crate::sql::QueryStorageExt;
 use crate::write_scope::WriteTransaction;

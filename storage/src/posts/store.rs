@@ -1372,11 +1372,10 @@ where
     async fn get_post_audiences(&self, post_id: PostId) -> Result<Vec<AudienceTarget>> {
         // Owner-only: no viewer resolution. `ORDER BY` makes the result
         // deterministic so callers can compare vecs directly.
-        let rows: Vec<(TargetKind, Option<AudienceId>)> =
-            sqlx::query_as(visibility::POST_AUDIENCE_ROWS_SQL)
-                .bind_storage(post_id)
-                .fetch_all(&self.pool)
-                .await?;
+        let rows: Vec<visibility::AudienceRow> = sqlx::query_as(visibility::POST_AUDIENCE_ROWS_SQL)
+            .bind_storage(post_id)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(visibility::audience_targets_from_rows(&rows))
     }
 
