@@ -3,10 +3,13 @@ use std::sync::Arc;
 use axum::{Router, http::StatusCode};
 use common::ids::PostId;
 use common::tag::MAX_TAGS_PER_POST;
-use common::test_support::{parse_post_body, parse_slug, parse_tag_label};
+use common::test_support::{
+    parse_etag, parse_post_body, parse_slug, parse_tag_label, parse_utc_instant,
+};
+use common::visibility::{AudienceSelection, AudienceTarget, ViewerIdentity};
 use server_fn::ServerFn;
 use storage::PostFormat;
-use web::posts::{PostInputs, SavedPost};
+use web::posts::{PostInputs, SavedPost, UpdatedPost};
 
 use rstest::*;
 use rstest_reuse::*;
@@ -14,12 +17,13 @@ use rstest_reuse::*;
 use crate::helpers::{
     confirmed_created_post, confirmed_mutation, create_post_json, create_user_and_session,
     make_app, post_form, post_json, set_public_default_audience, update_post_json,
+    update_post_json_with_etag,
 };
 use storage::test_support::{Backend, backends, backends_matrix};
 
 use super::fixtures::{
-    get_post_form, list_drafts, list_local_timeline, list_user_posts, login_and_env,
-    publish_post_form,
+    editor_snapshot, get_post_form, list_drafts, list_local_timeline, list_user_posts,
+    login_and_env, publish_post_form,
 };
 
 async fn unpublish_post_form(
@@ -1654,18 +1658,7 @@ async fn update_org_current_sync_succeeds_and_stale_sync_preserves_post(#[case] 
         .get_post_audiences(before.post_id)
         .await
         .expect("read current audiences");
-    let current_etag = host::etag::PostContentEtag {
-        timezone: &before.timezone,
-        title: before.title.as_ref(),
-        slug: &before.slug,
-        body: &before.body,
-        format: before.format,
-        summary: before.summary.as_ref(),
-        tags: before.tags.iter().map(|tag| &tag.tag_display).collect(),
-        audiences: before_audiences,
-        draft: before.published_at.is_none(),
-    }
-    .etag();
+    let current_etag = before.content_etag(&before_audiences);
     let (status, body) = update_post_json(app.clone(), created.post_id,
     PostInputs {
         publish: Some(false),
@@ -1727,4 +1720,294 @@ async fn update_org_current_sync_succeeds_and_stale_sync_preserves_post(#[case] 
             .map(|tag| (&tag.tag_slug, &tag.tag_display))
             .collect::<Vec<_>>()
     );
+}
+
+// ── Editor content etag (#2316) ───────────────────────────────
+
+/// Creates a Markdown Post through the web create endpoint and returns its id.
+async fn create_web_post(app: Router, post: PostInputs, cookie: &str) -> PostId {
+    let (status, body) = create_post_json(app, post, Some(cookie)).await;
+    assert_eq!(status, StatusCode::OK, "create body: {body}");
+    confirmed_created_post(&body).post_id
+}
+
+fn markdown_draft(body: &str) -> PostInputs {
+    PostInputs {
+        publish: Some(false),
+        ..PostInputs::new(parse_post_body(body), PostFormat::Markdown)
+    }
+}
+
+#[apply(backends)]
+#[tokio::test]
+async fn web_update_guarded_by_the_loaded_content_etag(#[case] backend: Backend) {
+    let env = backend.setup().await;
+    let app = make_app!(&env, &env.base);
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let cookie = session.cookie();
+    let post_id = create_web_post(app.clone(), markdown_draft("original"), &cookie).await;
+    let loaded = editor_snapshot(app.clone(), post_id, &cookie)
+        .await
+        .content_etag;
+
+    let (status, body) = update_post_json_with_etag(
+        app.clone(),
+        post_id,
+        markdown_draft("first save"),
+        Some(loaded.clone()),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "current-etag update: {body}");
+    let saved = confirmed_mutation::<UpdatedPost>(&body);
+    assert_ne!(saved.content_etag, loaded);
+    assert_eq!(
+        editor_snapshot(app.clone(), post_id, &cookie)
+            .await
+            .content_etag,
+        saved.content_etag,
+        "the returned etag is the one the editor would load next"
+    );
+
+    let viewer = ViewerIdentity::local(session.user_id);
+    let before_stale = env
+        .posts()
+        .get_post_by_id(post_id, &viewer)
+        .await
+        .unwrap()
+        .unwrap();
+    let revisions = env.count_post_revisions(post_id).await.unwrap();
+    let (status, body) = update_post_json_with_etag(
+        app.clone(),
+        post_id,
+        markdown_draft("stale save"),
+        Some(loaded),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "stale-etag update: {body}");
+    let after_stale = env
+        .posts()
+        .get_post_by_id(post_id, &viewer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_stale.body, before_stale.body);
+    assert_eq!(after_stale.updated_at, before_stale.updated_at);
+    assert_eq!(env.count_post_revisions(post_id).await.unwrap(), revisions);
+
+    let (status, body) = update_post_json_with_etag(
+        app.clone(),
+        post_id,
+        markdown_draft("second save"),
+        Some(saved.content_etag),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "returned-etag update: {body}");
+}
+
+#[apply(backends)]
+#[tokio::test]
+async fn web_org_update_whose_marker_and_etag_disagree_writes_nothing(#[case] backend: Backend) {
+    let env = backend.setup().await;
+    let app = make_app!(&env, &env.base);
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let cookie = session.cookie();
+    let post_id = create_web_post(
+        app.clone(),
+        PostInputs {
+            publish: Some(false),
+            ..PostInputs::new(parse_post_body("original"), PostFormat::Org)
+        },
+        &cookie,
+    )
+    .await;
+    let current = editor_snapshot(app.clone(), post_id, &cookie)
+        .await
+        .content_etag;
+    let viewer = ViewerIdentity::local(session.user_id);
+    let before = env
+        .posts()
+        .get_post_by_id(post_id, &viewer)
+        .await
+        .unwrap()
+        .unwrap();
+    let revisions = env.count_post_revisions(post_id).await.unwrap();
+
+    // The marker names the current state; the request etag names another.
+    let (status, body) = update_post_json_with_etag(
+        app.clone(),
+        post_id,
+        PostInputs {
+            publish: Some(false),
+            ..PostInputs::new(
+                parse_post_body(&format!(
+                    "#+TITLE: Changed\n#+PROPERTY: JAUNDER_STATUS draft\n#+PROPERTY: JAUNDER_ID {post_id}\n#+PROPERTY: JAUNDER_SYNCED {current}\n\nChanged body"
+                )),
+                PostFormat::Org,
+            )
+        },
+        Some(parse_etag("\"sha256-another-state\"")),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "disagreeing update: {body}");
+    let after = env
+        .posts()
+        .get_post_by_id(post_id, &viewer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.body, before.body);
+    assert_eq!(after.title, before.title);
+    assert_eq!(env.count_post_revisions(post_id).await.unwrap(), revisions);
+}
+
+#[apply(backends)]
+#[tokio::test]
+async fn web_update_with_an_etag_loaded_before_an_audience_change_conflicts(
+    #[case] backend: Backend,
+) {
+    let env = backend.setup().await;
+    let app = make_app!(&env, &env.base);
+    let cookie = create_user_and_session(env.users(), env.sessions(), env.write_scope())
+        .await
+        .cookie();
+    let public = AudienceSelection {
+        public: true,
+        subscribers: false,
+        named: vec![],
+    };
+    let with_audience = |audience: &AudienceSelection| PostInputs {
+        audience: Some(audience.clone()),
+        ..markdown_draft("same body")
+    };
+    let post_id = create_web_post(app.clone(), with_audience(&public), &cookie).await;
+    let loaded = editor_snapshot(app.clone(), post_id, &cookie)
+        .await
+        .content_etag;
+
+    // Elsewhere, only the audiences change.
+    let subscribers = AudienceSelection {
+        public: false,
+        subscribers: true,
+        named: vec![],
+    };
+    let (status, body) = update_post_json(
+        app.clone(),
+        post_id,
+        with_audience(&subscribers),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "audience-only update: {body}");
+
+    let (status, body) = update_post_json_with_etag(
+        app.clone(),
+        post_id,
+        with_audience(&public),
+        Some(loaded),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "stale audience save: {body}");
+    assert_eq!(
+        env.posts().get_post_audiences(post_id).await.unwrap(),
+        vec![AudienceTarget::Subscribers]
+    );
+}
+
+#[apply(backends)]
+#[tokio::test]
+async fn web_update_with_an_etag_loaded_before_a_reschedule_conflicts(#[case] backend: Backend) {
+    let env = backend.setup().await;
+    set_public_default_audience(env.site_config(), env.write_scope())
+        .await
+        .unwrap();
+    let app = make_app!(&env, &env.base);
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let cookie = session.cookie();
+    let scheduled = |at| PostInputs {
+        publish: Some(true),
+        publish_at: Some(parse_utc_instant(at)),
+        ..PostInputs::new(parse_post_body("scheduled body"), PostFormat::Markdown)
+    };
+    let original = "2099-01-01T12:00:00Z";
+    let post_id = create_web_post(app.clone(), scheduled(original), &cookie).await;
+    let loaded = editor_snapshot(app.clone(), post_id, &cookie)
+        .await
+        .content_etag;
+
+    // Elsewhere, only the publication instant changes.
+    let rescheduled = "2099-02-01T12:00:00Z";
+    let (status, body) =
+        update_post_json(app.clone(), post_id, scheduled(rescheduled), Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK, "reschedule: {body}");
+
+    // The stale editor sends back the instant it loaded.
+    let (status, body) = update_post_json_with_etag(
+        app.clone(),
+        post_id,
+        scheduled(original),
+        Some(loaded),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "stale reschedule save: {body}"
+    );
+    let stored = env
+        .posts()
+        .get_post_by_id(post_id, &ViewerIdentity::local(session.user_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.published_at, Some(parse_utc_instant(rescheduled)));
+}
+
+// An omitted `content_etag` (an old open tab, a script) keeps the
+// unconditional last-writer-wins save.
+#[apply(backends)]
+#[tokio::test]
+async fn web_update_without_content_etag_overwrites_a_concurrent_change(#[case] backend: Backend) {
+    let env = backend.setup().await;
+    let app = make_app!(&env, &env.base);
+    let session = create_user_and_session(env.users(), env.sessions(), env.write_scope()).await;
+    let cookie = session.cookie();
+    let post_id = create_web_post(app.clone(), markdown_draft("original"), &cookie).await;
+    let (status, body) = update_post_json(
+        app.clone(),
+        post_id,
+        markdown_draft("concurrent"),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "concurrent update: {body}");
+
+    let payload = serde_json::json!({
+        "post_id": post_id,
+        "post": {
+            "body": "last writer",
+            "format": "markdown",
+            "publish": false,
+        }
+    });
+    let (status, body) = post_json(
+        app.clone(),
+        <web::posts::Update as ServerFn>::PATH,
+        payload,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "unconditional update: {body}");
+    let stored = env
+        .posts()
+        .get_post_by_id(post_id, &ViewerIdentity::local(session.user_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.body.as_ref(), "last writer\n");
 }

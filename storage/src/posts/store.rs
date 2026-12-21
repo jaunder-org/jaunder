@@ -31,7 +31,7 @@ use crate::posts::media::{
 use crate::posts::models::{
     CreatePostInput, CreatedPost, CurrentPostRevisionSummary, POST_RECORD_COLUMNS, PermalinkDate,
     PermalinkDateText, PostMutation, PostRecord, PostRevisionDetail, PostRevisionPage,
-    PostRevisionRecord, PostRevisionTag, UpdatePostInput,
+    PostRevisionRecord, PostRevisionTag, PostUpdateMutation, UpdatePostInput,
 };
 use crate::posts::public_presentation::{CONTENT_LICENSE_COLUMN, PublicPresentationPostRecord};
 use crate::posts::search::{PostMutationVersion, PostSearchBackfillCandidate};
@@ -341,7 +341,7 @@ pub trait PostStorage: Send + Sync {
         editor_user_id: UserId,
         input: &UpdatePostInput,
         local_media: &ProvenLocalMediaRefs,
-    ) -> Result<PostMutation, UpdatePostError>;
+    ) -> Result<PostUpdateMutation, UpdatePostError>;
 
     /// Publishes a draft through the owner-checked revision transaction,
     /// returning locked old/new mutation evidence. A post that is already
@@ -1372,22 +1372,12 @@ where
     async fn get_post_audiences(&self, post_id: PostId) -> Result<Vec<AudienceTarget>> {
         // Owner-only: no viewer resolution. `ORDER BY` makes the result
         // deterministic so callers can compare vecs directly.
-        let rows: Vec<(TargetKind, Option<AudienceId>)> = sqlx::query_as(
-            "SELECT tk.name, pa.audience_id \
-             FROM post_audiences pa \
-             JOIN target_kinds tk ON tk.kind_id = pa.target_kind_id \
-             WHERE pa.post_id = $1 \
-             ORDER BY tk.name, pa.audience_id",
-        )
-        .bind_storage(post_id)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(kind, audience_id)| {
-                visibility::audience_target_from_row(kind, audience_id)
-            })
-            .collect())
+        let rows: Vec<(TargetKind, Option<AudienceId>)> =
+            sqlx::query_as(visibility::POST_AUDIENCE_ROWS_SQL)
+                .bind_storage(post_id)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(visibility::audience_targets_from_rows(&rows))
     }
 
     #[tracing::instrument(
@@ -1778,7 +1768,7 @@ where
         editor_user_id: UserId,
         input: &UpdatePostInput,
         local_media: &ProvenLocalMediaRefs,
-    ) -> Result<PostMutation, UpdatePostError> {
+    ) -> Result<PostUpdateMutation, UpdatePostError> {
         update::update_post::<DB>(transaction, post_id, editor_user_id, input, local_media).await
     }
 
@@ -2721,7 +2711,7 @@ mod tests {
                             &ProvenLocalMediaRefs::default(),
                         )
                         .await
-                        .map(|mutation| mutation.record)
+                        .map(|update| update.mutation.record)
                 })
             })
             .await

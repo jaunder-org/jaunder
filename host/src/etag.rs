@@ -211,7 +211,9 @@ pub struct PostContentEtag<'a> {
     pub tags: Vec<&'a TagLabel>,
     #[serde(serialize_with = "serialize_canonical_audiences")]
     pub audiences: Vec<common::visibility::AudienceTarget>,
-    pub draft: bool,
+    /// The exact publication instant, absent for a draft, so a reschedule made
+    /// elsewhere invalidates a validator loaded before it (#2316).
+    pub published_at: Option<UtcInstant>,
 }
 
 impl PostContentEtag<'_> {
@@ -469,12 +471,34 @@ mod tests {
             summary: Some(&summary),
             tags: tags.iter().collect(),
             audiences: vec![],
-            draft: false,
+            published_at: Some(time(1)),
         };
         let first = content(&first_slug).etag();
         let second = content(&second_slug).etag();
 
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn post_content_etag_changes_with_the_publication_instant() {
+        let title = parse_post_title("Title");
+        let body = parse_post_body("Body");
+        let slug = parse_slug("scheduled");
+        let timezone = common::time::PublicationTimezone::utc();
+        let content = |published_at| PostContentEtag {
+            timezone: &timezone,
+            title: Some(&title),
+            slug: &slug,
+            body: &body,
+            format: PostFormat::Markdown,
+            summary: None,
+            tags: vec![],
+            audiences: vec![],
+            published_at,
+        };
+
+        assert_ne!(content(Some(time(1))).etag(), content(Some(time(2))).etag());
+        assert_ne!(content(None).etag(), content(Some(time(1))).etag());
     }
 
     #[test]

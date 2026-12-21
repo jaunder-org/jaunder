@@ -81,7 +81,6 @@ wire_contract! {
     web::posts::Delete => "posts" / "delete",
     web::posts::ExecuteManagementOperation => "posts" / "execute_management_operation",
     web::posts::Get => "posts" / "get",
-    web::posts::GetAudienceSelection => "posts" / "get_audience_selection",
     web::posts::GetDefaultAudienceSelection => "posts" / "get_default_audience_selection",
     web::posts::GetPreview => "posts" / "get_preview",
     web::posts::GetPostHistory => "posts" / "get_post_history",

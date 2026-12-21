@@ -1467,18 +1467,16 @@ test("late Default Audience load keeps the author's intervening choice", async (
   ).toContainText("Subscribers");
 });
 
-test("failed current audience load never shows a saveable Public editor", async ({
-  page,
-}) => {
+test("failed editor load never shows a saveable editor", async ({ page }) => {
   await signInAsNewUser(page);
   const saved = await createPostViaApi(page, {
-    body: "# Current audience failure\n\nMust remain unchanged",
+    body: "# Editor load failure\n\nMust remain unchanged",
     publish: false,
     audience: "private",
   });
   const editor = await page.context().newPage();
   try {
-    await failServerFn(editor, "posts/get_audience_selection");
+    await failServerFn(editor, "posts/get_preview");
     await goto(editor, `/posts/${saved.post_id}/edit`);
     await expect(editor.locator("main p.error")).toBeVisible();
     await expect(editor.locator(SEL.postBody)).toHaveCount(0);

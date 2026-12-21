@@ -1,6 +1,7 @@
 //! Public post records and persistence bridge values.
 
 use sqlx::{Decode, Result, Row, Type};
+use thiserror::Error;
 
 use crate::helpers::SerializedPostTags;
 use crate::posts::cursors::PostRevisionCursor;
@@ -22,6 +23,7 @@ use common::tag::{Tag, TagLabel};
 use common::time::{PublicationTimezone, UtcInstant};
 use common::username::Username;
 use common::visibility::AudienceTarget;
+use host::etag::PostContentEtag;
 use host::render::PostRenderOutput;
 
 /// ISO calendar text used by the permalink-date SQL comparison.
@@ -120,6 +122,28 @@ impl PostRecord {
             .date()
             .into();
         canonical_permalink_path(&self.author_username, date, &self.slug)
+    }
+
+    /// The Post's canonical content validator over this record and its stored
+    /// audience targets.
+    ///
+    /// Every ingress that issues or checks a `PostContentEtag` computes it here,
+    /// so the under-lock check, the `AtomPub` `ETag`, the editor load and the
+    /// update result cannot drift apart (#2316).
+    #[must_use]
+    pub fn content_etag(&self, audiences: &[AudienceTarget]) -> ETag {
+        PostContentEtag {
+            timezone: &self.timezone,
+            title: self.title.as_ref(),
+            slug: &self.slug,
+            body: &self.body,
+            format: self.format,
+            summary: self.summary.as_ref(),
+            tags: self.tags.iter().map(|tag| &tag.tag_display).collect(),
+            audiences: audiences.to_vec(),
+            published_at: self.published_at,
+        }
+        .etag()
     }
 }
 
@@ -318,6 +342,37 @@ pub struct PostBookkeepingExpectation {
     pub content_etag: Option<ETag>,
 }
 
+/// An ingress's content validator disagreed with the one already expected for
+/// the same update.
+#[derive(Debug, Error)]
+#[error("the request's content validators disagree")]
+pub struct ConflictingContentEtag;
+
+impl PostBookkeepingExpectation {
+    /// Installs an ingress's content validator (an `If-Match`, an editor's loaded
+    /// etag) beside any Org `JAUNDER_SYNCED` marker already expected.
+    ///
+    /// Both name the state the client last saw, so they must agree: a
+    /// disagreement means one of them is stale, and is refused rather than
+    /// letting either silently win.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConflictingContentEtag`] when a different validator is already
+    /// expected; the expectation is left unchanged.
+    pub fn expect_content_etag(&mut self, etag: ETag) -> Result<(), ConflictingContentEtag> {
+        if self
+            .content_etag
+            .as_ref()
+            .is_some_and(|present| present != &etag)
+        {
+            return Err(ConflictingContentEtag);
+        }
+        self.content_etag = Some(etag);
+        Ok(())
+    }
+}
+
 /// Converts normalized Org bookkeeping into the persistence checks that must run
 /// inside the post write transaction.
 impl From<common::org::OrgBookkeeping> for PostBookkeepingExpectation {
@@ -352,6 +407,22 @@ pub struct PostMutation {
     pub previous_has_public_audience: bool,
     /// Whether the request changed durable Post state.
     pub changed: bool,
+}
+
+/// A Post update's mutation evidence plus the post-write state a client needs
+/// for its next conditional write.
+///
+/// The audiences and validator are read under the same write lock as
+/// `mutation.record`, so `content_etag` is exactly what the next under-lock
+/// check computes. A read after commit could return a later writer's
+/// validator and let a stale save through (#2316).
+#[derive(Clone, Debug)]
+pub struct PostUpdateMutation {
+    pub mutation: PostMutation,
+    /// Stored audience targets after the update.
+    pub audiences: Vec<AudienceTarget>,
+    /// Content validator of `mutation.record` with `audiences`.
+    pub content_etag: ETag,
 }
 
 /// Input for creating a new post.
@@ -448,14 +519,17 @@ impl UpdatePostInput {
 mod tests {
     use super::{PostRecord, PublishUpdate, validate_rendered_title_presence};
     use crate::ProvenLocalMediaRefs;
+    use crate::posts::tags::PostTag;
     use crate::test_support::{Backend, SeedRawPost, SeedUser, backends, confirmed};
-    use common::ids::{PostId, UserId};
+    use common::ids::{AudienceId, PostId, TagId, UserId};
     use common::org::PublicationState;
     use common::render::PostFormat;
     use common::test_support::{
-        parse_post_body, parse_post_title, parse_slug, parse_username, parse_utc_instant,
-        rendered_html,
+        parse_post_body, parse_post_summary, parse_post_title, parse_slug, parse_tag_label,
+        parse_username, parse_utc_instant, rendered_html, rendered_post_title,
     };
+    use common::time::PublicationTimezone;
+    use common::visibility::AudienceTarget;
     use rstest::*;
     use rstest_reuse::*;
 
@@ -526,7 +600,7 @@ mod tests {
                 })
                 .await
                 .unwrap();
-            let mutation = confirmed(outcome);
+            let mutation = confirmed(outcome).mutation;
             assert_eq!(mutation.changed, changed);
             assert_eq!(mutation.record.timezone.as_ref(), "Europe/London");
             assert_eq!(mutation.record.published_at, old.published_at);
@@ -757,5 +831,133 @@ mod tests {
         };
 
         assert_eq!(post.permalink().as_ref(), "/~author/2026/04/12/hello-world");
+    }
+
+    fn mk_tag(post_id: PostId, tag_id: TagId, slug: &str, display: &str) -> PostTag {
+        PostTag {
+            post_id,
+            tag_id,
+            tag_slug: slug.parse().unwrap(),
+            tag_display: parse_tag_label(display),
+        }
+    }
+
+    fn etag_post() -> PostRecord {
+        let t = parse_utc_instant("1970-01-12T13:46:40Z");
+        PostRecord {
+            timezone: PublicationTimezone::utc(),
+            author_display_name: None,
+            post_id: PostId::from(1),
+            user_id: UserId::from(1),
+            author_username: parse_username("alice"),
+            title: Some(parse_post_title("Title")),
+            rendered_title: Some(rendered_post_title("Title")),
+            slug: parse_slug("my-post"),
+            body: parse_post_body("Body text."),
+            format: PostFormat::Org,
+            rendered_html: rendered_html("<p>Body text.</p>"),
+            created_at: t,
+            updated_at: t,
+            published_at: Some(t),
+            deleted_at: None,
+            summary: Some(parse_post_summary("Summary")),
+            tags: vec![
+                mk_tag(PostId::from(1), TagId::from(1), "rust", "Rust"),
+                mk_tag(PostId::from(1), TagId::from(2), "emacs", "Emacs"),
+            ],
+        }
+    }
+
+    #[test]
+    fn content_etag_is_quoted_sha256() {
+        let e = etag_post().content_etag(&[]);
+        let hex = e
+            .strip_prefix("\"sha256-")
+            .and_then(|s| s.strip_suffix('"'))
+            .expect("etag is a quoted sha256- token");
+        assert_eq!(hex.len(), 64);
+        assert!(
+            hex.chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        );
+    }
+
+    #[test]
+    fn content_etag_is_deterministic() {
+        assert_eq!(etag_post().content_etag(&[]), etag_post().content_etag(&[]));
+    }
+
+    #[test]
+    fn content_etag_changes_with_audience_but_not_audience_order() {
+        let post = etag_post();
+        let union = [
+            AudienceTarget::Subscribers,
+            AudienceTarget::Named(AudienceId::from(7)),
+            AudienceTarget::Public,
+        ];
+        let reordered = [
+            AudienceTarget::Public,
+            AudienceTarget::Subscribers,
+            AudienceTarget::Named(AudienceId::from(7)),
+        ];
+
+        assert_ne!(
+            post.content_etag(&[]),
+            post.content_etag(&[AudienceTarget::Public])
+        );
+        assert_eq!(
+            post.content_etag(&[]),
+            post.content_etag(&[AudienceTarget::Private]),
+            "the empty stored target set uses the wire's canonical private projection",
+        );
+        assert_eq!(post.content_etag(&union), post.content_etag(&reordered));
+    }
+
+    #[test]
+    fn content_etag_ignores_noncanonical_identity_and_timestamps() {
+        // Nothing outside the canonical content fields moves the validator.
+        let e = etag_post().content_etag(&[]);
+        let later = parse_utc_instant("1970-04-15T04:00:00Z");
+        let mut p = etag_post();
+        p.post_id = PostId::from(999);
+        p.user_id = UserId::from(42);
+        p.created_at = later;
+        p.updated_at = later;
+        p.rendered_html = rendered_html("<p>totally different</p>");
+        p.tags = vec![
+            mk_tag(PostId::from(999), TagId::from(55), "rust", "Rust"),
+            mk_tag(PostId::from(999), TagId::from(56), "emacs", "Emacs"),
+        ];
+        assert_eq!(p.content_etag(&[]), e);
+    }
+
+    #[test]
+    fn content_etag_changes_on_each_content_field() {
+        let e = etag_post().content_etag(&[]);
+        let flip = |f: &dyn Fn(&mut PostRecord)| {
+            let mut p = etag_post();
+            f(&mut p);
+            p.content_etag(&[])
+        };
+        assert_ne!(flip(&|p| p.title = Some(parse_post_title("Other"))), e);
+        assert_ne!(flip(&|p| p.title = None), e);
+        assert_ne!(flip(&|p| p.slug = parse_slug("other-slug")), e);
+        assert_ne!(flip(&|p| p.body = parse_post_body("Different body.")), e);
+        assert_ne!(flip(&|p| p.summary = Some(parse_post_summary("Other"))), e);
+        assert_ne!(flip(&|p| p.summary = None), e);
+        assert_ne!(flip(&|p| p.format = PostFormat::Markdown), e);
+        assert_ne!(
+            flip(&|p| p.tags = vec![
+                mk_tag(PostId::from(1), TagId::from(1), "rust", "Rust"),
+                mk_tag(PostId::from(1), TagId::from(2), "lisp", "Lisp"),
+            ]),
+            e
+        );
+        assert_ne!(flip(&|p| p.published_at = None), e);
+        // A reschedule between two non-draft instants is a content change (#2316).
+        assert_ne!(
+            flip(&|p| p.published_at = Some(parse_utc_instant("1970-04-15T04:00:00Z"))),
+            e
+        );
     }
 }

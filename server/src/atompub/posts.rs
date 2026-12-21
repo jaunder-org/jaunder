@@ -24,7 +24,6 @@ use common::time::UtcInstant;
 use common::username::Username;
 use common::visibility::{AudienceTarget, ViewerIdentity};
 use host::atompub::{self, CollectionFeedTitle, Entry, FeedMeta};
-use host::etag;
 use host::metrics::{self, IdempotencyEvent};
 use storage::{
     AudienceStorage, CollectionCursor, InvalidAudienceTargets, MediaContentLocks,
@@ -119,23 +118,6 @@ impl PostServices {
     }
 }
 
-/// A strong, content-hash `ETag` for a post's mutable representation, including
-/// its complete stored audience target set.
-pub(crate) fn etag_for(post: &PostRecord, audiences: &[AudienceTarget]) -> ETag {
-    etag::PostContentEtag {
-        timezone: &post.timezone,
-        title: post.title.as_ref(),
-        slug: &post.slug,
-        body: &post.body,
-        format: post.format,
-        summary: post.summary.as_ref(),
-        tags: post.tags.iter().map(|tag| &tag.tag_display).collect(),
-        audiences: audiences.to_vec(),
-        draft: post.published_at.is_none(),
-    }
-    .etag()
-}
-
 /// Whether a request's `If-Match` precondition is satisfied for a post with ETAG.
 /// An absent (or non-UTF-8) header is unconditional; `*` matches any current
 /// representation; otherwise the value must equal ETAG. Shared by PUT and DELETE.
@@ -170,15 +152,9 @@ fn lock_http_precondition(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value != "*")
     {
-        let expected = etag_for(current, audiences);
-        if expectations
-            .content_etag
-            .as_ref()
-            .is_some_and(|value| value != &expected)
-        {
-            return Err(HandlerError::PreconditionFailed);
-        }
-        expectations.content_etag = Some(expected);
+        expectations
+            .expect_content_etag(current.content_etag(audiences))
+            .map_err(|_| HandlerError::PreconditionFailed)?;
     }
     Ok(())
 }
@@ -385,7 +361,7 @@ pub async fn collection_get(
     for post in &records {
         let audiences = posts.get_post_audiences(post.post_id).await?;
         let mut entry = mapping::post_to_entry_with_audiences(post, &audiences, &base)?;
-        atompub::set_j_member_etag(&mut entry, &etag_for(post, &audiences));
+        atompub::set_j_member_etag(&mut entry, &post.content_etag(&audiences));
         entries.push(entry);
     }
 
@@ -465,7 +441,7 @@ pub async fn member_get(
     Ok((
         [
             (header::CONTENT_TYPE, ENTRY_CONTENT_TYPE.to_string()),
-            (header::ETAG, etag_for(&post, &audiences).to_string()),
+            (header::ETAG, post.content_etag(&audiences).to_string()),
         ],
         xml,
     )
@@ -494,7 +470,7 @@ pub async fn member_delete(
     let audiences = posts.get_post_audiences(post.post_id).await?;
 
     // Conditional delete: honour `If-Match` against the content ETag, as `member_put` does.
-    if !if_match_satisfied(&headers, &etag_for(&post, &audiences)) {
+    if !if_match_satisfied(&headers, &post.content_etag(&audiences)) {
         return Err(HandlerError::PreconditionFailed);
     }
     let outcome = storage::soft_delete_post(
@@ -657,7 +633,7 @@ fn post_entry_response(
         [
             (header::CONTENT_TYPE, ENTRY_CONTENT_TYPE.to_string()),
             (header::LOCATION, location.to_string()),
-            (header::ETAG, etag_for(post, audiences).to_string()),
+            (header::ETAG, post.content_etag(audiences).to_string()),
         ],
         xml,
     )
@@ -693,7 +669,7 @@ pub async fn member_put(
     let current = owned_post(posts.as_ref(), &auth_user, &username, post_id).await?;
     let current_audiences = posts.get_post_audiences(post_id).await?;
 
-    if !if_match_satisfied(&headers, &etag_for(&current, &current_audiences)) {
+    if !if_match_satisfied(&headers, &current.content_etag(&current_audiences)) {
         return Err(HandlerError::PreconditionFailed);
     }
 
@@ -748,25 +724,24 @@ pub async fn member_put(
         },
     )
     .await?;
-    if let Err(status) = super::mutation::confirmed_or_accepted(update_outcome) {
-        return Ok(status.into_response());
-    }
-
-    let viewer = owner_viewer(&auth_user);
-    let post = posts
-        .get_post_by_id(post_id, &viewer)
-        .await?
-        .ok_or(HandlerError::Invariant)?;
+    // The reply describes the state this write left, captured under its lock:
+    // a read after commit could carry a later writer's validator, which the
+    // client's next `If-Match` would then wrongly satisfy (#2316).
+    let updated = match super::mutation::confirmed_or_accepted(update_outcome) {
+        Ok(updated) => updated,
+        Err(status) => return Ok(status.into_response()),
+    };
     let base = super::required_base_url(site_config).await?;
-    let audiences = posts.get_post_audiences(post_id).await?;
     let xml = atompub::entry_to_xml(&mapping::post_to_entry_with_audiences(
-        &post, &audiences, &base,
+        &updated.mutation.record,
+        &updated.audiences,
+        &base,
     )?)?;
     Ok((
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, ENTRY_CONTENT_TYPE.to_string()),
-            (header::ETAG, etag_for(&post, &audiences).to_string()),
+            (header::ETAG, updated.content_etag.to_string()),
         ],
         xml,
     )
@@ -774,23 +749,13 @@ pub async fn member_put(
 }
 
 #[cfg(test)]
-mod etag_tests {
+mod tests {
     use super::*;
-    use common::ids::{AudienceId, TagId, UserId};
-    use common::tag::{Tag, TagLabel};
+    use common::ids::UserId;
     use common::test_support::{
         parse_post_body, parse_post_summary, parse_post_title, parse_url, parse_utc_instant,
     };
-    use storage::{MockAudienceStorage, PostFormat, PostTag, PublishUpdate};
-
-    fn mk_tag(post_id: PostId, tag_id: TagId, slug: Tag, display: TagLabel) -> PostTag {
-        PostTag {
-            post_id,
-            tag_id,
-            tag_slug: slug,
-            tag_display: display,
-        }
-    }
+    use storage::{MockAudienceStorage, PostFormat, PublishUpdate};
 
     fn base_post() -> PostRecord {
         let t = parse_utc_instant("1970-01-12T13:46:40Z");
@@ -811,64 +776,8 @@ mod etag_tests {
             published_at: Some(t),
             deleted_at: None,
             summary: Some(parse_post_summary("Summary")),
-            tags: vec![
-                mk_tag(
-                    PostId::from(1),
-                    TagId::from(1),
-                    "rust".parse().unwrap(),
-                    "Rust".parse().unwrap(),
-                ),
-                mk_tag(
-                    PostId::from(1),
-                    TagId::from(2),
-                    "emacs".parse().unwrap(),
-                    "Emacs".parse().unwrap(),
-                ),
-            ],
+            tags: vec![],
         }
-    }
-
-    #[test]
-    fn etag_for_is_quoted_sha256() {
-        let e = etag_for(&base_post(), &[]);
-        let hex = e
-            .strip_prefix("\"sha256-")
-            .and_then(|s| s.strip_suffix('"'))
-            .expect("etag is a quoted sha256- token");
-        assert_eq!(hex.len(), 64);
-        assert!(
-            hex.chars()
-                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
-        );
-    }
-
-    #[test]
-    fn etag_for_is_deterministic() {
-        assert_eq!(etag_for(&base_post(), &[]), etag_for(&base_post(), &[]));
-    }
-
-    #[test]
-    fn etag_for_changes_with_audience_but_not_audience_order() {
-        let post = base_post();
-        let public = vec![AudienceTarget::Public];
-        let union = vec![
-            AudienceTarget::Subscribers,
-            AudienceTarget::Named(AudienceId::from(7)),
-            AudienceTarget::Public,
-        ];
-        let reordered = vec![
-            AudienceTarget::Public,
-            AudienceTarget::Subscribers,
-            AudienceTarget::Named(AudienceId::from(7)),
-        ];
-
-        assert_ne!(etag_for(&post, &[]), etag_for(&post, &public));
-        assert_eq!(
-            etag_for(&post, &[]),
-            etag_for(&post, &[AudienceTarget::Private]),
-            "the empty stored target set uses the wire's canonical private projection",
-        );
-        assert_eq!(etag_for(&post, &union), etag_for(&post, &reordered));
     }
 
     #[test]
@@ -886,73 +795,6 @@ mod etag_tests {
         assert!(matches!(result, Err(HandlerError::Internal(_))));
     }
 
-    #[test]
-    fn etag_for_ignores_noncanonical_identity_and_timestamps() {
-        // AC2/AC5: nothing outside the canonical content fields moves the ETag —
-        // including a published_at whose *value* advances while staying Some.
-        let e = etag_for(&base_post(), &[]);
-        let later = parse_utc_instant("1970-04-15T04:00:00Z");
-        let mut p = base_post();
-        p.post_id = PostId::from(999);
-        p.user_id = UserId::from(42);
-        p.created_at = later;
-        p.updated_at = later;
-        p.published_at = Some(later);
-        p.rendered_html = common::test_support::rendered_html("<p>totally different</p>");
-        p.tags = vec![
-            mk_tag(
-                PostId::from(999),
-                TagId::from(55),
-                "rust".parse().unwrap(),
-                "Rust".parse().unwrap(),
-            ),
-            mk_tag(
-                PostId::from(999),
-                TagId::from(56),
-                "emacs".parse().unwrap(),
-                "Emacs".parse().unwrap(),
-            ),
-        ];
-        assert_eq!(etag_for(&p, &[]), e);
-    }
-
-    #[test]
-    fn etag_for_changes_on_each_content_field() {
-        let e = etag_for(&base_post(), &[]);
-        let flip = |f: &dyn Fn(&mut PostRecord)| {
-            let mut p = base_post();
-            f(&mut p);
-            etag_for(&p, &[])
-        };
-        assert_ne!(flip(&|p| p.title = Some(parse_post_title("Other"))), e); // title value
-        assert_ne!(flip(&|p| p.title = None), e); // title present->absent
-        assert_ne!(
-            flip(&|p| p.slug = "other-slug".parse().expect("parse slug")),
-            e
-        ); // canonical slug
-        assert_ne!(flip(&|p| p.body = parse_post_body("Different body.")), e); // body
-        assert_ne!(flip(&|p| p.summary = Some(parse_post_summary("Other"))), e); // summary value
-        assert_ne!(flip(&|p| p.summary = None), e); // summary present->absent
-        assert_ne!(flip(&|p| p.format = PostFormat::Markdown), e); // format
-        assert_ne!(
-            flip(&|p| p.tags = vec![
-                mk_tag(
-                    PostId::from(1),
-                    TagId::from(1),
-                    "rust".parse().unwrap(),
-                    "Rust".parse().unwrap()
-                ),
-                mk_tag(
-                    PostId::from(1),
-                    TagId::from(2),
-                    "lisp".parse().unwrap(),
-                    "Lisp".parse().unwrap()
-                ),
-            ]),
-            e
-        ); // tag display set
-        assert_ne!(flip(&|p| p.published_at = None), e); // draft flip
-    }
     fn org_fields(body: &str) -> PostFields {
         PostFields {
             timezone: None,

@@ -108,15 +108,14 @@ pub use render::edit_post_url;
 // registrar keep the stable `crate::posts::…` paths despite living in `api.rs`.
 pub use api::{
     AuthoredPostSnapshot, ClassifiedSavedPost, Create, CreatePublication, CurrentPostHistory,
-    Delete, ExecuteManagementOperation, Get, GetAudienceSelection, GetDefaultAudienceSelection,
-    GetPostHistory, GetPreview, GetRevisionHistoryDetail, ListDrafts, ListHistory,
-    ListManagedPosts, ListScheduled, PostInputs, PostRevisionHistory, Publish,
-    ResolveManagementSelection, RevisionHistoryCursor, RevisionHistoryMetadata,
-    RevisionHistoryPage, RevisionLifecycle, SavedPost, Unpublish, UnpublishedPost,
-    UnpublishedPostLabel, Update, create, delete, execute_management_operation, get,
-    get_audience_selection, get_default_audience_selection, get_post_history, get_preview,
-    get_revision_history_detail, list_drafts, list_history, list_managed_posts, list_scheduled,
-    publish, resolve_management_selection, unpublish, update,
+    Delete, ExecuteManagementOperation, Get, GetDefaultAudienceSelection, GetPostHistory,
+    GetPreview, GetRevisionHistoryDetail, ListDrafts, ListHistory, ListManagedPosts, ListScheduled,
+    PostEditorSnapshot, PostInputs, PostRevisionHistory, Publish, ResolveManagementSelection,
+    RevisionHistoryCursor, RevisionHistoryMetadata, RevisionHistoryPage, RevisionLifecycle,
+    SavedPost, Unpublish, UnpublishedPost, UnpublishedPostLabel, Update, UpdatedPost, create,
+    delete, execute_management_operation, get, get_default_audience_selection, get_post_history,
+    get_preview, get_revision_history_detail, list_drafts, list_history, list_managed_posts,
+    list_scheduled, publish, resolve_management_selection, unpublish, update,
 };
 pub use manage::{
     BulkManageOperation, BulkManageResult, BulkSelectionTarget, ManageAudienceFilter,

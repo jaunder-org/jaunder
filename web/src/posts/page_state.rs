@@ -50,7 +50,7 @@ use crate::timeline;
 
 use crate::posts::{
     ClassifiedSavedPost, CurrentPostHistory, RevisionHistoryCursor, RevisionHistoryMetadata,
-    RevisionHistoryPage, RevisionLifecycle, SavedPost, UnpublishedPost,
+    RevisionHistoryPage, RevisionLifecycle, SavedPost, UnpublishedPost, UpdatedPost,
 };
 
 /// Whether a new Post's site Default Audience has resolved without erasing edits.
@@ -463,9 +463,9 @@ pub fn notify_create_settlement(
 /// `&str` by deref — unwrapping it here would trade the type for an allocation.
 #[must_use]
 pub fn publish_redirect<E>(
-    settled: Option<Result<MutationOutcome<SavedPost>, E>>,
+    settled: Option<Result<MutationOutcome<UpdatedPost>, E>>,
 ) -> Option<Result<RootRelativeUrl, E>> {
-    let MutationOutcome::Confirmed(updated) = settled?.ok()? else {
+    let MutationOutcome::Confirmed(UpdatedPost { post: updated, .. }) = settled?.ok()? else {
         return None;
     };
     updated
@@ -1026,8 +1026,8 @@ mod tests {
     use super::*;
     use common::ids::PostId;
     use common::test_support::{
-        parse_post_body, parse_root_relative_url, parse_slug, parse_tag, parse_tag_label,
-        parse_username, parse_utc_instant,
+        parse_etag, parse_post_body, parse_root_relative_url, parse_slug, parse_tag,
+        parse_tag_label, parse_username, parse_utc_instant,
     };
     use common::theme::Theme;
     use common::time::UtcInstant;
@@ -1386,6 +1386,12 @@ mod tests {
             permalink: parse_root_relative_url("/~alice/2026/01/02/hello"),
         }
     }
+    fn updated_post(published_at: Option<UtcInstant>) -> UpdatedPost {
+        UpdatedPost {
+            post: saved_post(published_at),
+            content_etag: parse_etag("\"sha256-updated\""),
+        }
+    }
     fn created_post(published_at: Option<UtcInstant>) -> ClassifiedSavedPost {
         ClassifiedSavedPost {
             post: saved_post(published_at),
@@ -1436,7 +1442,7 @@ mod tests {
 
     #[test]
     fn a_published_update_redirects_to_its_typed_permalink() {
-        let outcome = MutationOutcome::Confirmed(saved_post(Some(
+        let outcome = MutationOutcome::Confirmed(updated_post(Some(
             "2026-01-02T00:00:00Z".parse().expect("a real instant"),
         )));
         assert_eq!(
@@ -1449,7 +1455,7 @@ mod tests {
     fn a_still_unpublished_update_stays_put() {
         // The editor must not navigate away when the author saved a draft — the
         // invariant the `published_at.is_some()` gate exists to keep.
-        let outcome = MutationOutcome::Confirmed(saved_post(None));
+        let outcome = MutationOutcome::Confirmed(updated_post(None));
         assert_eq!(publish_redirect::<WebError>(Some(Ok(outcome))), None);
     }
 
@@ -1462,7 +1468,7 @@ mod tests {
         );
         assert_eq!(
             publish_redirect::<WebError>(Some(Ok(MutationOutcome::CommitIndeterminate(
-                saved_post(Some(
+                updated_post(Some(
                     "2026-01-02T00:00:00Z".parse().expect("a real instant"),
                 )),
             )))),

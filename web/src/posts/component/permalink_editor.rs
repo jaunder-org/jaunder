@@ -7,6 +7,7 @@ use crate::forms::Field;
 use crate::posts;
 use crate::posts::{
     ComposeState, EditPublicationState, NamedAudienceState, PublicationIntent, SavedPost,
+    UpdatedPost,
 };
 use crate::taglist::TagCtx;
 use crate::topbar::Topbar;
@@ -252,7 +253,7 @@ pub fn EditPostPage() -> impl IntoView {
     // reactive wiring from the server action settlement.
     support::on_settled(
         move || update_post_action.value().get(),
-        move |settlement: Result<MutationOutcome<SavedPost>, WebError>| {
+        move |settlement: Result<MutationOutcome<UpdatedPost>, WebError>| {
             lifecycle.adopt_settlement(&settlement);
         },
     );
@@ -269,11 +270,6 @@ pub fn EditPostPage() -> impl IntoView {
     };
     let post = Resource::new(post_id_param, |post_id| {
         posts::with_post_id(post_id, posts::get_preview)
-    });
-    // Await the complete selection alongside the Post. A failed audience fetch
-    // must not render an editor seeded with the Public placeholder.
-    let current_audience = Resource::new(post_id_param, |post_id| {
-        posts::with_post_id(post_id, posts::get_audience_selection)
     });
 
     view! {
@@ -293,12 +289,7 @@ pub fn EditPostPage() -> impl IntoView {
                             loaded_publication,
                             state.publish_at,
                         );
-                        match current_audience.await {
-                            Ok(selection) => state.audience.set(selection),
-                            Err(err) => {
-                                return view! { <p class="error">{err.to_string()}</p> }.into_any();
-                            }
-                        }
+                        state.audience.set(fetched.audience.clone());
                         let post_id = fetched.post.post.post_id;
                         let timezone = fetched.post.post.timezone.clone();
                         // The slug is not part of the bundle (the compact shape has
@@ -384,7 +375,11 @@ fn EditPostForm(
                     let mut post = state.inputs(body, publication, slug_field.parsed());
                     post.timezone =
                         Some(expect_context::<posts::EditingTimezoneNotice>().capture());
-                    action.dispatch(posts::Update { post_id, post });
+                    action.dispatch(posts::Update {
+                        post_id,
+                        post,
+                        content_etag: None,
+                    });
                 }
             }),
         );
@@ -502,8 +497,10 @@ fn EditSaveOutcome(action: ServerAction<posts::Update>) -> impl IntoView {
             action
                 .value()
                 .get()
-                .map(|result: Result<MutationOutcome<SavedPost>, WebError>| match result {
-                    Ok(MutationOutcome::Confirmed(updated)) if updated.published_at.is_none() => {
+                .map(|result: Result<MutationOutcome<UpdatedPost>, WebError>| match result {
+                    Ok(
+                        MutationOutcome::Confirmed(UpdatedPost { post: updated, .. }),
+                    ) if updated.published_at.is_none() => {
                         let slug_value = updated.slug.to_string();
                         let slug_for_attr = slug_value.clone();
                         view! {

@@ -4,7 +4,7 @@ use common::time::{self, UtcInstant};
 use leptos::prelude::*;
 use thiserror::Error;
 
-use super::api::SavedPost;
+use super::api::UpdatedPost;
 use super::compose_state::{self, PublicationIntent};
 use crate::forms::Field;
 
@@ -103,9 +103,9 @@ impl EditLifecycleState {
         }
     }
 
-    pub fn adopt_settlement<E>(&self, settlement: &Result<MutationOutcome<SavedPost>, E>) {
+    pub fn adopt_settlement<E>(&self, settlement: &Result<MutationOutcome<UpdatedPost>, E>) {
         if let Ok(MutationOutcome::Confirmed(saved)) = settlement {
-            self.confirmed_draft.set(saved.published_at.is_none());
+            self.confirmed_draft.set(saved.post.published_at.is_none());
         }
     }
 
@@ -279,21 +279,26 @@ fn published_submit_gate(
 mod tests {
     use super::*;
     use crate::forms::Field;
+    use crate::posts::SavedPost;
     use crate::posts::compose_state::PublicationIntent;
     use common::post_body::PostBody;
+    use common::test_support::parse_etag;
     use common::time::UtcInstant;
 
     fn instant(value: &str) -> UtcInstant {
         value.parse().unwrap()
     }
 
-    fn saved(published_at: Option<UtcInstant>) -> SavedPost {
-        SavedPost {
-            timezone: common::time::PublicationTimezone::utc(),
-            post_id: 1_i64.into(),
-            slug: "post".parse().unwrap(),
-            published_at,
-            permalink: "/~alice/2026/01/01/post".parse().unwrap(),
+    fn saved(published_at: Option<UtcInstant>) -> UpdatedPost {
+        UpdatedPost {
+            post: SavedPost {
+                timezone: common::time::PublicationTimezone::utc(),
+                post_id: 1_i64.into(),
+                slug: "post".parse().unwrap(),
+                published_at,
+                permalink: "/~alice/2026/01/01/post".parse().unwrap(),
+            },
+            content_etag: parse_etag("\"sha256-saved\""),
         }
     }
 
@@ -370,7 +375,7 @@ mod tests {
                 EditPublicationState::Draft(_)
             ));
 
-            state.adopt_settlement(&Err::<MutationOutcome<SavedPost>, _>(()));
+            state.adopt_settlement(&Err::<MutationOutcome<UpdatedPost>, _>(()));
             assert!(matches!(
                 state.current_publication(loaded, draft_publish_at),
                 EditPublicationState::Draft(_)
