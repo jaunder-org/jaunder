@@ -14,11 +14,12 @@ use common::etag;
 use common::etag::ETag;
 use common::idempotency_key::IdempotencyKey;
 use common::ids::PostId;
-use common::org::{self, OrgOperation, OrgStructuredMetadata, Presence, PublicationState};
+use common::org::{self, OrgOperation, OrgStructuredMetadata, Presence};
 use common::pagination::PageSize;
 use common::post_body::PostBody;
 use common::post_summary::PostSummary;
 use common::post_title::PostTitle;
+use common::post_update::{PublicationIntent, PublicationState};
 use common::tag::TagLabel;
 use common::tagged_url::{self, BaseUrl, EditUriUrl, FeedUrl, PaginationUrl};
 use common::time::UtcInstant;
@@ -28,7 +29,7 @@ use host::atompub::{self, CollectionFeedTitle, Entry, FeedMeta};
 use host::metrics::{self, IdempotencyEvent};
 use storage::{
     AudienceStorage, CollectionCursor, InvalidAudienceTargets, MediaContentLocks,
-    PerformCreationError, PostCreation, PostMediaOwnership, PostRecord, PostStorage, PublishUpdate,
+    PerformCreationError, PostCreation, PostMediaOwnership, PostRecord, PostStorage,
     SiteConfigStorage, UserConfigStorage, WriteScope, job_queue::JobQueue,
 };
 use web::auth;
@@ -305,11 +306,11 @@ fn create_published_at(
     }
 }
 
-fn update_publish(lifecycle: &Presence<PublicationState>, is_draft: bool) -> PublishUpdate {
+fn update_publish(lifecycle: &Presence<PublicationState>, is_draft: bool) -> PublicationIntent {
     match lifecycle {
         Presence::Present(state) => (*state).into(),
-        Presence::Absent if is_draft => PublishUpdate::Unpublish,
-        Presence::Absent => PublishUpdate::Publish { at: None },
+        Presence::Absent if is_draft => PublicationIntent::Draft,
+        Presence::Absent => PublicationIntent::Publish,
     }
 }
 
@@ -777,11 +778,12 @@ pub async fn member_put(
 mod etag_tests {
     use super::*;
     use common::ids::{AudienceId, TagId, UserId};
+    use common::post_update::PublicationIntent;
     use common::tag::{Tag, TagLabel};
     use common::test_support::{
         parse_post_body, parse_post_summary, parse_post_title, parse_url, parse_utc_instant,
     };
-    use storage::{MockAudienceStorage, PostFormat, PostTag, PublishUpdate};
+    use storage::{MockAudienceStorage, PostFormat, PostTag};
 
     fn mk_tag(post_id: PostId, tag_id: TagId, slug: Tag, display: TagLabel) -> PostTag {
         PostTag {
@@ -1012,7 +1014,7 @@ mod etag_tests {
         );
         assert_eq!(
             update_publish(&Presence::Absent, true),
-            PublishUpdate::Unpublish,
+            PublicationIntent::Draft,
             "a legacy Atom draft stays unpublished at update"
         );
     }

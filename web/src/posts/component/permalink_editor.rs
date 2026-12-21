@@ -5,13 +5,12 @@ use leptos_router::hooks::{self, use_navigate, use_params_map};
 use crate::error::{WebError, WebResult};
 use crate::forms::Field;
 use crate::posts;
-use crate::posts::{
-    ComposeState, EditPublicationState, NamedAudienceState, PublicationIntent, SavedPost,
-};
+use crate::posts::{ComposeState, EditPublicationState, NamedAudienceState, SavedPost};
 use crate::taglist::TagCtx;
 use crate::topbar::Topbar;
 use common::ids::PostId;
 use common::post_body::PostBody;
+use common::post_update::{PublicationIntent, PublicationState};
 use common::root_relative_url::RootRelativeUrl;
 use common::seed::{AuthoredPost, PageSeed};
 use common::slug::Slug;
@@ -285,7 +284,7 @@ pub fn EditPostPage() -> impl IntoView {
                 match post.await.inspect(|fetched| state.seed_from(&fetched.post)) {
                     Ok(fetched) => {
                         slug_field.set_value(fetched.post.post.slug.as_ref());
-                        let loaded_publication = posts::loaded_publication(
+                        let loaded_publication = PublicationState::at(
                             fetched.post.post.published_at,
                             fetched.fetched_at,
                         );
@@ -348,7 +347,7 @@ fn EditPostForm(
     /// Publication branch and branch-specific signals fixed when the response loaded.
     publication: EditPublicationState,
     /// The immutable server-snapshot classification that owns delete navigation.
-    delete_publication: posts::LoadedPublication,
+    delete_publication: PublicationState,
     /// The named-audience load shared by the picker and the action gate.
     named: RwSignal<NamedAudienceState>,
     /// The page-level flag load, so this form's rebuilds never refetch it (#2113).
@@ -389,8 +388,8 @@ fn EditPostForm(
             }),
         );
     let scheduled_at = match publication.loaded() {
-        posts::LoadedPublication::Scheduled(at) => Some(at),
-        posts::LoadedPublication::Draft | posts::LoadedPublication::Live(_) => None,
+        PublicationState::Scheduled(at) => Some(at),
+        PublicationState::Draft | PublicationState::Published(_) => None,
     };
     view! {
         <ScheduledNotice at=scheduled_at timezone />
@@ -436,7 +435,7 @@ fn EditPostForm(
 #[component]
 fn EditDeleteControl(
     post_id: PostId,
-    publication: posts::LoadedPublication,
+    publication: PublicationState,
     delete_action: ServerAction<posts::Delete>,
     save_action: ServerAction<posts::Update>,
 ) -> impl IntoView {

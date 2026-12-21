@@ -16,6 +16,7 @@ use crate::{
     post_body::PostBody,
     post_summary::PostSummary,
     post_title::PostTitle,
+    post_update::PublicationState,
     render::{self, PostFormat},
     slug::Slug,
     tag::{self, TagLabel},
@@ -40,26 +41,6 @@ impl<T> Presence<T> {
         match self {
             Self::Absent => None,
             Self::Present(value) => Some(value),
-        }
-    }
-}
-
-/// The lifecycle is a single input unit: callers cannot accidentally combine a
-/// transport status with an Org publication time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PublicationState {
-    Draft,
-    Scheduled(UtcInstant),
-    Published(UtcInstant),
-}
-
-impl PublicationState {
-    /// Return the persistence timestamp represented by this present lifecycle state.
-    #[must_use]
-    pub const fn published_at(self) -> Option<UtcInstant> {
-        match self {
-            Self::Draft => None,
-            Self::Scheduled(at) | Self::Published(at) => Some(at),
         }
     }
 }

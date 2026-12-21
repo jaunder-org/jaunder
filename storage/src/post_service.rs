@@ -13,8 +13,7 @@ use crate::{
     BulkPostMutationError, BulkPostMutationResult, BulkPostOperation, CreatePostError,
     CreatePostInput, CreatedPost, ManagementSelectionSnapshot, MediaContentLocks,
     PostBookkeepingExpectation, PostFormat, PostMediaOwnership, PostMutation, PostRecord,
-    PostStorage, PublishUpdate, UpdatePostError, UpdatePostInput, WriteScope, WriteScopeError,
-    WriteTransaction,
+    PostStorage, UpdatePostError, UpdatePostInput, WriteScope, WriteScopeError, WriteTransaction,
     feed_jobs::{enqueue_failure, enqueue_regenerations},
     job_queue::JobQueue,
 };
@@ -24,6 +23,7 @@ use common::mutation::MutationOutcome;
 use common::post_body::PostBody;
 use common::post_summary::PostSummary;
 use common::post_title::{InvalidPostTitle, PostTitle};
+use common::post_update::PublicationIntent;
 use common::slug::{InvalidSlug, Slug};
 use common::time::UtcInstant;
 use common::visibility::AudienceTarget;
@@ -572,7 +572,7 @@ pub struct PostUpdate<'a> {
     /// derive one from the title/body.
     pub slug_override: Option<&'a Slug>,
     /// What this update does to the post's publication state.
-    pub publish: PublishUpdate,
+    pub publish: PublicationIntent,
     /// Optional summary/excerpt.
     pub summary: Option<PostSummary>,
     /// Audiences replacing the current set (`Private` or empty makes the Post
@@ -1369,7 +1369,7 @@ mod tests {
                     title: None,
                     format,
                     slug_override: None,
-                    publish: PublishUpdate::Publish { at: None },
+                    publish: PublicationIntent::Publish,
                     summary: None,
                     audiences: Some(vec![AudienceTarget::Public]),
                     tags: Some(Vec::new()),
@@ -1970,29 +1970,25 @@ mod tests {
         };
 
         for input in [
-            update("Private.", PublishUpdate::Publish { at: None }, vec![]),
+            update("Private.", PublicationIntent::Publish, vec![]),
             update(
                 "Public again.",
-                PublishUpdate::Publish { at: None },
+                PublicationIntent::Publish,
                 vec![AudienceTarget::Public],
             ),
             update(
                 "Scheduled.",
-                PublishUpdate::Publish { at: Some(future) },
+                PublicationIntent::PublishAt(future),
                 vec![AudienceTarget::Public],
             ),
             update(
                 "Still scheduled.",
-                PublishUpdate::Publish {
-                    at: Some(later_future),
-                },
+                PublicationIntent::PublishAt(later_future),
                 vec![AudienceTarget::Public],
             ),
             update(
                 "Still scheduled.",
-                PublishUpdate::Publish {
-                    at: Some(later_future),
-                },
+                PublicationIntent::PublishAt(later_future),
                 vec![AudienceTarget::Public],
             ),
         ] {
@@ -2063,7 +2059,7 @@ mod tests {
                             title: None,
                             format: PostFormat::Markdown,
                             slug_override: Some(&post.slug),
-                            publish: PublishUpdate::Publish { at: None },
+                            publish: PublicationIntent::Publish,
                             summary: None,
                             audiences: None,
                             tags: None,
@@ -2116,7 +2112,7 @@ mod tests {
                     title: None,
                     format: PostFormat::Markdown,
                     slug_override: None,
-                    publish: PublishUpdate::Publish { at: None },
+                    publish: PublicationIntent::Publish,
                     summary: None,
                     audiences: Some(vec![AudienceTarget::Public]),
                     tags: None,
@@ -2203,7 +2199,7 @@ mod tests {
                 title: None,
                 format: PostFormat::Markdown,
                 slug_override: None,
-                publish: PublishUpdate::Publish { at: None },
+                publish: PublicationIntent::Publish,
                 summary: None,
                 audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(vec![parse_tag_label("shared"), parse_tag_label("new")]),
@@ -2822,7 +2818,7 @@ mod tests {
             title: None,
             format: PostFormat::Markdown,
             slug_override: Some(&changed_slug),
-            publish: PublishUpdate::Publish { at: None },
+            publish: PublicationIntent::Publish,
             summary: None,
             audiences: Some(vec![AudienceTarget::Public]),
             tags: Some(Vec::new()),
@@ -2895,7 +2891,7 @@ mod tests {
                 title: None,
                 format: PostFormat::Markdown,
                 slug_override: None,
-                publish: PublishUpdate::Publish { at: None },
+                publish: PublicationIntent::Publish,
                 summary: None,
                 audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(Vec::new()),
@@ -2950,7 +2946,7 @@ mod tests {
             title: None,
             format: PostFormat::Markdown,
             slug_override: None,
-            publish: PublishUpdate::Unpublish,
+            publish: PublicationIntent::Draft,
             summary: None,
             audiences: Some(vec![AudienceTarget::Public]),
             tags: Some(Vec::new()),
@@ -3265,7 +3261,7 @@ mod tests {
                 title: None,
                 format: PostFormat::Org,
                 slug_override: None,
-                publish: PublishUpdate::Publish { at: None },
+                publish: PublicationIntent::Publish,
                 summary: None,
                 audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(Vec::new()),
@@ -3404,7 +3400,7 @@ mod tests {
                 title: None,
                 format: PostFormat::Org,
                 slug_override: None,
-                publish: PublishUpdate::Publish { at: None },
+                publish: PublicationIntent::Publish,
                 summary: None,
                 audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(Vec::new()),
@@ -3541,7 +3537,7 @@ mod tests {
                 title: None,
                 format: PostFormat::Org,
                 slug_override: None,
-                publish: PublishUpdate::Publish { at: None },
+                publish: PublicationIntent::Publish,
                 summary: None,
                 audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(Vec::new()),
@@ -4699,7 +4695,7 @@ mod tests {
                     title: None,
                     format: PostFormat::Html,
                     slug_override: None,
-                    publish: PublishUpdate::Unpublish,
+                    publish: PublicationIntent::Draft,
                     summary: None,
                     audiences: Some(vec![AudienceTarget::Private]),
                     tags: None,
@@ -4854,7 +4850,7 @@ mod tests {
                     title: None,
                     format: PostFormat::Markdown,
                     slug_override: None,
-                    publish: PublishUpdate::Unpublish,
+                    publish: PublicationIntent::Draft,
                     summary: None,
                     audiences: Some(vec![AudienceTarget::Private]),
                     tags: None,

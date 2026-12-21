@@ -1985,7 +1985,9 @@ test("live editor can reschedule and atomically save edits while unpublishing", 
   await followPermalink(page, summary);
   await openEditor(page);
 
-  await expect(page.locator(SEL.postSlug)).not.toBeVisible();
+  // The slug is frozen for a live Post (ADR-0130): the control is not rendered
+  // at all, rather than merely sitting in a collapsed disclosure.
+  await expect(page.locator(SEL.postSlug)).toHaveCount(0);
   await openComposerControl(page, "Publish");
   await page.getByRole("button", { name: "Edit publication time" }).click();
   const publicationTime = page.locator(SEL.publishAt);

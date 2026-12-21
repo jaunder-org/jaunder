@@ -5,10 +5,11 @@
 //! and the `Entry` type for both incoming (create/update) and outgoing
 //! (collection member) operations.
 
-use common::org::{Presence, PublicationState};
+use common::org::Presence;
 use common::post_body::{InvalidPostBody, PostBody};
 use common::post_summary::PostSummary;
 use common::post_title::{InvalidPostTitle, PostTitle};
+use common::post_update::PublicationState;
 use common::tag::{InvalidTagLabel, TagLabel};
 use common::tagged_url::{self, BaseUrl, EditUriUrl, Permalink};
 use common::time::UtcInstant;
