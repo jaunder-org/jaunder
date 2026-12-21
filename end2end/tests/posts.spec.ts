@@ -1273,7 +1273,9 @@ ${acceptedBody}`,
 Rejected editor Org body`,
   );
   await click(page, SEL.publishButton("false"));
-  await expect(page.locator('[data-test="edit-save-conflict"]')).toBeVisible();
+  await expect(page.locator(SEL.editSaveConflict)).toContainText(
+    "changed elsewhere",
+  );
   await expect(page).toHaveURL(editorUrl);
 
   await openPostFromDrafts(page, acceptedTitle);
@@ -1522,9 +1524,9 @@ test("a stale editor tab's save is refused and keeps the other tab's content", a
 
     await tabB.fill(SEL.postBody, "# Two tabs\n\nbody from tab B");
     await click(tabB, SEL.publishButton("false"));
-    await expect(
-      tabB.locator('[data-test="edit-save-conflict"]'),
-    ).toContainText("changed elsewhere");
+    await expect(tabB.locator(SEL.editSaveConflict)).toContainText(
+      "changed elsewhere",
+    );
     await expect(tabB.locator(SEL.saveSummary)).toHaveCount(0);
     // The refused text stays in the editor so the author can copy it.
     await expect(tabB.locator(SEL.postBody)).toHaveValue(/body from tab B/);
@@ -1564,7 +1566,7 @@ test("one editor saves a draft twice in succession", async ({ page }) => {
   };
   await saveDraft("# Twice saved\n\nfirst edit");
   await saveDraft("# Twice saved\n\nsecond edit");
-  await expect(page.locator('[data-test="edit-save-conflict"]')).toHaveCount(0);
+  await expect(page.locator(SEL.editSaveConflict)).toHaveCount(0);
 
   expect(await storedPostBody(page, saved.post_id)).toContain("second edit");
 });
