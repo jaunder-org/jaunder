@@ -12,6 +12,7 @@ use crate::helpers::{
     ForeignReferenceResolver, atompub, atompub_at, atompub_get, atompub_location, atompub_upload,
     body_string, create_user_and_session, make_app,
 };
+use common::etag::from_content_hash;
 use common::pagination::{PageOffset, RowLimit};
 use common::root_relative_url::RootRelativeUrl;
 use common::test_support::{
@@ -124,7 +125,7 @@ async fn atompub_image_preparation_serves_sanitized_identity_and_rejects_invalid
         .await
         .unwrap();
     let hash = ContentHash::from_digest(Sha256::digest(&served).into());
-    assert_eq!(etag, host::etag::from_content_hash(&hash).as_ref());
+    assert_eq!(etag, from_content_hash(&hash).as_ref());
     assert!(source.contains(hash.as_ref()) && member.contains(hash.as_ref()));
     assert!(
         source.ends_with(filename.as_ref()),

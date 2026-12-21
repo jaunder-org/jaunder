@@ -391,6 +391,7 @@ mod tests {
         Backend, CloseablePool, JobWrite, SeedRawPost, SeedUser, TestEnv, backends,
         fail_job_writes, mend_job_writes, pending_keys,
     };
+    use common::etag::PostContentEtag;
     use common::test_support::parse_post_body;
     use common::visibility::ViewerIdentity;
     use rstest::*;
@@ -1365,7 +1366,7 @@ mod tests {
         assert_eq!(updated_org.title, original.title);
         assert_eq!(updated_org.rendered_title, original.rendered_title);
         let member_etag = |record: &PostRecord| {
-            host::etag::PostContentEtag {
+            PostContentEtag {
                 timezone: &record.timezone,
                 title: record.title.as_ref(),
                 slug: &record.slug,

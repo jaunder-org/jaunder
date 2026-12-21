@@ -8,7 +8,7 @@ use atom_syndication::Entry;
 use atom_syndication::extension::{ExpandedName, Extension, ExtensionContent};
 use common::etag::ETag;
 use common::ids::AudienceId;
-use common::visibility::AudienceTarget;
+use common::visibility::{AudienceTarget, canonical_audience_targets};
 use thiserror::Error;
 
 use super::super::ns;
@@ -221,41 +221,10 @@ fn parse_audience(value: &str) -> Result<AudienceTarget, InvalidAtomAudience> {
     }
 }
 
-fn audience_value(audience: &AudienceTarget) -> String {
-    match audience {
-        AudienceTarget::Public => "public".to_string(),
-        AudienceTarget::Subscribers => "subscribers".to_string(),
-        AudienceTarget::Private => "private".to_string(),
-        AudienceTarget::Named(id) => format!("named:{id}"),
-    }
-}
-
-fn projected_audiences(audiences: &[AudienceTarget]) -> Vec<AudienceTarget> {
-    let mut canonical = if audiences.is_empty() {
-        vec![AudienceTarget::Private]
-    } else {
-        audiences.to_vec()
-    };
-    canonical.sort_by_key(|audience| match audience {
-        AudienceTarget::Public => (0, 0),
-        AudienceTarget::Subscribers => (1, 0),
-        AudienceTarget::Named(id) => (2, i64::from(*id)),
-        AudienceTarget::Private => (3, 0),
-    });
-    canonical
-}
-
-pub(crate) fn canonical_audience_values(audiences: &[AudienceTarget]) -> Vec<String> {
-    projected_audiences(audiences)
-        .iter()
-        .map(audience_value)
-        .collect()
-}
-
 fn canonical_audiences(
     audiences: &[AudienceTarget],
 ) -> Result<Vec<AudienceTarget>, InvalidAtomAudience> {
-    let canonical = projected_audiences(audiences);
+    let canonical = canonical_audience_targets(audiences);
     let mut unique = Vec::with_capacity(canonical.len());
     for audience in &canonical {
         if unique.contains(audience) {
@@ -319,7 +288,7 @@ pub fn set_j_audiences(
         .extensions
         .retain(|extension| !has_name(extension, ns::J_NS, "audience"));
     for audience in audiences {
-        let value = audience_value(&audience);
+        let value = audience.canonical_value();
         let mut marker = extension(ns::J_NS, "audience", &prefix);
         marker.content.push(ExtensionContent::Text(value));
         entry.extensions.push(marker);

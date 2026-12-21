@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
+use common::etag;
 use common::etag::ETag;
 use common::idempotency_key::IdempotencyKey;
 use common::ids::PostId;
@@ -24,7 +25,6 @@ use common::time::UtcInstant;
 use common::username::Username;
 use common::visibility::{AudienceTarget, ViewerIdentity};
 use host::atompub::{self, CollectionFeedTitle, Entry, FeedMeta};
-use host::etag;
 use host::metrics::{self, IdempotencyEvent};
 use storage::{
     AudienceStorage, CollectionCursor, InvalidAudienceTargets, MediaContentLocks,

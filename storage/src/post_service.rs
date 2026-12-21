@@ -1142,6 +1142,7 @@ mod tests {
         MockPostStorage,
         job_queue::{JobError, MockJobQueue},
     };
+    use common::etag::sha256_of;
     use common::idempotency_key::IdempotencyKey;
     use common::media::{MediaReferenceForm, MediaReferenceKind};
     use common::test_support::{
@@ -3010,7 +3011,7 @@ mod tests {
                 Arc::clone(&env.jobs()),
                 &fixture_post_media_ownership(),
                 update(PostBookkeepingExpectation {
-                    content_etag: Some(host::etag::sha256_of(b"stale")),
+                    content_etag: Some(sha256_of(b"stale")),
                     ..Default::default()
                 }),
             )

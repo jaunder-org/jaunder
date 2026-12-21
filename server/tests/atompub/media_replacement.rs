@@ -7,6 +7,7 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
+use common::etag::from_content_hash;
 use common::ids::UserId;
 use common::media::{ByteSize, ContentHash, MediaRef, MediaSource};
 use common::pagination::PageSize;
@@ -92,7 +93,7 @@ async fn public_image(app: &Router, media: &MediaRef) -> Vec<u8> {
     );
     assert_eq!(
         response.headers().get(header::ETAG).unwrap(),
-        host::etag::from_content_hash(&media.sha256).as_ref()
+        from_content_hash(&media.sha256).as_ref()
     );
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
@@ -367,7 +368,7 @@ async fn replacement_rehearsal_moves_current_references_but_retains_old_public_b
         println!(
             "disposable {name}: old GET 200 before replacement, after history refusal and after owner-record override; old_sha={} old_etag={} replacement_sha={} replacement_size={}",
             old.sha256,
-            host::etag::from_content_hash(&old.sha256),
+            from_content_hash(&old.sha256),
             reference.sha256,
             clean.len()
         );
@@ -575,8 +576,8 @@ async fn replacement_rehearsal_preserves_independent_sharing_and_refuses_legacy_
     println!(
         "disposable sharing: old GET 200 after one record deletion; old_sha={} old_etag={}; unaccounted legacy refusal including web force leaves old GET 200 old_sha={} old_etag={} and both owners' accounting intact",
         shared.sha256,
-        host::etag::from_content_hash(&shared.sha256),
+        from_content_hash(&shared.sha256),
         legacy.sha256,
-        host::etag::from_content_hash(&legacy.sha256)
+        from_content_hash(&legacy.sha256)
     );
 }

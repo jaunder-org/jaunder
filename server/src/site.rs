@@ -26,8 +26,8 @@ use axum::body::Bytes;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
+use common::etag;
 use common::etag::ETag;
-use host::etag;
 use rust_embed::RustEmbed;
 
 // cov:ignore-start: RustEmbed derive expansion is compiler-generated rather than handwritten runtime behavior.

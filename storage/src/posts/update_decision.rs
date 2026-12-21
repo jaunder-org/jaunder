@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 
+use common::etag;
 use common::ids::{AudienceId, UserId};
 use common::media::{
     ContentHash, Filename, MediaRef, MediaReference, MediaReferenceForm, MediaReferenceKind,
@@ -18,7 +19,6 @@ use common::post_search::post_search_projection;
 use common::slug::Slug;
 use common::time::{PublicationTimezone, UtcInstant};
 use common::visibility::{AudienceTarget, TargetKind};
-use host::etag;
 
 use crate::posts::media::media_lock_set;
 use crate::posts::models::{PostRecord, PublishUpdate, UpdatePostInput};

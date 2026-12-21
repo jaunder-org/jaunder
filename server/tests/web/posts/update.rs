@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::{Router, http::StatusCode};
+use common::etag::PostContentEtag;
 use common::ids::PostId;
 use common::tag::MAX_TAGS_PER_POST;
 use common::test_support::{parse_post_body, parse_slug, parse_tag_label};
@@ -1654,7 +1655,7 @@ async fn update_org_current_sync_succeeds_and_stale_sync_preserves_post(#[case] 
         .get_post_audiences(before.post_id)
         .await
         .expect("read current audiences");
-    let current_etag = host::etag::PostContentEtag {
+    let current_etag = PostContentEtag {
         timezone: &before.timezone,
         title: before.title.as_ref(),
         slug: &before.slug,

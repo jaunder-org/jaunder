@@ -2,13 +2,26 @@
 //! validating newtype.
 //!
 //! [`FromStr`] is the one validating chokepoint, backing the derived serde/sqlx
-//! bridges so a stored `feed_cache.etag` re-validates on read-back. Host-side
-//! construction from content bytes or hashes lives in [`host::etag`].
+//! bridges so a stored `feed_cache.etag` re-validates on read-back. The
+//! canonical `"sha256-<hex>"` constructors and the Post content validator live
+//! here too, so the web editor computes exactly the bytes the server compares.
 
 use std::str::FromStr;
 
 use macros::StrNewtype;
+use serde::{Serialize, Serializer};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+use crate::media::ContentHash;
+use crate::post_body::PostBody;
+use crate::post_summary::PostSummary;
+use crate::post_title::PostTitle;
+use crate::render::PostFormat;
+use crate::slug::Slug;
+use crate::tag::TagLabel;
+use crate::time::PublicationTimezone;
+use crate::visibility::{AudienceTarget, canonical_audience_targets};
 
 /// `String` is private, so the only way in is the validating [`FromStr`] bridge
 /// used for stored and wire values; arbitrary input cannot masquerade as an
@@ -84,9 +97,169 @@ fn is_valid_etag(s: &str) -> bool {
             .all(|&c| c == 0x21 || (0x23..=0x7e).contains(&c) || c >= 0x80)
 }
 
+/// Computes the `ETag` of `bytes`: `"sha256-<hex>"` over `Sha256::digest(bytes)`.
+#[must_use]
+pub fn sha256_of(bytes: impl AsRef<[u8]>) -> ETag {
+    from_sha256(Sha256::digest(bytes.as_ref()).into())
+}
+
+/// Constructs the `ETag` of a precomputed 32-byte SHA-256 digest.
+#[must_use]
+pub fn from_sha256(digest: [u8; 32]) -> ETag {
+    from_content_hash(&ContentHash::from_digest(digest))
+}
+
+/// Constructs the `ETag` of an already-validated content hash.
+#[must_use]
+pub fn from_content_hash(hash: &ContentHash) -> ETag {
+    let hex = hash.as_ref();
+    let mut value = String::with_capacity(hex.len() + "\"sha256-\"".len());
+    value.push('"');
+    value.push_str("sha256-");
+    value.push_str(hex);
+    value.push('"');
+    match ETag::from_str(&value) {
+        Ok(etag) => etag,
+        Err(_) => unreachable!("canonical SHA-256 ETag is valid"),
+    }
+}
+
+/// Complete serializer inputs for a Post's canonical strong validator.
+///
+/// The serialized field order and audience projection are persisted in
+/// published `ETag`s and Org sync markers, so they must not change.
+#[derive(Serialize)]
+pub struct PostContentEtag<'a> {
+    pub timezone: &'a PublicationTimezone,
+    pub title: Option<&'a PostTitle>,
+    pub slug: &'a Slug,
+    pub body: &'a PostBody,
+    pub format: PostFormat,
+    pub summary: Option<&'a PostSummary>,
+    pub tags: Vec<&'a TagLabel>,
+    #[serde(serialize_with = "serialize_canonical_audiences")]
+    pub audiences: Vec<AudienceTarget>,
+    pub draft: bool,
+}
+
+impl PostContentEtag<'_> {
+    /// Computes the canonical strong validator from the complete content tuple.
+    #[must_use]
+    pub fn etag(&self) -> ETag {
+        let bytes = serde_json::to_vec(self).unwrap_or_else(|_| Vec::new());
+        sha256_of(bytes)
+    }
+}
+
+fn serialize_canonical_audiences<S: Serializer>(
+    audiences: &[AudienceTarget],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    canonical_audience_targets(audiences)
+        .iter()
+        .map(AudienceTarget::canonical_value)
+        .collect::<Vec<_>>()
+        .serialize(serializer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::AudienceId;
+    use crate::test_support::{
+        parse_post_body, parse_post_summary, parse_post_title, parse_slug, parse_tag_label,
+    };
+
+    #[test]
+    fn constructors_produce_canonical_sha256_etags() {
+        assert_eq!(
+            from_sha256([0; 32]),
+            format!("\"sha256-{}\"", "0".repeat(64)).as_str()
+        );
+    }
+
+    #[test]
+    fn post_content_etag_includes_the_canonical_slug() {
+        let title = parse_post_title("Title");
+        let body = parse_post_body("Body");
+        let summary = parse_post_summary("Summary");
+        let tags = [parse_tag_label("tag")];
+        let first_slug = parse_slug("first-canonical-slug");
+        let second_slug = parse_slug("second-canonical-slug");
+
+        let timezone = PublicationTimezone::utc();
+        let content = |slug| PostContentEtag {
+            timezone: &timezone,
+            title: Some(&title),
+            slug,
+            body: &body,
+            format: PostFormat::Markdown,
+            summary: Some(&summary),
+            tags: tags.iter().collect(),
+            audiences: vec![],
+            draft: false,
+        };
+
+        assert_ne!(content(&first_slug).etag(), content(&second_slug).etag());
+    }
+
+    #[test]
+    fn post_content_etag_preserves_format_wire_tokens() {
+        for format in [PostFormat::Markdown, PostFormat::Org, PostFormat::Html] {
+            assert_eq!(
+                serde_json::to_value(format).unwrap(),
+                serde_json::Value::String(format.to_string()),
+            );
+        }
+    }
+
+    /// Pins exact validator bytes: published `ETag`/`If-Match` values and Org
+    /// sync markers persist across releases, so the canonical preimage
+    /// (field order, audience projection and tokens) must never drift.
+    #[test]
+    fn post_content_etag_bytes_are_stable() {
+        let timezone: PublicationTimezone = "America/New_York".parse().unwrap();
+        let title = parse_post_title("Title");
+        let slug = parse_slug("a-slug");
+        let body = parse_post_body("Body");
+        let summary = parse_post_summary("Summary");
+        let tags = [parse_tag_label("Rust"), parse_tag_label("go")];
+        let full = PostContentEtag {
+            timezone: &timezone,
+            title: Some(&title),
+            slug: &slug,
+            body: &body,
+            format: PostFormat::Org,
+            summary: Some(&summary),
+            tags: tags.iter().collect(),
+            audiences: vec![
+                AudienceTarget::Named(AudienceId::from(3)),
+                AudienceTarget::Subscribers,
+                AudienceTarget::Public,
+            ],
+            draft: false,
+        };
+        let utc = PublicationTimezone::utc();
+        let draft = PostContentEtag {
+            timezone: &utc,
+            title: None,
+            slug: &slug,
+            body: &body,
+            format: PostFormat::Markdown,
+            summary: None,
+            tags: vec![],
+            audiences: vec![],
+            draft: true,
+        };
+        assert_eq!(
+            full.etag(),
+            "\"sha256-564bcdaa595e80c02b084883e52d292d297676b0215e8aa0b1a5c0e94c1f86b6\""
+        );
+        assert_eq!(
+            draft.etag(),
+            "\"sha256-b78dc5b2e8c9f969aeccf6e8ce0211fdd1158b4d3c2b2b513fe4c18d09458185\""
+        );
+    }
 
     #[test]
     fn fromstr_accepts_a_canonical_quoted_tag() {

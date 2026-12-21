@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use web::media::{Item, MediaDeletion, Upload, UsageData};
 
+use common::etag::from_content_hash;
 use common::pagination::{PageOffset, RowLimit};
 use common::time::UtcInstant;
 use rstest::*;
@@ -827,7 +828,7 @@ async fn upload_then_serve_removes_ordinary_jpeg_metadata(#[case] backend: Backe
             .unwrap()
             .to_str()
             .unwrap(),
-        host::etag::from_content_hash(&uploaded.sha256).as_ref()
+        from_content_hash(&uploaded.sha256).as_ref()
     );
     let served = to_bytes(response.into_body(), usize::MAX)
         .await
@@ -1097,7 +1098,7 @@ async fn upload_then_serve_preserves_image_fidelity(
     assert_eq!(response.headers().get(header::CONTENT_TYPE).unwrap(), mime);
     assert_eq!(
         response.headers().get(header::ETAG).unwrap(),
-        host::etag::from_content_hash(&uploaded.sha256).as_ref()
+        from_content_hash(&uploaded.sha256).as_ref()
     );
     let served = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let hash = common::media::ContentHash::from_digest(Sha256::digest(&served).into());

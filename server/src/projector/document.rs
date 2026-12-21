@@ -2,11 +2,11 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
+use common::etag;
 use common::{
     permalink_route::PermalinkRoute,
     seed::{PageSeed, PublicPresentation},
 };
-use host::etag;
 use percent_encoding::{AsciiSet, utf8_percent_encode};
 use web::app;
 
