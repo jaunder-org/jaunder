@@ -1273,7 +1273,7 @@ ${acceptedBody}`,
 Rejected editor Org body`,
   );
   await click(page, SEL.publishButton("false"));
-  await expect(page.locator(SEL.error)).toHaveText("post content has changed");
+  await expect(page.locator('[data-test="edit-save-conflict"]')).toBeVisible();
   await expect(page).toHaveURL(editorUrl);
 
   await openPostFromDrafts(page, acceptedTitle);
