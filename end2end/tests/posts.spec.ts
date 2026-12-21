@@ -1486,6 +1486,89 @@ test("failed editor load never shows a saveable editor", async ({ page }) => {
   }
 });
 
+/** The Post's stored body, read back through the editor's own load. */
+async function storedPostBody(page: Page, postId: number): Promise<string> {
+  const fetched = await page.request.post(`${BASE_URL}/api/posts/get_preview`, {
+    form: { post_id: String(postId) },
+  });
+  expect(
+    fetched.ok(),
+    `get_preview failed (${fetched.status()}): ${await fetched.text()}`,
+  ).toBeTruthy();
+  return ((await fetched.json()) as { post: { body: string } }).post.body;
+}
+
+// #2316: each editor sends the content etag it loaded, so a save from a tab
+// that loaded before another tab's save is refused instead of overwriting it.
+test("a stale editor tab's save is refused and keeps the other tab's content", async ({
+  page,
+}) => {
+  await signInAsNewUser(page);
+  const saved = await createPostViaApi(page, {
+    body: "# Two tabs\n\noriginal body",
+    publish: false,
+    audience: "private",
+  });
+  const tabB = await page.context().newPage();
+  try {
+    await goto(page, `/posts/${saved.post_id}/edit`);
+    await goto(tabB, `/posts/${saved.post_id}/edit`);
+    await expect(page.locator(SEL.postBody)).toHaveValue(/original body/);
+    await expect(tabB.locator(SEL.postBody)).toHaveValue(/original body/);
+
+    await page.fill(SEL.postBody, "# Two tabs\n\nbody from tab A");
+    await click(page, SEL.publishButton("false"));
+    await expect(page.locator(SEL.saveSummary)).toContainText("Draft saved.");
+
+    await tabB.fill(SEL.postBody, "# Two tabs\n\nbody from tab B");
+    await click(tabB, SEL.publishButton("false"));
+    await expect(
+      tabB.locator('[data-test="edit-save-conflict"]'),
+    ).toContainText("changed elsewhere");
+    await expect(tabB.locator(SEL.saveSummary)).toHaveCount(0);
+    // The refused text stays in the editor so the author can copy it.
+    await expect(tabB.locator(SEL.postBody)).toHaveValue(/body from tab B/);
+
+    expect(await storedPostBody(page, saved.post_id)).toContain(
+      "body from tab A",
+    );
+  } finally {
+    await tabB.close();
+  }
+});
+
+// #2316: a confirmed save hands back the etag of the state it wrote, so the
+// same editor's next save is current rather than stale.
+test("one editor saves a draft twice in succession", async ({ page }) => {
+  await signInAsNewUser(page);
+  const saved = await createPostViaApi(page, {
+    body: "# Twice saved\n\noriginal body",
+    publish: false,
+    audience: "private",
+  });
+  await goto(page, `/posts/${saved.post_id}/edit`);
+  await expect(page.locator(SEL.postBody)).toHaveValue(/original body/);
+
+  const saveDraft = async (body: string) => {
+    await page.fill(SEL.postBody, body);
+    const update = page.waitForResponse((response) =>
+      response.url().endsWith("/api/posts/update"),
+    );
+    await click(page, SEL.publishButton("false"));
+    const response = await update;
+    expect(
+      response.ok(),
+      `posts::update failed (${response.status()}): ${await response.text()}`,
+    ).toBeTruthy();
+    await expect(page.locator(SEL.saveSummary)).toContainText("Draft saved.");
+  };
+  await saveDraft("# Twice saved\n\nfirst edit");
+  await saveDraft("# Twice saved\n\nsecond edit");
+  await expect(page.locator('[data-test="edit-save-conflict"]')).toHaveCount(0);
+
+  expect(await storedPostBody(page, saved.post_id)).toContain("second edit");
+});
+
 test("authenticated user can create a post with a summary", async ({
   registeredPage,
 }) => {

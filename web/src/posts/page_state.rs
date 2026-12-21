@@ -7,8 +7,9 @@
 //! browser wiring, so they live here where host tests can assert them; only
 //! `Effect`/`Resource` construction and spawning remain in the wasm component.
 //!
-//! The post editor's two folds live here for the same reason: [`publish_redirect`]
-//! (did this update publish, and where does the browser go?) and [`with_post_id`]
+//! The post editor's folds live here for the same reason: [`publish_redirect`]
+//! (did this update publish, and where does the browser go?), [`edit_save_feedback`]
+//! (what does the settled save report?) and [`with_post_id`]
 //! (short-circuit an absent/unparseable `post_id` to a client-side not-found instead
 //! of paying a round-trip, #487).
 //!
@@ -473,6 +474,39 @@ pub fn publish_redirect<E>(
         .is_some()
         .then_some(updated.permalink)
         .map(Ok)
+}
+
+/// What the editor reports once an update settles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditSaveFeedback {
+    /// A confirmed save that left the Post a Draft.
+    DraftSaved(SavedPost),
+    /// A confirmed publication; [`publish_redirect`] navigates away.
+    Redirecting,
+    /// The commit may have landed but could not be confirmed.
+    Indeterminate,
+    /// The Post changed after the editor loaded it, so nothing was written.
+    ChangedElsewhere,
+    Failed(String),
+}
+
+/// Classify a settled editor update for display.
+///
+/// A conflict from `update` is only ever its stale content etag refusal, so it
+/// is reported as a change made elsewhere rather than as a raw error (#2316).
+#[must_use]
+pub fn edit_save_feedback(
+    settled: Result<MutationOutcome<UpdatedPost>, WebError>,
+) -> EditSaveFeedback {
+    match settled {
+        Ok(MutationOutcome::Confirmed(UpdatedPost { post, .. })) if post.published_at.is_none() => {
+            EditSaveFeedback::DraftSaved(post)
+        }
+        Ok(MutationOutcome::Confirmed(_)) => EditSaveFeedback::Redirecting,
+        Ok(MutationOutcome::CommitIndeterminate(_)) => EditSaveFeedback::Indeterminate,
+        Err(WebError::Conflict { .. }) => EditSaveFeedback::ChangedElsewhere,
+        Err(error) => EditSaveFeedback::Failed(error.to_string()),
+    }
 }
 
 /// Refetch an unpublished Post when its canonical draft permalink is the current route.
@@ -1473,6 +1507,35 @@ mod tests {
                 )),
             )))),
             None
+        );
+    }
+
+    #[test]
+    fn edit_save_feedback_tells_a_stale_save_apart_from_other_failures() {
+        let published_at = "2026-01-02T00:00:00Z".parse().expect("a real instant");
+        assert_eq!(
+            edit_save_feedback(Ok(MutationOutcome::Confirmed(updated_post(None)))),
+            EditSaveFeedback::DraftSaved(saved_post(None)),
+        );
+        assert_eq!(
+            edit_save_feedback(Ok(MutationOutcome::Confirmed(updated_post(Some(
+                published_at
+            ))))),
+            EditSaveFeedback::Redirecting,
+        );
+        assert_eq!(
+            edit_save_feedback(Ok(MutationOutcome::CommitIndeterminate(updated_post(None)))),
+            EditSaveFeedback::Indeterminate,
+        );
+        assert_eq!(
+            edit_save_feedback(Err(WebError::Conflict {
+                message: "post content changed since it was loaded".into(),
+            })),
+            EditSaveFeedback::ChangedElsewhere,
+        );
+        assert_eq!(
+            edit_save_feedback(Err(WebError::validation("boom"))),
+            EditSaveFeedback::Failed("boom".into()),
         );
     }
 
