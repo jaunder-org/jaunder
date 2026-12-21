@@ -36,10 +36,10 @@ pub use media::{
 };
 pub use models::PermalinkDate;
 pub use models::{
-    CreatePostInput, CreatedPost, CurrentPostRevisionSummary, InvalidPostFormat,
-    PostBookkeepingExpectation, PostFormat, PostLifecycle, PostMutation, PostRecord,
-    PostRevisionDetail, PostRevisionMetadata, PostRevisionPage, PostRevisionRecord,
-    PostRevisionTag, RenderedHtml, UpdatePostInput,
+    ConflictingContentEtag, CreatePostInput, CreatedPost, CurrentPostRevisionSummary,
+    InvalidPostFormat, PostBookkeepingExpectation, PostFormat, PostLifecycle, PostMutation,
+    PostRecord, PostRevisionDetail, PostRevisionMetadata, PostRevisionPage, PostRevisionRecord,
+    PostRevisionTag, PostUpdateMutation, RenderedHtml, UpdatePostInput,
 };
 pub use public_presentation::PublicPresentationPostRecord;
 pub use refresh::PostProjectionRefreshError;

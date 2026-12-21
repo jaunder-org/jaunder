@@ -20,7 +20,6 @@ Matrix: `matrix:docs/coverage/csr-e2e-matrix.md#post-authoring-lifecycle`
 - `endpoint:/api/posts/get_preview`
 - `endpoint:/api/posts/update`
 - `endpoint:/api/posts/get_default_audience_selection`
-- `endpoint:/api/posts/get_audience_selection`
 - `endpoint:/api/posts/list_drafts`
 - `endpoint:/api/posts/list_scheduled`
 - `endpoint:/api/posts/publish`
@@ -113,14 +112,13 @@ sequenceDiagram
     Posts->>Feed: enqueue affected feed/tag rebuilds in the same transaction
 
     Browser->>Posts: get_preview(post_id)
-    Posts->>Store: load editable post
-    Browser->>Posts: get_audience_selection(post_id)
-    Posts->>Store: load current audience targets
+    Posts->>Store: load editable post + audience targets
+    Posts-->>Browser: snapshot + content etag of exactly those values
 
-    Browser->>Posts: update(post_id, post inputs)
-    Posts->>Store: save draft or publish edits
+    Browser->>Posts: update(post_id, post inputs, content etag)
+    Posts->>Store: check etag under the write lock, then save
     Posts->>Feed: enqueue feed/tag rebuilds
-    Posts-->>Browser: updated permalink
+    Posts-->>Browser: updated permalink + post-write etag (or 409 if stale)
 
     Browser->>Posts: publish / unpublish / delete
     Posts->>Store: mutate publication state or soft-delete

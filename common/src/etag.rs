@@ -20,7 +20,7 @@ use crate::post_title::PostTitle;
 use crate::render::PostFormat;
 use crate::slug::Slug;
 use crate::tag::TagLabel;
-use crate::time::PublicationTimezone;
+use crate::time::{PublicationTimezone, UtcInstant};
 use crate::visibility::{AudienceTarget, canonical_audience_targets};
 
 /// `String` is private, so the only way in is the validating [`FromStr`] bridge
@@ -127,7 +127,8 @@ pub fn from_content_hash(hash: &ContentHash) -> ETag {
 /// Complete serializer inputs for a Post's canonical strong validator.
 ///
 /// The serialized field order and audience projection are persisted in
-/// published `ETag`s and Org sync markers, so they must not change.
+/// published `ETag`s and Org sync markers: changing them invalidates every
+/// outstanding validator once, so change them only deliberately.
 #[derive(Serialize)]
 pub struct PostContentEtag<'a> {
     pub timezone: &'a PublicationTimezone,
@@ -139,7 +140,9 @@ pub struct PostContentEtag<'a> {
     pub tags: Vec<&'a TagLabel>,
     #[serde(serialize_with = "serialize_canonical_audiences")]
     pub audiences: Vec<AudienceTarget>,
-    pub draft: bool,
+    /// The exact publication instant, absent for a draft, so a reschedule made
+    /// elsewhere invalidates a validator loaded before it (#2316).
+    pub published_at: Option<UtcInstant>,
 }
 
 impl PostContentEtag<'_> {
@@ -168,6 +171,7 @@ mod tests {
     use crate::ids::AudienceId;
     use crate::test_support::{
         parse_post_body, parse_post_summary, parse_post_title, parse_slug, parse_tag_label,
+        parse_utc_instant,
     };
 
     #[test]
@@ -197,10 +201,34 @@ mod tests {
             summary: Some(&summary),
             tags: tags.iter().collect(),
             audiences: vec![],
-            draft: false,
+            published_at: Some(parse_utc_instant("2026-01-01T01:02:03Z")),
         };
 
         assert_ne!(content(&first_slug).etag(), content(&second_slug).etag());
+    }
+
+    #[test]
+    fn post_content_etag_changes_with_the_publication_instant() {
+        let title = parse_post_title("Title");
+        let body = parse_post_body("Body");
+        let slug = parse_slug("scheduled");
+        let timezone = PublicationTimezone::utc();
+        let content = |published_at| PostContentEtag {
+            timezone: &timezone,
+            title: Some(&title),
+            slug: &slug,
+            body: &body,
+            format: PostFormat::Markdown,
+            summary: None,
+            tags: vec![],
+            audiences: vec![],
+            published_at,
+        };
+        let first = parse_utc_instant("2026-01-01T01:02:03Z");
+        let second = parse_utc_instant("2026-01-02T01:02:03Z");
+
+        assert_ne!(content(Some(first)).etag(), content(Some(second)).etag());
+        assert_ne!(content(None).etag(), content(Some(first)).etag());
     }
 
     #[test]
@@ -215,7 +243,9 @@ mod tests {
 
     /// Pins exact validator bytes: published `ETag`/`If-Match` values and Org
     /// sync markers persist across releases, so the canonical preimage
-    /// (field order, audience projection and tokens) must never drift.
+    /// (field order, audience projection and tokens) must not drift by
+    /// accident. #2316 changed it on purpose, replacing `draft` with the
+    /// publication instant.
     #[test]
     fn post_content_etag_bytes_are_stable() {
         let timezone: PublicationTimezone = "America/New_York".parse().unwrap();
@@ -237,7 +267,7 @@ mod tests {
                 AudienceTarget::Subscribers,
                 AudienceTarget::Public,
             ],
-            draft: false,
+            published_at: Some(parse_utc_instant("2026-03-04T05:06:07.123456789Z")),
         };
         let utc = PublicationTimezone::utc();
         let draft = PostContentEtag {
@@ -249,15 +279,15 @@ mod tests {
             summary: None,
             tags: vec![],
             audiences: vec![],
-            draft: true,
+            published_at: None,
         };
         assert_eq!(
             full.etag(),
-            "\"sha256-564bcdaa595e80c02b084883e52d292d297676b0215e8aa0b1a5c0e94c1f86b6\""
+            "\"sha256-3ff0c67225119429f00cb713ed5a22326b723a760dda97266135f68698cde259\""
         );
         assert_eq!(
             draft.etag(),
-            "\"sha256-b78dc5b2e8c9f969aeccf6e8ce0211fdd1158b4d3c2b2b513fe4c18d09458185\""
+            "\"sha256-a2aa164f6ae5a80a67e8c32ecb1fa978b85c389c80dfaf029220a905836a5a25\""
         );
     }
 

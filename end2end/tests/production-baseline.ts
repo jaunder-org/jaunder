@@ -410,8 +410,8 @@ export async function verifySeededManifest(
               ? "text/org"
               : "html",
         );
-        const audience = await requestContext.request.post(
-          `${BASE_URL}/api/posts/get_audience_selection`,
+        const preview = await requestContext.request.post(
+          `${BASE_URL}/api/posts/get_preview`,
           {
             headers: {
               authorization: `Basic ${Buffer.from(`${access.username}:${access.appPassword}`).toString("base64")}`,
@@ -419,8 +419,10 @@ export async function verifySeededManifest(
             form: { post_id: atomPostId(entry!) },
           },
         );
-        expect(audience.status()).toBe(200);
-        expect(await audience.json()).toEqual(audienceForWire(post.visibility));
+        expect(preview.status()).toBe(200);
+        expect((await preview.json()).audience).toEqual(
+          audienceForWire(post.visibility),
+        );
         if (post.publishedAt === null) {
           expect(entry!).toMatch(/<app:draft>yes<\/app:draft>/i);
         } else {

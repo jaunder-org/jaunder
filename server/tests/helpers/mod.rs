@@ -38,7 +38,7 @@ pub use http::{
     post_server_fn_with_ua, prepare_app,
 };
 pub use job_queue::{assert_nothing_enqueued, enqueued, post_feeds, take_feed_regenerations};
-pub use posts::{create_post_json, update_post_json};
+pub use posts::{create_post_json, update_post_json, update_post_json_with_etag};
 pub use registrar::{REGISTERED_SERVER_FN_COUNT, ensure_server_fns_registered};
 pub use session::{
     SeededSession, create_operator_and_session, create_session_for, create_user_and_session,

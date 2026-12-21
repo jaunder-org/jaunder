@@ -7,16 +7,15 @@ use common::test_support::{parse_audience_name, parse_post_body};
 use jiff::ToSpan;
 use server_fn::ServerFn;
 use storage::{AudienceStorage, PostFormat, PostStorage, WriteScope};
-use web::posts::AuthoredPostSnapshot;
 use web::posts::PostInputs;
+use web::posts::{AuthoredPostSnapshot, PostEditorSnapshot};
 
 use rstest::*;
 use rstest_reuse::*;
 
 use crate::helpers::{
     confirmed_created_post, create_post_json, create_session_for, create_user_and_session,
-    make_app, post_form, post_json, post_json_with_credentials, set_public_default_audience,
-    update_post_json,
+    make_app, post_json, post_json_with_credentials, set_public_default_audience, update_post_json,
 };
 use storage::test_support::{
     Backend, SeedRawPost, SeedUser, SeededPost, backends, backends_matrix,
@@ -24,7 +23,8 @@ use storage::test_support::{
 };
 
 use super::fixtures::{
-    get_post_form, list_drafts, list_home_timeline, list_scheduled, publish_post_form,
+    get_post_form, get_post_preview_form, list_drafts, list_home_timeline, list_scheduled,
+    publish_post_form,
 };
 
 fn utc_permalink_date(timestamp: jiff::Timestamp) -> (i32, u32, u32) {
@@ -69,21 +69,6 @@ async fn add_member_confirmed(
         .await
         .expect("audience membership fixture setup should succeed");
     confirmed(outcome, "audience membership fixture setup");
-}
-
-async fn get_post_preview_form(
-    app: Router,
-    post_id: PostId,
-    cookie: Option<&str>,
-) -> (StatusCode, String) {
-    let body = format!("post_id={post_id}");
-    post_form(
-        app,
-        <web::posts::GetPreview as ServerFn>::PATH,
-        body,
-        cookie,
-    )
-    .await
 }
 
 /// Which endpoint a `*_rejects_unauthenticated` case exercises. Each variant
@@ -317,7 +302,7 @@ async fn get_post_preview_shows_draft_to_author_only(#[case] backend: Backend) {
     let after = common::time::UtcInstant::now();
     assert_eq!(status, StatusCode::OK, "author preview failed: {body}");
 
-    let preview: AuthoredPostSnapshot = serde_json::from_str(&body).unwrap();
+    let preview: PostEditorSnapshot = serde_json::from_str(&body).unwrap();
     assert_eq!(preview.post.post.post_id, created.post_id);
     assert_eq!(preview.post.body.as_ref(), "# Preview Draft\n\ndraft\n");
     assert!(preview.post.post.published_at.is_none());

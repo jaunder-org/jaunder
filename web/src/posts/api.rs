@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use common::{
     MutationOutcome,
+    etag::ETag,
     ids::{PostId, RevisionId},
     pagination::PageSize,
     post_body::PostBody,
@@ -317,7 +318,8 @@ fn unpublished_post_from_record(post: PostRecord) -> UnpublishedPost {
 ///
 /// One type for the update, publish, and unpublish endpoints: they answer the
 /// same question — what the post is now — so a caller that handles one handles
-/// all of them.
+/// all of them. Update carries it inside [`UpdatedPost`], beside the validator
+/// its editor needs for the next save.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SavedPost {
     pub timezone: common::time::PublicationTimezone,
@@ -375,6 +377,32 @@ fn create_publication(
 pub struct AuthoredPostSnapshot {
     pub post: AuthoredPost,
     pub fetched_at: UtcInstant,
+}
+
+/// What the Post editor loads: the authored snapshot, the Post's audience
+/// selection, and the content validator of exactly those values.
+///
+/// The editor seeds its form from this one response and sends `content_etag`
+/// back with its save. Computing the validator from the returned post and
+/// audiences means a skew between their two reads can only cause a false
+/// "changed elsewhere", never a lost update (#2316).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PostEditorSnapshot {
+    pub post: AuthoredPost,
+    pub fetched_at: UtcInstant,
+    pub audience: AudienceSelection,
+    pub content_etag: ETag,
+}
+
+/// A saved update: the [`SavedPost`] fields plus the content validator of the
+/// state the update wrote, for the editor's next conditional save.
+///
+/// Flattened so the wire stays the `SavedPost` object with one added field.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdatedPost {
+    #[serde(flatten)]
+    pub post: SavedPost,
+    pub content_etag: ETag,
 }
 
 /// One of the author's not-yet-public posts, as a row in a
@@ -892,10 +920,10 @@ pub async fn get(
     author_post_presentation(post, &theme_route, now).await
 }
 
-/// Retrieves a Post and a same-response time snapshot for its authenticated
-/// author to edit.
+/// Retrieves a Post, its audience selection, its content validator and a
+/// same-response time snapshot for its authenticated author to edit.
 #[macros::server]
-pub async fn get_preview(post_id: PostId) -> WebResult<AuthoredPostSnapshot> {
+pub async fn get_preview(post_id: PostId) -> WebResult<PostEditorSnapshot> {
     let auth = auth::require_auth()
         .await
         .map_err(|e| server::private_post_not_found_error(&e))?;
@@ -910,10 +938,14 @@ pub async fn get_preview(post_id: PostId) -> WebResult<AuthoredPostSnapshot> {
         return Err(InternalError::not_found("Post"));
     }
 
+    let targets = posts.get_post_audiences(post_id).await?;
+    let content_etag = post.content_etag(&targets);
     let fetched_at = UtcInstant::now();
-    Ok(AuthoredPostSnapshot {
+    Ok(PostEditorSnapshot {
         post: server::authored_post(post, true),
         fetched_at,
+        audience: visibility::targets_to_audience_selection(&targets),
+        content_etag,
     })
 }
 
@@ -923,8 +955,16 @@ pub async fn get_preview(post_id: PostId) -> WebResult<AuthoredPostSnapshot> {
 ///
 /// `publish_at` is an optional UTC instant from the editor's datetime control.
 /// See `create` for why it crosses the boundary as a [`UtcInstant`].
+///
+/// `content_etag` is the validator the editor loaded with the Post. When
+/// supplied, a Post changed since then is refused with a conflict and nothing
+/// is written; when omitted (an old client), the save is unconditional.
 #[macros::server(input = Json, skip_all)]
-pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutcome<SavedPost>> {
+pub async fn update(
+    post_id: PostId,
+    post: PostInputs,
+    content_etag: Option<ETag>,
+) -> WebResult<MutationOutcome<UpdatedPost>> {
     let request_clock = UtcInstant::now();
     let PostInputs {
         body,
@@ -973,7 +1013,7 @@ pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutc
             .flatten()
     };
 
-    let (body, title, summary, audiences, publish, expectations, new_tags) = if format
+    let (body, title, summary, audiences, publish, mut expectations, new_tags) = if format
         == PostFormat::Org
     {
         let normalized = normalize_web_org(
@@ -1020,6 +1060,13 @@ pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutc
             structured_tags,
         )
     };
+    // A loaded etag that disagrees with the Org sync marker means one of them is
+    // stale, which is the same refusal as a stale etag.
+    if let Some(content_etag) = content_etag {
+        expectations
+            .expect_content_etag(content_etag)
+            .map_err(|_| InternalError::conflict(PerformUpdateError::StaleContent.to_string()))?;
+    }
 
     let write_scope = expect_context::<WriteScope>();
     let jobs = expect_context::<Arc<dyn JobQueue>>();
@@ -1052,12 +1099,18 @@ pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutc
         PerformUpdateError::StaleContent => InternalError::conflict(error.to_string()),
         error => error.into(),
     })?;
-    let outcome = outcome.map(|record| SavedPost {
-        timezone: record.timezone.clone(),
-        post_id,
-        slug: record.slug.clone(),
-        published_at: record.published_at,
-        permalink: record.permalink(),
+    let outcome = outcome.map(|updated| {
+        let record = updated.mutation.record;
+        UpdatedPost {
+            post: SavedPost {
+                permalink: record.permalink(),
+                timezone: record.timezone,
+                post_id,
+                slug: record.slug,
+                published_at: record.published_at,
+            },
+            content_etag: updated.content_etag,
+        }
     });
     if matches!(&outcome, MutationOutcome::Confirmed(_)) {
         metrics::post(metrics::PostEvent::Updated);
@@ -1070,27 +1123,6 @@ pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutc
 pub async fn get_default_audience_selection() -> WebResult<AudienceSelection> {
     let auth = auth::require_auth().await?;
     let targets = effective_default_audience_targets(auth.user_id).await?;
-    Ok(visibility::targets_to_audience_selection(&targets))
-}
-
-/// Returns the audience-picker selection for an existing post (its current
-/// targeting). Owner-only. Used to pre-select the editor on the edit page.
-#[macros::server]
-pub async fn get_audience_selection(post_id: PostId) -> WebResult<AudienceSelection> {
-    let posts = expect_context::<Arc<dyn PostStorage>>();
-    let auth = auth::require_auth()
-        .await
-        .map_err(|e| server::private_post_not_found_error(&e))?;
-
-    let post = posts
-        .get_post_by_id(post_id, &viewer::viewer_identity().await?)
-        .await?
-        .ok_or_else(|| InternalError::not_found("Post"))?;
-    if post.deleted_at.is_some() || post.user_id != auth.user_id {
-        return Err(InternalError::not_found("Post")); // cov:ignore: storage viewer filtering rejects these rows before this defensive check
-    }
-
-    let targets = posts.get_post_audiences(post_id).await?;
     Ok(visibility::targets_to_audience_selection(&targets))
 }
 
@@ -1822,7 +1854,7 @@ mod server_tests {
     use storage::{
         AudienceStorage, CreatedPost, CurrentPostRevisionSummary, MediaContentLocks,
         MockAudienceStorage, MockPostStorage, PostFormat, PostMutation, PostRecord,
-        PostRevisionMetadata, PostRevisionPage, PostStorage, UpdatePostError,
+        PostRevisionMetadata, PostRevisionPage, PostStorage, PostUpdateMutation, UpdatePostError,
         job_queue::{JobQueue, MockJobQueue},
         test_support::{
             fixture_media_content_locks, fixture_post_media_ownership, mock_write_scope,
@@ -1851,13 +1883,17 @@ mod server_tests {
         }
     }
 
-    fn unchanged_mutation(user_id: UserId) -> PostMutation {
+    fn unchanged_mutation(user_id: UserId) -> PostUpdateMutation {
         let record = owned_post(user_id);
-        PostMutation {
-            previous: record.clone(),
-            record,
-            previous_has_public_audience: false,
-            changed: false,
+        PostUpdateMutation {
+            content_etag: record.content_etag(&[]),
+            mutation: PostMutation {
+                previous: record.clone(),
+                record,
+                previous_has_public_audience: false,
+                changed: false,
+            },
+            audiences: vec![],
         }
     }
 
@@ -2486,6 +2522,7 @@ mod server_tests {
         let result = update(
             PostId::from(1),
             post_inputs(Some(vec![parse_tag_label("rust"), parse_tag_label("web")])),
+            None,
         )
         .await;
         drop(owner);
@@ -2505,7 +2542,7 @@ mod server_tests {
             });
 
         let owner = mutation_owner(posts);
-        let result = update(PostId::from(1), post_inputs(None)).await;
+        let result = update(PostId::from(1), post_inputs(None), None).await;
         drop(owner);
         result.expect("update succeeds");
     }
@@ -2543,6 +2580,7 @@ mod server_tests {
                     named: vec![],
                 }),
             },
+            None,
         )
         .await;
         drop(owner);
@@ -2574,6 +2612,7 @@ mod server_tests {
                 summary: None,
                 audience: None,
             },
+            None,
         )
         .await;
         drop(owner);

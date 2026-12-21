@@ -25,7 +25,7 @@ use crate::posts::media::media_lock_set;
 use crate::posts::models::{PostRecord, UpdatePostInput};
 use crate::posts::search::StoredPostSearchText;
 use crate::posts::tags::{PostTagDiff, post_tag_diff};
-use crate::posts::visibility::{audience_target_from_row, audiences_are_equal};
+use crate::posts::visibility::{audience_targets_from_rows, audiences_are_equal};
 
 /// One stored audience row: its target kind and, for a named audience, its id.
 pub(crate) type AudienceRow = (TargetKind, Option<AudienceId>);
@@ -210,22 +210,7 @@ fn check_expectations(
     let Some(expected_etag) = expected.content_etag.as_ref() else {
         return Ok(());
     };
-    let current_etag = etag::PostContentEtag {
-        timezone: &record.timezone,
-        title: record.title.as_ref(),
-        slug: &record.slug,
-        body: &record.body,
-        format: record.format,
-        summary: record.summary.as_ref(),
-        tags: record.tags.iter().map(|tag| &tag.tag_display).collect(),
-        audiences: locked
-            .audiences
-            .iter()
-            .filter_map(|(kind, audience_id)| audience_target_from_row(*kind, *audience_id))
-            .collect(),
-        draft: record.published_at.is_none(),
-    }
-    .etag();
+    let current_etag = record.content_etag(&audience_targets_from_rows(locked.audiences));
     if expected_etag == &current_etag {
         Ok(())
     } else {
@@ -257,6 +242,7 @@ mod tests {
         parse_post_body, parse_post_summary, parse_post_title, parse_slug, parse_tag_label,
         parse_username, parse_utc_instant,
     };
+    use host::etag;
     use host::render::{PostRenderOutput, render_post_scoped};
 
     const POST: i64 = 7;

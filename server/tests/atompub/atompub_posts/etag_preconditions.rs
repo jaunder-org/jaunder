@@ -2,8 +2,10 @@ use axum::{
     body::Body,
     http::{Method, StatusCode, header},
 };
+use common::ids::PostId;
 use common::root_relative_url::RootRelativeUrl;
 use common::test_support::{parse_post_body, parse_slug};
+use common::visibility::ViewerIdentity;
 use rstest::*;
 use rstest_reuse::*;
 use tower::ServiceExt;
@@ -15,7 +17,7 @@ use crate::helpers::{
 use storage::sql::QueryStorageExt;
 use storage::test_support::{Backend, backends, backends_matrix};
 
-use super::fixtures::{entry_xml, etag_of};
+use super::fixtures::{entry_xml, etag_of, location_post_id};
 
 #[apply(backends)]
 #[tokio::test]
@@ -400,6 +402,65 @@ async fn editing_content_via_put_changes_etag(#[case] backend: Backend) {
         .unwrap()
         .to_string();
     assert_ne!(e1, e2);
+}
+
+// The PUT reply's validator is the one the client's next `If-Match` must
+// carry, so it is the written state's etag and also what a fresh read reports.
+#[apply(backends)]
+#[tokio::test]
+async fn put_response_etag_is_the_written_states_validator(#[case] backend: Backend) {
+    let env = backend.setup().await;
+    let base = &env.base;
+    let session = create_user_and_session(
+        std::sync::Arc::clone(&env.users()),
+        std::sync::Arc::clone(&env.sessions()),
+        env.write_scope(),
+    )
+    .await;
+    let app = make_app!(&env, base);
+    let created = app
+        .clone()
+        .oneshot(atompub_post_xml(&session, "posts", ETAG_POST_XML))
+        .await
+        .unwrap();
+    let post_id = PostId::from(location_post_id(&created));
+    let location = atompub_location(created.headers()[header::LOCATION].to_str().unwrap());
+
+    let updated = app
+        .clone()
+        .oneshot(
+            atompub_at(&session, Method::PUT, &location)
+                .header(header::CONTENT_TYPE, "application/atom+xml")
+                .header(header::IF_MATCH, etag_of(&created))
+                .body(Body::from(entry_xml("Edited", "text", "an edited body")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    let put_etag = etag_of(&updated);
+    assert!(
+        body_string(updated).await.contains("an edited body"),
+        "the reply entry is the written state"
+    );
+
+    let stored = env
+        .posts()
+        .get_post_by_id(post_id, &ViewerIdentity::local(session.user_id))
+        .await
+        .unwrap()
+        .unwrap();
+    let audiences = env.posts().get_post_audiences(post_id).await.unwrap();
+    assert_eq!(put_etag, stored.content_etag(&audiences).to_string());
+    let fetched = app
+        .oneshot(
+            atompub_at(&session, Method::GET, &location)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(etag_of(&fetched), put_etag);
 }
 
 #[apply(backends)]
