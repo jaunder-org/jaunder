@@ -75,7 +75,7 @@ pub use page_state::{
 // Same reason again: the composer and editor state seams are consumed by the
 // wasm-only component.
 pub use compose_state::{
-    ComposeState, CreationComposerSnapshot, PublicationIntent, publication_from_local, submit_gate,
+    ComposeState, CreationComposerSnapshot, publication_from_local, submit_gate,
 };
 pub use composer_collapse::{
     HomeComposerScrollDecision, HomeComposerToggleAction, HomeComposerTogglePresentation,
@@ -95,9 +95,8 @@ pub use composer_presentation::{
     draft_primary_action_label,
 };
 pub use edit_state::{
-    EditLifecycleState, EditPublicationState, InvalidSchedule, LoadedPublication,
-    PublicationTimeEditState, edit_delete_destination, edit_submit_gate, loaded_publication,
-    scheduled_publication_at,
+    EditLifecycleState, EditPublicationState, InvalidSchedule, PublicationTimeEditState,
+    edit_delete_destination, edit_submit_gate,
 };
 
 // The typed edit-route constructor is pure and host-tested in `render`, but

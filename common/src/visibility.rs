@@ -256,6 +256,40 @@ pub fn targets_to_audience_selection(targets: &[AudienceTarget]) -> AudienceSele
     selection
 }
 
+impl AudienceTarget {
+    /// The canonical token for this target in `j:audience` markers and the
+    /// Post content validator.
+    #[must_use]
+    pub fn canonical_value(&self) -> String {
+        match self {
+            Self::Public => "public".to_string(),
+            Self::Subscribers => "subscribers".to_string(),
+            Self::Private => "private".to_string(),
+            Self::Named(id) => format!("named:{id}"),
+        }
+    }
+}
+
+/// Projects a stored target set into its canonical order: an empty set is
+/// explicit Private (ADR-0020), then Public, Subscribers, Named by id, Private.
+///
+/// This order is part of persisted validator bytes, so it must not change.
+#[must_use]
+pub fn canonical_audience_targets(audiences: &[AudienceTarget]) -> Vec<AudienceTarget> {
+    let mut canonical = if audiences.is_empty() {
+        vec![AudienceTarget::Private]
+    } else {
+        audiences.to_vec()
+    };
+    canonical.sort_by_key(|audience| match audience {
+        AudienceTarget::Public => (0, 0),
+        AudienceTarget::Subscribers => (1, 0),
+        AudienceTarget::Named(id) => (2, i64::from(*id)),
+        AudienceTarget::Private => (3, 0),
+    });
+    canonical
+}
+
 /// Admission seam: decides the initial status of a new subscription. Layer A
 /// auto-approves (`Active`); follow approval can replace the one impl below.
 pub trait SubscriptionPolicy: Send + Sync {

@@ -148,6 +148,7 @@ mod tests {
         render_atom, render_json, render_rss,
         test_support::{feed_item, feed_metadata},
     };
+    use common::etag::sha256_of;
     use common::feed::FeedSurface;
     use common::{
         site::{SiteTagline, SiteTitle},
@@ -287,7 +288,7 @@ mod tests {
         // rights must remain byte-identical, not just semantically equivalent.
         let old_json = r#"{"feed_url":"https://example.com/feed.atom","home_page_url":"https://example.com/","items":[{"_jaunder":{"copyright":"© 2024 Ada <&>","license":{"spdx_id":"CC-BY-4.0","url":"https://creativecommons.org/licenses/by/4.0/"},"rights":"CC BY 4.0"},"content_html":"<p>Hi</p>","date_modified":"2026-01-02T03:04:05Z","date_published":"2026-01-02T03:04:05Z","id":"https://example.com/~ada/posts/7","url":"https://example.com/~ada/posts/7"}],"title":"Site","version":"https://jsonfeed.org/version/1.1"}"#;
         assert_eq!(
-            crate::etag::sha256_of(old_json),
+            sha256_of(old_json),
             "\"sha256-bdcfd180c65e64b3b421102e7623ca8fea015e95f19bc752ad64ec2bd4900047\""
         );
         let json = render_json(&metadata, &items);
@@ -311,7 +312,7 @@ mod tests {
         // Atom/RSS retain the complete pre-refactor golden bytes. JSON's new
         // golden is justified above solely by the approved canonical instants.
         assert_eq!(
-            bodies.map(|body| crate::etag::sha256_of(body.body()).to_string()),
+            bodies.map(|body| sha256_of(body.body()).to_string()),
             [
                 "\"sha256-59d4069d2ea71d9dc3c505459b8cb786827e859bdb5c344e1f0a1ff9000b554b\"",
                 "\"sha256-7e762d0517527c413a05b41c8bbde5963ac1ce99172c402a36d76014d2c3bf75\"",

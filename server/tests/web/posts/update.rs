@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::{Router, http::StatusCode};
+use common::etag::PostContentEtag;
 use common::ids::PostId;
 use common::tag::MAX_TAGS_PER_POST;
 use common::test_support::{parse_post_body, parse_slug, parse_tag_label};
@@ -108,11 +109,11 @@ async fn update_post_updates_draft_content_and_slug(#[case] backend: Backend) {
 #[apply(backends)]
 #[tokio::test]
 async fn web_update_preserves_separately_supplied_non_org_title(#[case] backend: Backend) {
+    use common::post_update::PublicationIntent;
     use common::visibility::AudienceTarget;
     use storage::test_support::fixture_post_media_ownership;
     use storage::{
-        PostBookkeepingExpectation, PostUpdate, PublishUpdate,
-        perform_post_update_with_media_ownership,
+        PostBookkeepingExpectation, PostUpdate, perform_post_update_with_media_ownership,
     };
 
     let env = backend.setup().await;
@@ -161,7 +162,7 @@ async fn web_update_preserves_separately_supplied_non_org_title(#[case] backend:
                 title: Some(&title),
                 format,
                 slug_override: Some(&record.slug),
-                publish: PublishUpdate::Unpublish,
+                publish: PublicationIntent::Draft,
                 summary: None,
                 audiences: Some(vec![AudienceTarget::Public]),
                 tags: None,
@@ -1654,7 +1655,7 @@ async fn update_org_current_sync_succeeds_and_stale_sync_preserves_post(#[case] 
         .get_post_audiences(before.post_id)
         .await
         .expect("read current audiences");
-    let current_etag = host::etag::PostContentEtag {
+    let current_etag = PostContentEtag {
         timezone: &before.timezone,
         title: before.title.as_ref(),
         slug: &before.slug,

@@ -3,6 +3,7 @@ use common::ids::{AudienceId, PostId, SubscriptionId, UserId};
 use common::media::MediaSource;
 use common::pagination::PageSize;
 use common::post_title::PostTitle;
+use common::post_update::PublicationIntent;
 use common::slug::Slug;
 use common::tagged_url::HubUrl;
 use common::test_support::{
@@ -505,9 +506,9 @@ async fn seed_backup_timezone_snapshot(
         timezone: Some("Europe/London".parse().unwrap()),
         slug: prior.slug.clone(),
         rendered: host::render::render_post(prior.title, prior.body, prior.format).unwrap(),
-        publish: storage::PublishUpdate::Publish {
-            at: prior.published_at,
-        },
+        publish: prior
+            .published_at
+            .map_or(PublicationIntent::Publish, PublicationIntent::PublishAt),
         summary: prior.summary,
         audiences: Some(vec![AudienceTarget::Public]),
         tags: None,

@@ -1,64 +1,24 @@
 use common::MutationOutcome;
 use common::post_body::PostBody;
+use common::post_update::{PublicationIntent, PublicationState};
 use common::time::{self, UtcInstant};
 use leptos::prelude::*;
 use thiserror::Error;
 
 use super::api::SavedPost;
-use super::compose_state::{self, PublicationIntent};
+use super::compose_state;
 use crate::forms::Field;
-
-/// The publication state captured when the editor response was assembled.
-///
-/// Classification is immutable for the loaded editor: a Scheduled Post that
-/// becomes due while the page is open remains a scheduled edit, avoiding a
-/// browser-clock race in both controls and payload construction. Both published
-/// variants retain the exact stored instant for lossless editing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LoadedPublication {
-    Draft,
-    Scheduled(UtcInstant),
-    Live(UtcInstant),
-}
-
-/// Classify a loaded Post against the server snapshot returned with it.
-#[must_use]
-pub fn loaded_publication(
-    published_at: Option<UtcInstant>,
-    fetched_at: UtcInstant,
-) -> LoadedPublication {
-    match published_at {
-        None => LoadedPublication::Draft,
-        Some(published_at) if published_at.value() > fetched_at.value() => {
-            LoadedPublication::Scheduled(published_at)
-        }
-        Some(published_at) => LoadedPublication::Live(published_at),
-    }
-}
-
-/// Returns the scheduled publication instant, if the server's fetch snapshot
-/// classified the authored post as scheduled.
-#[must_use]
-pub fn scheduled_publication_at(
-    published_at: Option<UtcInstant>,
-    fetched_at: UtcInstant,
-) -> Option<UtcInstant> {
-    match loaded_publication(published_at, fetched_at) {
-        LoadedPublication::Scheduled(at) => Some(at),
-        LoadedPublication::Draft | LoadedPublication::Live(_) => None,
-    }
-}
 
 /// The management surface that owns a Post after a confirmed editor deletion.
 ///
 /// The loaded classification remains authoritative even when a Scheduled Post
 /// becomes due while its editor stays open.
 #[must_use]
-pub fn edit_delete_destination(publication: LoadedPublication) -> &'static str {
+pub fn edit_delete_destination(publication: PublicationState) -> &'static str {
     match publication {
-        LoadedPublication::Draft => "/drafts",
-        LoadedPublication::Scheduled(_) => "/scheduled",
-        LoadedPublication::Live(_) => "/app",
+        PublicationState::Draft => "/drafts",
+        PublicationState::Scheduled(_) => "/scheduled",
+        PublicationState::Published(_) => "/app",
     }
 }
 
@@ -82,7 +42,7 @@ pub struct PublicationTimeEditState {
 pub enum EditPublicationState {
     Draft(RwSignal<String>),
     Scheduled(PublicationTimeEditState),
-    Live(PublicationTimeEditState),
+    Published(PublicationTimeEditState),
 }
 
 /// Last confirmed publication transition for the mounted editor.
@@ -166,30 +126,30 @@ impl PublicationTimeEditState {
 
 impl EditPublicationState {
     #[must_use]
-    pub fn from_loaded(loaded: LoadedPublication, draft_publish_at: RwSignal<String>) -> Self {
+    pub fn from_loaded(loaded: PublicationState, draft_publish_at: RwSignal<String>) -> Self {
         let edit_time = |original| {
             PublicationTimeEditState::new(original, time::local_datetime_from_utc(original))
         };
         match loaded {
-            LoadedPublication::Draft => Self::Draft(draft_publish_at),
-            LoadedPublication::Scheduled(original) => Self::Scheduled(edit_time(original)),
-            LoadedPublication::Live(original) => Self::Live(edit_time(original)),
+            PublicationState::Draft => Self::Draft(draft_publish_at),
+            PublicationState::Scheduled(original) => Self::Scheduled(edit_time(original)),
+            PublicationState::Published(original) => Self::Published(edit_time(original)),
         }
     }
 
     #[must_use]
-    pub fn loaded(self) -> LoadedPublication {
+    pub fn loaded(self) -> PublicationState {
         match self {
-            Self::Draft(_) => LoadedPublication::Draft,
-            Self::Scheduled(state) => LoadedPublication::Scheduled(state.original),
-            Self::Live(state) => LoadedPublication::Live(state.original),
+            Self::Draft(_) => PublicationState::Draft,
+            Self::Scheduled(state) => PublicationState::Scheduled(state.original),
+            Self::Published(state) => PublicationState::Published(state.original),
         }
     }
 
     #[must_use]
     pub fn publication_time(self) -> Option<PublicationTimeEditState> {
         match self {
-            Self::Scheduled(state) | Self::Live(state) => Some(state),
+            Self::Scheduled(state) | Self::Published(state) => Some(state),
             Self::Draft(_) => None,
         }
     }
@@ -231,7 +191,7 @@ pub fn edit_submit_gate(
                 on_click,
             )
         }
-        EditPublicationState::Scheduled(state) | EditPublicationState::Live(state) => {
+        EditPublicationState::Scheduled(state) | EditPublicationState::Published(state) => {
             published_submit_gate(body, also_blocked, state, on_submit)
         }
     }
@@ -279,7 +239,6 @@ fn published_submit_gate(
 mod tests {
     use super::*;
     use crate::forms::Field;
-    use crate::posts::compose_state::PublicationIntent;
     use common::post_body::PostBody;
     use common::time::UtcInstant;
 
@@ -300,50 +259,14 @@ mod tests {
     #[test]
     fn edit_delete_destination_uses_the_loaded_publication_state() {
         let at = instant("2026-08-13T12:00:00Z");
-        assert_eq!(edit_delete_destination(LoadedPublication::Draft), "/drafts");
+        assert_eq!(edit_delete_destination(PublicationState::Draft), "/drafts");
         assert_eq!(
-            edit_delete_destination(LoadedPublication::Scheduled(at)),
+            edit_delete_destination(PublicationState::Scheduled(at)),
             "/scheduled"
         );
-        assert_eq!(edit_delete_destination(LoadedPublication::Live(at)), "/app");
-    }
-
-    #[test]
-    fn loaded_publication_uses_the_server_snapshot_and_retains_the_instant() {
-        let fetched_at = instant("2026-08-13T12:00:00Z");
-        let live_at = instant("2026-08-13T11:59:59.123456789Z");
         assert_eq!(
-            loaded_publication(None, fetched_at),
-            LoadedPublication::Draft
-        );
-        assert_eq!(
-            loaded_publication(Some(instant("2026-08-13T12:00:01Z")), fetched_at),
-            LoadedPublication::Scheduled(instant("2026-08-13T12:00:01Z")),
-        );
-        assert_eq!(
-            loaded_publication(Some(fetched_at), fetched_at),
-            LoadedPublication::Live(fetched_at),
-        );
-        assert_eq!(
-            loaded_publication(Some(live_at), fetched_at),
-            LoadedPublication::Live(live_at),
-        );
-    }
-
-    #[test]
-    fn scheduled_publication_uses_the_fetch_snapshot_and_only_returns_future_instants() {
-        let fetched_at = instant("2026-09-10T12:00:00Z");
-        let scheduled_at = instant("2026-09-10T12:00:01Z");
-
-        assert_eq!(scheduled_publication_at(None, fetched_at), None);
-        assert_eq!(
-            scheduled_publication_at(Some(fetched_at), fetched_at),
-            None,
-            "an instant due at fetch time is already live",
-        );
-        assert_eq!(
-            scheduled_publication_at(Some(scheduled_at), fetched_at),
-            Some(scheduled_at)
+            edit_delete_destination(PublicationState::Published(at)),
+            "/app"
         );
     }
 
@@ -352,7 +275,7 @@ mod tests {
         Owner::new().with(|| {
             let original = instant("2026-09-10T12:00:00Z");
             let loaded = EditPublicationState::from_loaded(
-                LoadedPublication::Live(original),
+                PublicationState::Published(original),
                 RwSignal::new(String::new()),
             );
             let draft_publish_at = RwSignal::new(String::new());
@@ -361,7 +284,7 @@ mod tests {
             state.adopt_settlement::<()>(&Ok(MutationOutcome::CommitIndeterminate(saved(None))));
             assert!(matches!(
                 state.current_publication(loaded, draft_publish_at),
-                EditPublicationState::Live(_)
+                EditPublicationState::Published(_)
             ));
 
             state.adopt_settlement::<()>(&Ok(MutationOutcome::Confirmed(saved(None))));
@@ -379,7 +302,7 @@ mod tests {
             state.adopt_settlement::<()>(&Ok(MutationOutcome::Confirmed(saved(Some(original)))));
             assert!(matches!(
                 state.current_publication(loaded, draft_publish_at),
-                EditPublicationState::Live(_)
+                EditPublicationState::Published(_)
             ));
         });
     }
@@ -391,10 +314,10 @@ mod tests {
             body.set_value("body");
             let seen = RwSignal::new(None);
             let publication = EditPublicationState::from_loaded(
-                LoadedPublication::Draft,
+                PublicationState::Draft,
                 RwSignal::new("2999-02-03T10:15".to_owned()),
             );
-            assert_eq!(publication.loaded(), LoadedPublication::Draft);
+            assert_eq!(publication.loaded(), PublicationState::Draft);
             assert!(publication.publication_time().is_none());
             let (save_disabled, _, schedule_error, click) = edit_submit_gate(
                 body,
@@ -417,7 +340,7 @@ mod tests {
         Owner::new().with(|| {
             let original = instant("2026-11-01T05:30:00.123456789Z");
             let publication = EditPublicationState::from_loaded(
-                LoadedPublication::Live(original),
+                PublicationState::Published(original),
                 RwSignal::new(String::new()),
             );
             let state = publication
@@ -429,7 +352,7 @@ mod tests {
                 state.publication(),
                 Ok(PublicationIntent::PublishAt(original))
             );
-            assert_eq!(publication.loaded(), LoadedPublication::Live(original));
+            assert_eq!(publication.loaded(), PublicationState::Published(original));
         });
     }
 
@@ -441,11 +364,11 @@ mod tests {
             body.set_value("body");
             let seen = RwSignal::new(None);
             let publication = EditPublicationState::from_loaded(
-                LoadedPublication::Scheduled(original),
+                PublicationState::Scheduled(original),
                 RwSignal::new(String::new()),
             );
 
-            assert_eq!(publication.loaded(), LoadedPublication::Scheduled(original));
+            assert_eq!(publication.loaded(), PublicationState::Scheduled(original));
             assert!(publication.publication_time().is_some());
             let (save_disabled, unpublish_disabled, schedule_error, click) = edit_submit_gate(
                 body,
