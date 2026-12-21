@@ -302,7 +302,9 @@ async fn get_post_preview_shows_draft_to_author_only(#[case] backend: Backend) {
     let after = common::time::UtcInstant::now();
     assert_eq!(status, StatusCode::OK, "author preview failed: {body}");
 
-    let preview: PostEditorSnapshot = serde_json::from_str(&body).unwrap();
+    let preview = serde_json::from_str::<PostEditorSnapshot>(&body)
+        .unwrap()
+        .snapshot;
     assert_eq!(preview.post.post.post_id, created.post_id);
     assert_eq!(preview.post.body.as_ref(), "# Preview Draft\n\ndraft\n");
     assert!(preview.post.post.published_at.is_none());

@@ -393,10 +393,13 @@ pub struct AuthoredPostSnapshot {
 /// back with its save. Computing the validator from the returned post and
 /// audiences means a skew between their two reads can only cause a false
 /// "changed elsewhere", never a lost update (#2316).
+///
+/// Flattened so the wire stays the `AuthoredPostSnapshot` object with two
+/// added fields.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PostEditorSnapshot {
-    pub post: AuthoredPost,
-    pub fetched_at: UtcInstant,
+    #[serde(flatten)]
+    pub snapshot: AuthoredPostSnapshot,
     pub audience: AudienceSelection,
     pub content_etag: ETag,
 }
@@ -952,8 +955,10 @@ pub async fn get_preview(post_id: PostId) -> WebResult<PostEditorSnapshot> {
     let content_etag = post.content_etag(&targets);
     let fetched_at = UtcInstant::now();
     Ok(PostEditorSnapshot {
-        post: server::authored_post(post, true),
-        fetched_at,
+        snapshot: AuthoredPostSnapshot {
+            post: server::authored_post(post, true),
+            fetched_at,
+        },
         audience: visibility::targets_to_audience_selection(&targets),
         content_etag,
     })

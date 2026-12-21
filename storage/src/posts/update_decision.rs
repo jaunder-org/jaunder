@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use common::ids::{AudienceId, UserId};
+use common::ids::UserId;
 use common::media::{
     ContentHash, Filename, MediaRef, MediaReference, MediaReferenceForm, MediaReferenceKind,
     MediaSource,
@@ -23,10 +23,7 @@ use crate::posts::media::media_lock_set;
 use crate::posts::models::{PostRecord, PublishUpdate, UpdatePostInput};
 use crate::posts::search::StoredPostSearchText;
 use crate::posts::tags::{PostTagDiff, post_tag_diff};
-use crate::posts::visibility::{audience_targets_from_rows, audiences_are_equal};
-
-/// One stored audience row: its target kind and, for a named audience, its id.
-pub(crate) type AudienceRow = (TargetKind, Option<AudienceId>);
+use crate::posts::visibility::{AudienceRow, audience_targets_from_rows, audiences_are_equal};
 
 /// One stored current-subject media reference row.
 pub(crate) type MediaRefRow = (

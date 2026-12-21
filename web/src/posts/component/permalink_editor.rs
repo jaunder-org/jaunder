@@ -269,19 +269,22 @@ pub fn EditPostPage() -> impl IntoView {
             view! { <p class="j-loading">"Loading\u{2026}"</p> }
         }>
             {move || Suspend::new(async move {
-                match post.await.inspect(|fetched| state.seed_from(&fetched.post)) {
+                match post.await.inspect(|fetched| state.seed_from(&fetched.snapshot.post)) {
                     Ok(fetched) => {
-                        slug_field.set_value(fetched.post.post.slug.as_ref());
+                        let loaded = &fetched.snapshot.post.post;
+                        slug_field.set_value(loaded.slug.as_ref());
                         let loaded_publication = posts::loaded_publication(
-                            fetched.post.post.published_at,
-                            fetched.fetched_at,
+                            loaded.published_at,
+                            fetched.snapshot.fetched_at,
                         );
                         let publication = EditPublicationState::from_loaded(
                             loaded_publication,
                             state.publish_at,
                         );
                         state.audience.set(fetched.audience.clone());
+                        let post_id = loaded.post_id;
                         let lifecycle = posts::EditLifecycleState::new(
+                            post_id,
                             fetched.content_etag.clone(),
                         );
                         support::on_settled(
@@ -290,8 +293,7 @@ pub fn EditPostPage() -> impl IntoView {
                                 lifecycle.adopt_settlement(&settlement);
                             },
                         );
-                        let post_id = fetched.post.post.post_id;
-                        let timezone = fetched.post.post.timezone.clone();
+                        let timezone = loaded.timezone.clone();
                         // The slug is not part of the bundle (the compact shape has
                         // none) — see `seed_from`. A confirmed Unpublish is
                         // authoritative for the new Draft branch, while the fields

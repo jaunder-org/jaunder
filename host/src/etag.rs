@@ -242,7 +242,7 @@ mod tests {
             parse_post_body, parse_post_summary, parse_post_title, parse_slug, parse_tag_label,
             parse_url, parse_utc_instant, rendered_html,
         },
-        time::UtcInstant,
+        time::{PublicationTimezone, UtcInstant},
     };
 
     fn time(day: u32) -> UtcInstant {
@@ -484,7 +484,7 @@ mod tests {
         let title = parse_post_title("Title");
         let body = parse_post_body("Body");
         let slug = parse_slug("scheduled");
-        let timezone = common::time::PublicationTimezone::utc();
+        let timezone = PublicationTimezone::utc();
         let content = |published_at| PostContentEtag {
             timezone: &timezone,
             title: Some(&title),

@@ -261,10 +261,11 @@ pub(crate) const POST_AUDIENCE_ROWS_SQL: &str = "SELECT tk.name, pa.audience_id 
      WHERE pa.post_id = $1 \
      ORDER BY tk.name, pa.audience_id";
 
+/// One stored audience row: its target kind and, for a named audience, its id.
+pub(crate) type AudienceRow = (TargetKind, Option<AudienceId>);
+
 /// Maps stored audience rows to their targets with [`audience_target_from_row`].
-pub(crate) fn audience_targets_from_rows(
-    rows: &[(TargetKind, Option<AudienceId>)],
-) -> Vec<AudienceTarget> {
+pub(crate) fn audience_targets_from_rows(rows: &[AudienceRow]) -> Vec<AudienceTarget> {
     rows.iter()
         .filter_map(|(kind, audience_id)| audience_target_from_row(*kind, *audience_id))
         .collect()

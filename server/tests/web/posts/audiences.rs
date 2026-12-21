@@ -479,3 +479,34 @@ async fn editor_snapshot_rejects_missing_post(#[case] backend: Backend) {
     assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
 }
+
+#[apply(backends)]
+#[tokio::test]
+async fn editor_snapshot_rejects_non_owner(#[case] backend: Backend) {
+    let env = backend.setup().await;
+    let app = make_app!(&env, &env.base);
+    let author_cookie = user_with_cookie(env.users(), env.sessions(), env.write_scope()).await;
+    let other_cookie = user_with_cookie(env.users(), env.sessions(), env.write_scope()).await;
+
+    let (status, body) = create_post_json(
+        app.clone(),
+        PostInputs {
+            publish: Some(true),
+            ..PostInputs::new(parse_post_body("Hello"), PostFormat::Markdown)
+        },
+        Some(&author_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create body: {body}");
+    let created = confirmed_created_post(&body);
+
+    // A different user must not learn another author's targeting or content
+    // validator, even for a published Post they can read.
+    let (status, body) =
+        get_post_preview_form(app.clone(), created.post_id, Some(&other_cookie)).await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
+    assert!(body.contains("Post not found"), "body: {body}");
+    assert!(!body.contains("audience"), "body: {body}");
+    assert!(!body.contains("content_etag"), "body: {body}");
+}

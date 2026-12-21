@@ -1,5 +1,6 @@
 use common::MutationOutcome;
 use common::etag::ETag;
+use common::ids::PostId;
 use common::post_body::PostBody;
 use common::time::{self, UtcInstant};
 use leptos::prelude::*;
@@ -95,6 +96,7 @@ pub enum EditPublicationState {
 /// is refused as stale; if it did not, the etag is still current (#2316).
 #[derive(Clone, Copy)]
 pub struct EditLifecycleState {
+    post_id: PostId,
     confirmed_draft: RwSignal<bool>,
     // Not reactive: only the save dispatch reads it, and a confirmed save must
     // not rebuild the form.
@@ -104,15 +106,21 @@ pub struct EditLifecycleState {
 impl EditLifecycleState {
     /// Starts from the content etag the editor loaded with the Post.
     #[must_use]
-    pub fn new(content_etag: ETag) -> Self {
+    pub fn new(post_id: PostId, content_etag: ETag) -> Self {
         Self {
+            post_id,
             confirmed_draft: RwSignal::new(false),
             content_etag: StoredValue::new(content_etag),
         }
     }
 
+    /// Adopts a confirmed save of this editor's Post. The update action outlives
+    /// a route change between Posts and replays its last value to a newly loaded
+    /// editor, so a settlement for another Post is ignored.
     pub fn adopt_settlement<E>(&self, settlement: &Result<MutationOutcome<UpdatedPost>, E>) {
-        if let Ok(MutationOutcome::Confirmed(saved)) = settlement {
+        if let Ok(MutationOutcome::Confirmed(saved)) = settlement
+            && saved.post.post_id == self.post_id
+        {
             self.confirmed_draft.set(saved.post.published_at.is_none());
             self.content_etag.set_value(saved.content_etag.clone());
         }
@@ -299,7 +307,10 @@ mod tests {
     use crate::posts::compose_state::PublicationIntent;
     use common::post_body::PostBody;
     use common::test_support::parse_etag;
-    use common::time::UtcInstant;
+    use common::time::{PublicationTimezone, UtcInstant};
+
+    /// The Post every fixture settlement saves, and the editors load.
+    const POST: i64 = 1;
 
     fn instant(value: &str) -> UtcInstant {
         value.parse().unwrap()
@@ -312,8 +323,8 @@ mod tests {
     fn saved_with_etag(published_at: Option<UtcInstant>, etag: &str) -> UpdatedPost {
         UpdatedPost {
             post: SavedPost {
-                timezone: common::time::PublicationTimezone::utc(),
-                post_id: 1_i64.into(),
+                timezone: PublicationTimezone::utc(),
+                post_id: PostId::from(POST),
                 slug: "post".parse().unwrap(),
                 published_at,
                 permalink: "/~alice/2026/01/01/post".parse().unwrap(),
@@ -326,7 +337,7 @@ mod tests {
     fn lifecycle_state_sends_the_loaded_etag_until_a_save_is_confirmed() {
         Owner::new().with(|| {
             let loaded = parse_etag("\"sha256-loaded\"");
-            let state = EditLifecycleState::new(loaded.clone());
+            let state = EditLifecycleState::new(PostId::from(POST), loaded.clone());
             assert_eq!(state.content_etag(), loaded);
 
             state.adopt_settlement::<()>(&Ok(MutationOutcome::CommitIndeterminate(
@@ -350,6 +361,34 @@ mod tests {
                 parse_etag("\"sha256-written\""),
                 "a confirmed save adopts the etag of the state it wrote"
             );
+        });
+    }
+
+    #[test]
+    fn lifecycle_state_ignores_a_confirmed_save_of_another_post() {
+        Owner::new().with(|| {
+            let loaded = parse_etag("\"sha256-loaded\"");
+            let state = EditLifecycleState::new(PostId::from(POST + 1), loaded.clone());
+            let draft_publish_at = RwSignal::new(String::new());
+            let live = EditPublicationState::from_loaded(
+                LoadedPublication::Live(instant("2026-09-10T12:00:00Z")),
+                RwSignal::new(String::new()),
+            );
+
+            state.adopt_settlement::<()>(&Ok(MutationOutcome::Confirmed(saved_with_etag(
+                None,
+                "\"sha256-other-post\"",
+            ))));
+
+            assert_eq!(
+                state.content_etag(),
+                loaded,
+                "a replayed save of the previous Post must not become this Post's etag"
+            );
+            assert!(matches!(
+                state.current_publication(live, draft_publish_at),
+                EditPublicationState::Live(_)
+            ));
         });
     }
 
@@ -412,7 +451,8 @@ mod tests {
                 RwSignal::new(String::new()),
             );
             let draft_publish_at = RwSignal::new(String::new());
-            let state = EditLifecycleState::new(parse_etag("\"sha256-loaded\""));
+            let state =
+                EditLifecycleState::new(PostId::from(POST), parse_etag("\"sha256-loaded\""));
 
             state.adopt_settlement::<()>(&Ok(MutationOutcome::CommitIndeterminate(saved(None))));
             assert!(matches!(
