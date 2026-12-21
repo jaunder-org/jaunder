@@ -477,6 +477,56 @@ mod tests {
         assert_ne!(first, second);
     }
 
+    /// Pins exact validator bytes: published `ETag`/`If-Match` values and Org
+    /// sync markers persist across releases, so the canonical preimage
+    /// (field order, audience projection and tokens) must never drift.
+    #[test]
+    fn post_content_etag_bytes_are_stable() {
+        use common::ids::AudienceId;
+        use common::visibility::AudienceTarget;
+        let timezone: common::time::PublicationTimezone = "America/New_York".parse().unwrap();
+        let title = parse_post_title("Title");
+        let slug = parse_slug("a-slug");
+        let body = parse_post_body("Body");
+        let summary = parse_post_summary("Summary");
+        let tags = [parse_tag_label("Rust"), parse_tag_label("go")];
+        let full = PostContentEtag {
+            timezone: &timezone,
+            title: Some(&title),
+            slug: &slug,
+            body: &body,
+            format: PostFormat::Org,
+            summary: Some(&summary),
+            tags: tags.iter().collect(),
+            audiences: vec![
+                AudienceTarget::Named(AudienceId::from(3)),
+                AudienceTarget::Subscribers,
+                AudienceTarget::Public,
+            ],
+            draft: false,
+        };
+        let utc = common::time::PublicationTimezone::utc();
+        let draft = PostContentEtag {
+            timezone: &utc,
+            title: None,
+            slug: &slug,
+            body: &body,
+            format: PostFormat::Markdown,
+            summary: None,
+            tags: vec![],
+            audiences: vec![],
+            draft: true,
+        };
+        assert_eq!(
+            full.etag(),
+            "\"sha256-564bcdaa595e80c02b084883e52d292d297676b0215e8aa0b1a5c0e94c1f86b6\""
+        );
+        assert_eq!(
+            draft.etag(),
+            "\"sha256-b78dc5b2e8c9f969aeccf6e8ce0211fdd1158b4d3c2b2b513fe4c18d09458185\""
+        );
+    }
+
     #[test]
     fn post_content_etag_preserves_format_wire_tokens() {
         for format in [PostFormat::Markdown, PostFormat::Org, PostFormat::Html] {
