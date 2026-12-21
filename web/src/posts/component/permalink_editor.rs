@@ -170,10 +170,11 @@ pub fn PostPage() -> impl IntoView {
                     Ok((fetched_theme, fetched)) => {
                         match presentation.adopt(fetched_theme).await {
                             Ok(crate::app::ThemeAdoption::Applied) => {
-                                let scheduled_at = posts::scheduled_publication_at(
-                                    fetched.post.post.published_at,
-                                    fetched.fetched_at,
-                                );
+                                let scheduled_at = PublicationState::at(
+                                        fetched.post.post.published_at,
+                                        fetched.fetched_at,
+                                    )
+                                    .scheduled_at();
                                 let banner = fetched
                                     .post
                                     .post
@@ -387,10 +388,7 @@ fn EditPostForm(
                 }
             }),
         );
-    let scheduled_at = match publication.loaded() {
-        PublicationState::Scheduled(at) => Some(at),
-        PublicationState::Draft | PublicationState::Published(_) => None,
-    };
+    let scheduled_at = publication.loaded().scheduled_at();
     view! {
         <ScheduledNotice at=scheduled_at timezone />
         <div class="j-compose-grid">

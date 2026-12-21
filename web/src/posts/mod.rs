@@ -96,7 +96,7 @@ pub use composer_presentation::{
 };
 pub use edit_state::{
     EditLifecycleState, EditPublicationState, InvalidSchedule, PublicationTimeEditState,
-    edit_delete_destination, edit_submit_gate, scheduled_publication_at,
+    edit_delete_destination, edit_submit_gate,
 };
 
 // The typed edit-route constructor is pure and host-tested in `render`, but

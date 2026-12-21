@@ -96,6 +96,15 @@ impl PublicationState {
         }
     }
 
+    /// The scheduled instant, when this state is Scheduled.
+    #[must_use]
+    pub const fn scheduled_at(self) -> Option<UtcInstant> {
+        match self {
+            Self::Scheduled(at) => Some(at),
+            Self::Draft | Self::Published(_) => None,
+        }
+    }
+
     /// Return the persistence timestamp represented by this present lifecycle state.
     #[must_use]
     pub const fn published_at(self) -> Option<UtcInstant> {
@@ -181,6 +190,16 @@ mod tests {
         assert_eq!(
             PublicationState::at(Some(earlier()), clock()),
             PublicationState::Published(earlier())
+        );
+    }
+
+    #[test]
+    fn only_a_scheduled_state_has_a_scheduled_instant() {
+        assert_eq!(PublicationState::Draft.scheduled_at(), None);
+        assert_eq!(PublicationState::Published(earlier()).scheduled_at(), None);
+        assert_eq!(
+            PublicationState::Scheduled(later()).scheduled_at(),
+            Some(later())
         );
     }
 

@@ -9,19 +9,6 @@ use super::api::SavedPost;
 use super::compose_state;
 use crate::forms::Field;
 
-/// Returns the scheduled publication instant, if the server's fetch snapshot
-/// classified the authored post as scheduled.
-#[must_use]
-pub fn scheduled_publication_at(
-    published_at: Option<UtcInstant>,
-    fetched_at: UtcInstant,
-) -> Option<UtcInstant> {
-    match PublicationState::at(published_at, fetched_at) {
-        PublicationState::Scheduled(at) => Some(at),
-        PublicationState::Draft | PublicationState::Published(_) => None,
-    }
-}
-
 /// The management surface that owns a Post after a confirmed editor deletion.
 ///
 /// The loaded classification remains authoritative even when a Scheduled Post
@@ -280,23 +267,6 @@ mod tests {
         assert_eq!(
             edit_delete_destination(PublicationState::Published(at)),
             "/app"
-        );
-    }
-
-    #[test]
-    fn scheduled_publication_uses_the_fetch_snapshot_and_only_returns_future_instants() {
-        let fetched_at = instant("2026-09-10T12:00:00Z");
-        let scheduled_at = instant("2026-09-10T12:00:01Z");
-
-        assert_eq!(scheduled_publication_at(None, fetched_at), None);
-        assert_eq!(
-            scheduled_publication_at(Some(fetched_at), fetched_at),
-            None,
-            "an instant due at fetch time is already live",
-        );
-        assert_eq!(
-            scheduled_publication_at(Some(scheduled_at), fetched_at),
-            Some(scheduled_at)
         );
     }
 
