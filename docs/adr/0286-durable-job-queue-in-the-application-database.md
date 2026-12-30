@@ -164,6 +164,27 @@ its timing, so for password reset it runs in the Job.
 
 Current state: [Background jobs](../ARCHITECTURE.md#background-jobs).
 
+## Addendum (2026-12-29): dead Jobs deleted and logged; content logged except secrets (#2303)
+
+As of [#2303](https://github.com/jaunder-org/jaunder/issues/2303), two rules of
+the Decision above were superseded
+([dead and retriable Jobs](drafts/dead-and-retriable-jobs.md)):
+
+- The rule that a Job that failed for good became a dead letter gave way to a
+  split. A Job whose expiry had passed, or whose handler declared its failure
+  unfulfillable, was dead: it was deleted, at settlement or by a claim, and
+  logged as `job.dead`. Rejected mail was the first unfulfillable failure. Every
+  other Job that failed for good was a retriable Job, kept for seven days as
+  before; the code still called it a dead letter.
+- The ban on tracing, logging or counting payloads, keys and diagnostics gave
+  way to "operators may see Job content in logs, except secrets". Each Job type
+  named its secrets, which were blanked before `job.dead` was emitted. Traces
+  and metrics still carried only the failure class.
+
+The rest of this decision, the no-deadlock order included, was unchanged.
+
+Current state: [Background jobs](../ARCHITECTURE.md#background-jobs).
+
 <!--
 Shipping an ADR includes updating docs/ARCHITECTURE.md (and CONTEXT.md when
 the ubiquitous language changes) in the same change — the view is the home

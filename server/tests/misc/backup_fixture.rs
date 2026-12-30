@@ -421,6 +421,10 @@ struct BackupLetter {
 impl Job for BackupLetter {
     const KIND: &'static str = "backup.letter";
     const VERSION: u16 = 1;
+
+    fn secrets(&self) -> Vec<&str> {
+        Vec::new()
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -429,6 +433,10 @@ struct BackupParcel {}
 impl Job for BackupParcel {
     const KIND: &'static str = "backup.parcel";
     const VERSION: u16 = 1;
+
+    fn secrets(&self) -> Vec<&str> {
+        Vec::new()
+    }
 }
 
 const BACKUP_JOB_LEASE: Duration = Duration::from_mins(5);

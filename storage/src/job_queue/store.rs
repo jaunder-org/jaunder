@@ -12,8 +12,8 @@ use common::{
 use sqlx::{Database, Encode, Executor, FromRow, Pool, QueryBuilder, Type};
 
 use super::{
-    ClaimedJob, DeadLetter, DeadLetterCursor, DeadLetterPage, DeadLetterQueue, Failure,
-    FailureClass, JobAttempts, JobClaims, JobDiagnostic, JobError, JobKind, JobQueue,
+    Claimed, ClaimedJob, DeadJob, DeadLetter, DeadLetterCursor, DeadLetterPage, DeadLetterQueue,
+    Failure, FailureClass, JobAttempts, JobClaims, JobDiagnostic, JobError, JobKind, JobQueue,
     JobRedriveError, JobRedriveRejected, JobVersion, NewJob, Requeued, RunnerQueue, Selection,
     StoredFailureClass, StoredJobKey, StoredJobPayload,
 };
@@ -134,14 +134,20 @@ impl ClaimTime {
 /// [`RunnerQueue::claim`] are built from the same conditions, so they agree.
 #[derive(Clone, Copy)]
 enum Condition {
-    /// It is lapsed, and expired or out of attempts.
-    LapsedForGood,
+    /// It is lapsed and expired.
+    LapsedExpired,
+    /// It is lapsed, out of attempts, and not expired.
+    LapsedExhausted,
     /// It is lapsed, and newer work replaces it. If its version is handled, it
     /// could run again.
     LapsedAndSuperseded,
-    /// It is pending, expired or out of attempts, and no job with its key is
-    /// claimed.
-    PendingForGood,
+    /// It is pending and expired, and no job with its key is claimed.
+    PendingExpired,
+    /// It is pending, out of attempts and not expired, and no job with its key
+    /// is claimed.
+    PendingExhausted,
+    /// It is a retriable job, and expired.
+    DeadExpired,
     /// It is pending, may run now, and no job with its key is claimed.
     Due,
     /// It may be claimed.
@@ -173,6 +179,7 @@ where
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
     DB::Arguments: sqlx::IntoArguments<DB>,
     ClaimedRow: for<'r> FromRow<'r, DB::Row>,
+    DeadJob: for<'r> FromRow<'r, DB::Row>,
     (JobId,): for<'r> FromRow<'r, DB::Row>,
 {
     fn push_kind(query: &mut QueryBuilder<DB>, selection: &Selection) {
@@ -196,12 +203,16 @@ where
             .push_storage_bind(time.lapsed_before);
     }
 
-    /// It is expired or out of attempts.
-    fn push_over(query: &mut QueryBuilder<DB>, selection: &Selection, time: ClaimTime) {
+    fn push_expired(query: &mut QueryBuilder<DB>, time: ClaimTime) {
+        query.push("expires_at <= ").push_storage_bind(time.now);
+    }
+
+    /// It is out of attempts, and not expired.
+    fn push_exhausted(query: &mut QueryBuilder<DB>, selection: &Selection, time: ClaimTime) {
         query
-            .push("(attempts >= ")
+            .push("attempts >= ")
             .push_storage_bind(selection.attempt_budget)
-            .push(" OR expires_at <= ")
+            .push(" AND (expires_at IS NULL OR expires_at > ")
             .push_storage_bind(time.now)
             .push(")");
     }
@@ -224,11 +235,17 @@ where
     ) {
         query.push("(");
         match condition {
-            Condition::LapsedForGood => {
+            Condition::LapsedExpired => {
                 Self::push_handled(query, selection, "claimed");
                 Self::push_lapsed(query, time);
                 query.push(" AND ");
-                Self::push_over(query, selection, time);
+                Self::push_expired(query, time);
+            }
+            Condition::LapsedExhausted => {
+                Self::push_handled(query, selection, "claimed");
+                Self::push_lapsed(query, time);
+                query.push(" AND ");
+                Self::push_exhausted(query, selection, time);
             }
             Condition::LapsedAndSuperseded => {
                 query.push("status = 'claimed' AND ");
@@ -242,10 +259,19 @@ where
                 Self::push_live(query, selection, time);
                 query.push(")");
             }
-            Condition::PendingForGood => {
+            Condition::PendingExpired => {
                 Self::push_handled(query, selection, "pending");
-                Self::push_over(query, selection, time);
+                Self::push_expired(query, time);
                 query.push(" AND NOT ").push(same_key("claimed"));
+            }
+            Condition::PendingExhausted => {
+                Self::push_handled(query, selection, "pending");
+                Self::push_exhausted(query, selection, time);
+                query.push(" AND NOT ").push(same_key("claimed"));
+            }
+            Condition::DeadExpired => {
+                Self::push_handled(query, selection, "dead");
+                Self::push_expired(query, time);
             }
             Condition::Due => {
                 Self::push_handled(query, selection, "pending");
@@ -362,8 +388,24 @@ where
         Ok(())
     }
 
-    /// Buries what `condition` chooses, as expired if its expiry has passed
-    /// and as exhausted if not.
+    /// Deletes what `condition` chooses, as dead, and returns it.
+    async fn kill_chosen(
+        connection: &mut DB::Connection,
+        condition: Condition,
+        selections: &[Selection],
+        time: ClaimTime,
+    ) -> Result<Vec<DeadJob>, sqlx::Error> {
+        let mut query = Self::choose(condition, selections, time, CLAIM_SWEEP);
+        query
+            .push(
+                "DELETE FROM job_queue WHERE id IN (SELECT id FROM chosen) \
+                 RETURNING kind, payload_version, payload, diagnostic, ",
+            )
+            .push(ATTEMPTS);
+        query.build_query_as().fetch_all(&mut *connection).await
+    }
+
+    /// Buries what `condition` chooses as exhausted.
     async fn bury_chosen(
         connection: &mut DB::Connection,
         condition: Condition,
@@ -372,13 +414,9 @@ where
     ) -> Result<(), sqlx::Error> {
         let mut query = Self::choose(condition, selections, time, CLAIM_SWEEP);
         query
-            .push("UPDATE job_queue SET failure = CASE WHEN expires_at <= ")
-            .push_storage_bind(time.now)
-            .push(" THEN ")
-            .push_storage_bind(Some(FailureClass::Expired))
-            .push(" ELSE ")
+            .push("UPDATE job_queue SET failure = ")
             .push_storage_bind(Some(FailureClass::Exhausted))
-            .push(" END, terminal_at = ")
+            .push(", terminal_at = ")
             .push_storage_bind(time.now)
             .push(" WHERE id IN (SELECT id FROM chosen) RETURNING id");
         let ids: Vec<JobId> = query
@@ -507,6 +545,7 @@ where
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
     DB::Arguments: sqlx::IntoArguments<DB>,
     ClaimedRow: for<'r> FromRow<'r, DB::Row>,
+    DeadJob: for<'r> FromRow<'r, DB::Row>,
     (JobId,): for<'r> FromRow<'r, DB::Row>,
     (Exists,): for<'r> FromRow<'r, DB::Row>,
 {
@@ -525,9 +564,12 @@ where
         let mut query =
             QueryBuilder::<DB>::new("SELECT EXISTS (SELECT 1 FROM job_queue WHERE FALSE");
         for condition in [
-            Condition::LapsedForGood,
+            Condition::LapsedExpired,
+            Condition::LapsedExhausted,
             Condition::LapsedAndSuperseded,
-            Condition::PendingForGood,
+            Condition::PendingExpired,
+            Condition::PendingExhausted,
+            Condition::DeadExpired,
             Condition::Claimable,
         ] {
             query.push(" OR ");
@@ -550,15 +592,17 @@ where
         free: usize,
         lease: Duration,
         now: UtcInstant,
-    ) -> Result<Vec<ClaimedJob>, JobError> {
+    ) -> Result<Claimed, JobError> {
         if free == 0 {
-            return Ok(Vec::new());
+            return Ok(Claimed::default());
         }
         let connection = DB::write_connection(transaction)?;
         let time = ClaimTime::new(lease, now);
         // A lapsed job is settled before the pending job of its key is judged,
-        // which then may be buried or claimed in its place.
-        Self::bury_chosen(connection, Condition::LapsedForGood, selections, time).await?;
+        // which then may be killed, buried or claimed in its place.
+        let mut dead =
+            Self::kill_chosen(connection, Condition::LapsedExpired, selections, time).await?;
+        Self::bury_chosen(connection, Condition::LapsedExhausted, selections, time).await?;
         let mut query = Self::choose(
             Condition::LapsedAndSuperseded,
             selections,
@@ -567,7 +611,13 @@ where
         );
         query.push("DELETE FROM job_queue WHERE id IN (SELECT id FROM chosen)");
         query.build().execute(&mut *connection).await?;
-        Self::bury_chosen(connection, Condition::PendingForGood, selections, time).await?;
+        dead.extend(
+            Self::kill_chosen(connection, Condition::PendingExpired, selections, time).await?,
+        );
+        Self::bury_chosen(connection, Condition::PendingExhausted, selections, time).await?;
+        // A burial waits for its key's retriable job, so the retriable jobs this
+        // claim holds are taken only once nothing that follows can wait.
+        dead.extend(Self::kill_chosen(connection, Condition::DeadExpired, selections, time).await?);
 
         let limit = RowLimit::at_most(i64::try_from(free).unwrap_or(i64::MAX));
         let mut query = Self::choose(Condition::Claimable, selections, time, limit);
@@ -581,7 +631,7 @@ where
             )
             .push(ATTEMPTS);
         let rows: Vec<ClaimedRow> = query.build_query_as().fetch_all(&mut *connection).await?;
-        Ok(rows
+        let jobs = rows
             .into_iter()
             .map(|row| {
                 let Some(selection) = selections.iter().find(|chosen| chosen.kind == row.kind)
@@ -601,7 +651,8 @@ where
                     created_at: row.created_at,
                 }
             })
-            .collect())
+            .collect();
+        Ok(Claimed { jobs, dead })
     }
 
     #[tracing::instrument(
@@ -632,6 +683,18 @@ where
         now: UtcInstant,
     ) -> Result<Requeued, JobError> {
         let connection = DB::write_connection(transaction)?;
+        let expired = job.has_expired_by(now);
+        if expired || failure.unfulfillable {
+            // A dead job takes no retriable place, so the key's older
+            // retriable job stays as it is.
+            Self::take_claimed(connection, job).await?;
+            let class = if expired {
+                FailureClass::Expired
+            } else {
+                failure.class
+            };
+            return Ok(Requeued::Dead(class));
+        }
         if failure.is_terminal() || job.is_spent_by(next_attempt_at) {
             Self::bury_claimed(connection, job, failure, now).await?;
             return Ok(Requeued::DeadLettered);
@@ -977,8 +1040,8 @@ mod tests {
         test_support::{
             Backend, backends, backends_matrix, bury,
             job_queue::{
-                DIAGNOSTIC, Fixture, LEASE, Letter, Parcel, assert_lost, assert_refused, at,
-                lapsed, letter, recipient, rejected,
+                DIAGNOSTIC, Fixture, LEASE, Letter, Parcel, Spent, assert_lost, assert_refused, at,
+                dead_recipient, lapsed, letter, recipient, rejected, transient,
             },
             job_selection,
         },
@@ -993,6 +1056,10 @@ mod tests {
     impl Job for NextLetter {
         const KIND: &'static str = Letter::KIND;
         const VERSION: u16 = 3;
+
+        fn secrets(&self) -> Vec<&str> {
+            Vec::new()
+        }
     }
 
     #[apply(backends)]
@@ -1038,7 +1105,8 @@ mod tests {
                 Box::pin(async move {
                     let claimed = runner
                         .claim(transaction, &selection, 1, LEASE, at(0))
-                        .await?;
+                        .await?
+                        .jobs;
                     let failure = Failure::from(FailureClass::Rejected);
                     runner
                         .fail(transaction, &claimed[0], failure, at(0), at(0))
@@ -1156,7 +1224,7 @@ mod tests {
         )
         .await;
         let both = vec![job_selection::<Parcel>(), job_selection::<Letter>()];
-        assert_eq!(jobs.claim(both, 9, at(0)).await.len(), 4);
+        assert_eq!(jobs.claim(both, 9, at(0)).await.jobs.len(), 4);
     }
 
     #[apply(backends)]
@@ -1274,6 +1342,54 @@ mod tests {
         assert_eq!(recipient(&jobs.claim_letter(at(2)).await), "new");
     }
 
+    /// An unfulfillable failure kills its job, whatever its class, and leaves
+    /// the key's older retriable job as it was.
+    #[apply(backends)]
+    #[tokio::test]
+    async fn an_unfulfillable_failure_deletes_its_job(
+        #[case] backend: Backend,
+        #[values(FailureClass::Rejected, FailureClass::Transient)] class: FailureClass,
+    ) {
+        let jobs = Fixture::new(backend).await;
+        let older = jobs.bury("older", "key", 0).await;
+        jobs.enqueue(vec![letter("doomed").keyed("key")], at(1))
+            .await;
+        let doomed = jobs.claim_letter(at(1)).await;
+
+        let failure = class.diagnosed(DIAGNOSTIC).unfulfillable();
+        assert!(failure.is_terminal());
+        let settled = jobs.fail(&doomed, failure, at(60), at(2)).await;
+        assert_eq!(settled.unwrap(), Requeued::Dead(class));
+        let dead: Vec<JobId> = jobs.dead().await.iter().map(|job| job.id).collect();
+        assert_eq!(dead, [older]);
+        assert_eq!(jobs.stored().await, 1);
+        assert!(!jobs.has_letters(at(2)).await);
+    }
+
+    /// A failure settled at or after its job's expiry kills the job as
+    /// expired, whatever the failure was.
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_failure_at_or_after_its_expiry_deletes_its_job_as_expired(
+        #[case] backend: Backend,
+        #[values(5, 6)] settled_at: u64,
+        #[values(true, false)] terminal: bool,
+    ) {
+        let jobs = Fixture::new(backend).await;
+        let older = jobs.bury("older", "key", 0).await;
+        let expiring = letter("late").keyed("key").expiring_at(at(5));
+        jobs.enqueue(vec![expiring], at(1)).await;
+        let late = jobs.claim_letter(at(1)).await;
+
+        let failure = if terminal { rejected() } else { transient() };
+        let settled = jobs.fail(&late, failure, at(60), at(settled_at)).await;
+        assert_eq!(settled.unwrap(), Requeued::Dead(FailureClass::Expired));
+        let dead: Vec<JobId> = jobs.dead().await.iter().map(|job| job.id).collect();
+        assert_eq!(dead, [older]);
+        assert_eq!(jobs.stored().await, 1);
+        assert!(!jobs.has_letters(at(settled_at)).await);
+    }
+
     #[apply(backends)]
     #[tokio::test]
     async fn a_dead_letter_replaces_the_one_before_it_with_its_key(#[case] backend: Backend) {
@@ -1299,53 +1415,67 @@ mod tests {
     async fn a_pending_job_is_judged_only_once_its_key_is_free(
         backend: Backend,
         #[values(true, false)] completes: bool,
+        #[values(true, false)] expires: bool,
     ) {
         let jobs = Fixture::new(backend).await;
         jobs.enqueue(vec![letter("old").keyed(1)], at(0)).await;
         let old = jobs.claim_letter(at(0)).await;
-        jobs.enqueue(vec![letter("new").keyed(1).expiring_at(at(2))], at(1))
-            .await;
+        let mut new = letter("new").keyed(1);
+        if expires {
+            new = new.expiring_at(at(2));
+        }
+        jobs.enqueue(vec![new], at(1)).await;
+        if !expires {
+            jobs.spend_attempts(Spent::All).await;
+        }
 
-        // Expired, it waits as any pending job of a claimed key does.
+        // Expired or out of attempts, it waits as any pending job of a claimed
+        // key does.
         assert!(!jobs.has_letters(at(2)).await);
-        assert!(jobs.claim_letters(at(2)).await.is_empty());
+        assert!(jobs.sweep_letters(at(2)).await.is_empty());
         assert!(jobs.dead().await.is_empty());
         if completes {
             jobs.complete(&old).await.unwrap();
         } else {
-            // A retry gives way to the newer job, expired or not.
+            // A retry gives way to the newer job, whatever its state.
             let requeued = jobs.retry(&old, at(60), at(2)).await.unwrap();
             assert_eq!(requeued, Requeued::Superseded);
         }
 
         assert!(jobs.has_letters(at(2)).await);
-        assert!(jobs.claim_letters(at(2)).await.is_empty());
+        let killed = jobs.sweep_letters(at(2)).await;
         let dead = jobs.dead().await;
-        assert_eq!(dead.len(), 1);
-        assert_ne!(dead[0].id, old.id());
-        assert_eq!(dead[0].failure, Some(FailureClass::Expired));
-        assert_eq!(jobs.stored().await, 1);
+        if expires {
+            let killed: Vec<_> = killed.iter().map(dead_recipient).collect();
+            assert_eq!(killed, ["new"]);
+            assert!(dead.is_empty());
+            assert_eq!(jobs.stored().await, 0);
+        } else {
+            assert!(killed.is_empty());
+            assert_eq!(dead.len(), 1);
+            assert_ne!(dead[0].id, old.id());
+            assert_eq!(dead[0].failure, Some(FailureClass::Exhausted));
+            assert_eq!(jobs.stored().await, 1);
+        }
     }
 
     #[apply(backends)]
     #[tokio::test]
-    async fn claim_buries_expired_jobs_whether_pending_or_lapsed(#[case] backend: Backend) {
+    async fn claim_buries_exhausted_jobs_whether_pending_or_lapsed(#[case] backend: Backend) {
         let jobs = Fixture::new(backend).await;
-        jobs.enqueue(
-            vec![
-                letter("never claimed").expiring_at(at(1)),
-                letter("claimed").expiring_at(at(2)),
-            ],
-            at(0),
-        )
-        .await;
-        assert_eq!(recipient(&jobs.claim_letter(at(1)).await), "claimed");
+        jobs.enqueue(vec![letter("claimed")], at(0)).await;
+        jobs.spend_attempts(Spent::AllButOne).await;
+        let last = jobs.claim_letter(at(0)).await;
+        assert_eq!(last.attempt(), JobAttempts::saturating(3));
+        jobs.enqueue(vec![letter("never claimed")], at(0)).await;
+        jobs.spend_attempts(Spent::All).await;
+        assert!(jobs.sweep_letters(at(1)).await.is_empty());
         assert_eq!(jobs.dead().await.len(), 1);
 
         assert!(!jobs.has_letters(at(2)).await, "the claim still holds");
-        assert!(jobs.has_letters(lapsed(1)).await);
-        assert!(jobs.claim_letters(lapsed(1)).await.is_empty());
-        assert!(!jobs.has_letters(lapsed(1)).await);
+        assert!(jobs.has_letters(lapsed(0)).await);
+        assert!(jobs.sweep_letters(lapsed(0)).await.is_empty());
+        assert!(!jobs.has_letters(lapsed(0)).await);
         let buried: Vec<_> = jobs
             .dead()
             .await
@@ -1355,10 +1485,108 @@ mod tests {
         assert_eq!(
             buried,
             [
-                (lapsed(1), Some(FailureClass::Expired)),
-                (at(1), Some(FailureClass::Expired))
+                (lapsed(0), Some(FailureClass::Exhausted)),
+                (at(1), Some(FailureClass::Exhausted))
             ]
         );
+    }
+
+    /// A claim kills the pending and lapsed jobs whose expiry has passed, and
+    /// returns each as it was stored. The key's older retriable job stays.
+    #[apply(backends)]
+    #[tokio::test]
+    async fn claim_kills_expired_jobs_whether_pending_or_lapsed(#[case] backend: Backend) {
+        let jobs = Fixture::new(backend).await;
+        let older = jobs.bury("older", "key", 0).await;
+        jobs.enqueue(vec![letter("claimed").expiring_at(at(3))], at(0))
+            .await;
+        let first = jobs.claim_letter(at(0)).await;
+        jobs.retry(&first, at(1), at(0)).await.unwrap();
+        let never_claimed = letter("never claimed").keyed("key").expiring_at(at(1));
+        jobs.enqueue(vec![never_claimed], at(0)).await;
+
+        assert!(jobs.has_letters(at(1)).await);
+        let claimed = jobs.claim(vec![job_selection::<Letter>()], 10, at(1)).await;
+        let recipients: Vec<_> = claimed.jobs.iter().map(recipient).collect();
+        assert_eq!(recipients, ["claimed"]);
+        let killed = &claimed.dead;
+        assert_eq!(killed.len(), 1);
+        assert_eq!(dead_recipient(&killed[0]), "never claimed");
+        assert_eq!(*killed[0].kind(), JobKind::of::<Letter>());
+        assert_eq!(killed[0].version(), JobVersion::of::<Letter>());
+        assert_eq!(killed[0].attempts(), JobAttempts::saturating(0));
+        assert_eq!(killed[0].failure(), FailureClass::Expired);
+        assert!(killed[0].diagnostic().is_none());
+
+        assert!(!jobs.has_letters(at(2)).await, "the claim still holds");
+        assert!(jobs.has_letters(lapsed(1)).await);
+        let killed = jobs.sweep_letters(lapsed(1)).await;
+        assert!(!jobs.has_letters(lapsed(1)).await);
+        assert_eq!(killed.len(), 1);
+        assert_eq!(dead_recipient(&killed[0]), "claimed");
+        assert_eq!(killed[0].attempts(), JobAttempts::saturating(2));
+        let diagnostic = killed[0].diagnostic().map(JobDiagnostic::as_str);
+        assert_eq!(diagnostic, Some(DIAGNOSTIC));
+        let dead: Vec<JobId> = jobs.dead().await.iter().map(|job| job.id).collect();
+        assert_eq!(dead, [older]);
+        assert_eq!(jobs.stored().await, 1);
+    }
+
+    /// A job that fails for good before its expiry is kept, with its failure,
+    /// and can be redriven until that expiry passes. Then a claim kills it.
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_dead_letter_is_kept_until_its_expiry_and_then_killed(
+        #[case] backend: Backend,
+        #[values(true, false)] terminal: bool,
+    ) {
+        let jobs = Fixture::new(backend).await;
+        let expiring = |to: &str| letter(to).keyed(to).expiring_at(at(20));
+        jobs.enqueue(vec![expiring("redriven"), expiring("expiring")], at(10))
+            .await;
+        let mut redriven = Vec::new();
+        for job in jobs.claim_letters(at(10)).await {
+            let settled = if terminal {
+                jobs.fail(&job, rejected(), at(11), at(11)).await
+            } else {
+                // Its next attempt would come too late.
+                jobs.retry(&job, at(20), at(11)).await
+            };
+            assert_eq!(settled.unwrap(), Requeued::DeadLettered);
+            if recipient(&job) == "redriven" {
+                redriven.push(job.id());
+            }
+        }
+        let class = if terminal {
+            FailureClass::Rejected
+        } else {
+            FailureClass::Transient
+        };
+        let dead = jobs.dead().await;
+        assert_eq!(dead.len(), 2);
+        for letter in &dead {
+            assert_eq!(letter.failure, Some(class));
+            let diagnostic = letter.diagnostic.as_ref().map(JobDiagnostic::as_str);
+            assert_eq!(diagnostic, Some(DIAGNOSTIC));
+        }
+        assert!(!jobs.has_letters(at(19)).await);
+
+        jobs.redrive(redriven, at(19)).await.unwrap();
+        let job = jobs.claim_letter(at(19)).await;
+        assert_eq!(recipient(&job), "redriven");
+        jobs.complete(&job).await.unwrap();
+
+        assert!(jobs.has_letters(at(20)).await);
+        let killed = jobs.sweep_letters(at(20)).await;
+        assert!(!jobs.has_letters(at(20)).await);
+        assert_eq!(killed.len(), 1);
+        assert_eq!(dead_recipient(&killed[0]), "expiring");
+        assert_eq!(killed[0].failure(), FailureClass::Expired);
+        assert_eq!(killed[0].attempts(), JobAttempts::saturating(1));
+        let diagnostic = killed[0].diagnostic().map(JobDiagnostic::as_str);
+        assert_eq!(diagnostic, Some(DIAGNOSTIC));
+        assert!(jobs.dead().await.is_empty());
+        assert_eq!(jobs.stored().await, 0);
     }
 
     #[apply(backends)]
@@ -1381,12 +1609,13 @@ mod tests {
         #[case] backend: Backend,
     ) {
         let jobs = Fixture::new(backend).await;
-        let expiring = |to| letter(to).keyed(1).expiring_at(at(2));
-        jobs.enqueue(vec![expiring("old")], at(0)).await;
+        jobs.enqueue(vec![letter("old").keyed(1)], at(0)).await;
+        jobs.spend_attempts(Spent::AllButOne).await;
         let old = jobs.claim_letter(at(0)).await;
-        jobs.enqueue(vec![expiring("new")], at(1)).await;
+        jobs.enqueue(vec![letter("new").keyed(1)], at(1)).await;
+        jobs.spend_attempts(Spent::All).await;
 
-        assert!(jobs.claim_letters(lapsed(0)).await.is_empty());
+        assert!(jobs.sweep_letters(lapsed(0)).await.is_empty());
         let dead = jobs.dead().await;
         assert_eq!(dead.len(), 1);
         assert_ne!(dead[0].id, old.id(), "the newer job is the one kept");
@@ -1397,6 +1626,11 @@ mod tests {
     #[tokio::test]
     async fn jobs_that_are_not_selected_are_not_touched(#[case] backend: Backend) {
         let jobs = Fixture::new(backend).await;
+        let (queue, scope) = (Arc::clone(&jobs.queue), jobs.env.write_scope());
+        let next = NewJob::new(&NextLetter {}).unwrap().expiring_at(at(1));
+        bury::<NextLetter>(Arc::clone(&queue), &scope, vec![next], rejected(), at(0)).await;
+        let parcel = NewJob::new(&Parcel {}).unwrap().expiring_at(at(1));
+        bury::<Parcel>(queue, &scope, vec![parcel], rejected(), at(0)).await;
         jobs.enqueue(
             vec![
                 NewJob::new(&NextLetter {}).unwrap().expiring_at(at(1)),
@@ -1414,13 +1648,19 @@ mod tests {
         jobs.env
             .base
             .pool()
-            .execute("UPDATE job_queue SET status = 'claimed', claimed_at = next_attempt_at")
+            .execute(
+                "UPDATE job_queue SET status = 'claimed', claimed_at = next_attempt_at \
+                 WHERE status = 'pending'",
+            )
             .await
             .unwrap();
         assert!(!jobs.has_letters(lapsed(0)).await);
         assert!(jobs.claim_letters(lapsed(0)).await.is_empty());
         let claimed = "SELECT COUNT(*) FROM job_queue WHERE status = 'claimed' AND claims = 0";
         assert_eq!(jobs.env.base.pool().scalar_i64(claimed).await.unwrap(), 2);
+        // Nor when they are expired retriable jobs.
+        let dead = "SELECT COUNT(*) FROM job_queue WHERE status = 'dead'";
+        assert_eq!(jobs.env.base.pool().scalar_i64(dead).await.unwrap(), 2);
     }
 
     #[apply(backends)]
@@ -1432,7 +1672,7 @@ mod tests {
         let other = NewJob::new(&NextLetter {}).unwrap().keyed(1);
         jobs.enqueue(vec![other], at(0)).await;
         let selection = vec![job_selection::<NextLetter>()];
-        assert_eq!(jobs.claim(selection, 1, at(0)).await.len(), 1);
+        assert_eq!(jobs.claim(selection, 1, at(0)).await.jobs.len(), 1);
         jobs.enqueue(vec![letter("new").keyed(1)], at(1)).await;
         assert!(!jobs.has_letters(at(1)).await);
         assert!(jobs.claim_letters(at(1)).await.is_empty());
@@ -1452,7 +1692,7 @@ mod tests {
     async fn one_row_this_build_cannot_read_does_not_stop_the_rest(
         backend: Backend,
         #[case] damage: &'static str,
-        #[values("due", "expired", "lapsed")] state: &str,
+        #[values("due", "expired", "exhausted", "lapsed")] state: &str,
     ) {
         let damage = match damage {
             "failure = 'from_the_future'" => {
@@ -1468,6 +1708,9 @@ mod tests {
             bad = bad.expiring_at(at(1));
         }
         jobs.enqueue(vec![bad], at(0)).await;
+        if state == "exhausted" {
+            jobs.spend_attempts(Spent::All).await;
+        }
         if state == "lapsed" {
             jobs.claim_letter(at(0)).await;
         }
@@ -1476,7 +1719,7 @@ mod tests {
         jobs.enqueue(vec![letter("good"), parcel], at(1)).await;
 
         let both = vec![job_selection::<Letter>(), job_selection::<Parcel>()];
-        let claimed = jobs.claim(both, 9, lapsed(0)).await;
+        let claimed = jobs.claim(both, 9, lapsed(0)).await.jobs;
         let letters: Vec<_> = claimed
             .iter()
             .filter(|job| *job.kind() == JobKind::of::<Letter>())
@@ -1516,17 +1759,56 @@ mod tests {
         let jobs = Fixture::new(backend).await;
         let sweep = u64::try_from(CLAIM_SWEEP.value()).unwrap();
         let rows = sweep + sweep / 2;
-        let expiring = (0..rows).map(|_| letter("a").expiring_at(at(1))).collect();
-        jobs.enqueue(expiring, at(0)).await;
+        jobs.enqueue((0..rows).map(|_| letter("a")).collect(), at(0))
+            .await;
+        jobs.spend_attempts(Spent::All).await;
 
         let mut buried = Vec::new();
         while jobs.has_letters(at(1)).await {
-            assert!(jobs.claim_letters(at(1)).await.is_empty());
+            assert!(jobs.sweep_letters(at(1)).await.is_empty());
             let dead = "SELECT COUNT(*) FROM job_queue WHERE status = 'dead'";
             let dead = jobs.env.base.pool().scalar_i64(dead).await.unwrap();
             buried.push(u64::try_from(dead).unwrap());
         }
         assert_eq!(buried, [sweep, rows]);
+    }
+
+    /// Where a claim finds the expired jobs it kills.
+    #[derive(Clone, Copy, Debug)]
+    enum Expired {
+        Pending,
+        Lapsed,
+        DeadLetter,
+    }
+
+    #[apply(backends_matrix)]
+    #[tokio::test]
+    async fn successive_claims_kill_more_rows_than_one_claim_may(
+        backend: Backend,
+        #[values(Expired::Pending, Expired::Lapsed, Expired::DeadLetter)] expired: Expired,
+    ) {
+        let jobs = Fixture::new(backend).await;
+        let sweep = usize::try_from(CLAIM_SWEEP.value()).unwrap();
+        let rows = sweep + sweep / 2;
+        let expiring = (0..rows).map(|_| letter("a").expiring_at(at(10))).collect();
+        match expired {
+            Expired::Pending => jobs.enqueue(expiring, at(0)).await,
+            Expired::Lapsed => {
+                jobs.enqueue(expiring, at(0)).await;
+                let selection = vec![job_selection::<Letter>()];
+                assert_eq!(jobs.claim(selection, rows, at(0)).await.jobs.len(), rows);
+            }
+            Expired::DeadLetter => {
+                jobs.bury_letters(expiring, 0).await;
+            }
+        }
+
+        let mut killed = Vec::new();
+        while jobs.has_letters(lapsed(10)).await {
+            killed.push(jobs.sweep_letters(lapsed(10)).await.len());
+        }
+        assert_eq!(killed, [sweep, rows - sweep]);
+        assert_eq!(jobs.stored().await, 0);
     }
 
     #[apply(backends)]
@@ -1541,13 +1823,14 @@ mod tests {
         jobs.enqueue(vec![NewJob::new(&Parcel {}).unwrap()], at(2))
             .await;
         let both = || vec![job_selection::<Letter>(), job_selection::<Parcel>()];
-        let kinds = |claimed: Vec<ClaimedJob>| -> Vec<String> {
-            let mut kinds: Vec<_> = claimed.iter().map(|job| job.kind().to_string()).collect();
+        let kinds = |claimed: Claimed| -> Vec<String> {
+            let jobs = claimed.jobs.iter();
+            let mut kinds: Vec<_> = jobs.map(|job| job.kind().to_string()).collect();
             kinds.sort();
             kinds
         };
 
-        assert!(jobs.claim(both(), 0, at(2)).await.is_empty());
+        assert!(jobs.claim(both(), 0, at(2)).await.jobs.is_empty());
         assert_eq!(kinds(jobs.claim(both(), 1, at(2)).await), ["test.parcel"]);
         let next = kinds(jobs.claim(both(), 3, at(2)).await);
         assert_eq!(next, ["test.letter", "test.letter", "test.letter"]);
@@ -1797,6 +2080,10 @@ mod tests {
     impl Job for Vec<String> {
         const KIND: &'static str = "test.list";
         const VERSION: u16 = 1;
+
+        fn secrets(&self) -> Vec<&str> {
+            Vec::new()
+        }
     }
 
     #[derive(Deserialize)]
@@ -1811,6 +2098,10 @@ mod tests {
     impl Job for Unencodable {
         const KIND: &'static str = "test.unencodable";
         const VERSION: u16 = 1;
+
+        fn secrets(&self) -> Vec<&str> {
+            Vec::new()
+        }
     }
 
     #[test]
@@ -1852,5 +2143,9 @@ mod tests {
                 "transient"
             ]
         );
+        let unfulfillable = FailureClass::VARIANTS
+            .iter()
+            .all(|class| Failure::from(*class).unfulfillable().is_terminal());
+        assert!(unfulfillable, "an unfulfillable failure is terminal");
     }
 }

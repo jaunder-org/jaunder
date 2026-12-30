@@ -24,7 +24,7 @@ close the work.
 
 ### Deliverable A — storage
 
-- [ ] Task 1: an unfulfillable or expired failure deletes the Job at settlement.
+- [x] Task 1: an unfulfillable or expired failure deletes the Job at settlement.
   - Contract:
     - `Failure` gains an unfulfillable mark, set through a builder such as
       `Failure::unfulfillable(self)`. A marked failure is terminal whatever its
@@ -40,7 +40,7 @@ close the work.
     row, and leave `has_work` false. The older retriable row of the key is kept.
     An unmarked terminal failure, and a spent one, are still buried with their
     class and diagnostic, and can be redriven.
-- [ ] Task 2: a claim kills expired Jobs and reports them.
+- [x] Task 2: a claim kills expired Jobs and reports them.
   - Contract:
     - `RunnerQueue::claim` returns
       `Claimed { jobs: Vec<ClaimedJob>, dead: Vec<DeadJob> }`.
@@ -88,7 +88,7 @@ close the work.
 
 ### Deliverable B — runner, courier and handler
 
-- [ ] Task 3: the runner emits `job.dead`.
+- [x] Task 3: the runner emits `job.dead`.
   - Contract:
     - `Job` gains a required `fn secrets(&self) -> Vec<&str>`, with no default.
       - Every Job implements it: the four mail Jobs, the feed and media Jobs,
@@ -121,7 +121,7 @@ close the work.
     - an `InvitationMail` whose stored diagnostic quotes its code, which appears
       in neither field;
     - an undecodable payload.
-- [ ] Task 4: the courier marks rejected sends, and the reset-request handler
+- [x] Task 4: the courier marks rejected sends, and the reset-request handler
       logs requests that match nobody.
   - Contract:
     - `server/src/job_queue/mail/courier.rs` marks only the `Rejected` 5xx
@@ -141,7 +141,7 @@ close the work.
 
 ### Deliverable C — Collector, policy and docs
 
-- [ ] Task 5: the fields reach VictoriaLogs, and only there.
+- [x] Task 5: the fields reach VictoriaLogs, and only there.
   - Contract:
     - `nix/otel-processors.yaml` adds `keep_keys` statements to the log
       statements only. The `spanevent` statements stay as they are, so none of
@@ -168,7 +168,7 @@ close the work.
     - A record from another `jaunder::` target, and a span event from the
       runner, still lack the admitted keys.
     - The existing checker tests and the NixOS stack assertions still pass.
-- [ ] Task 6: the policy record and the docs.
+- [x] Task 6: the policy record and the docs.
   - Contract:
     - The ADR draft, written through `jaunder-adr`, as the spec's "Policy
       record" describes. It is projected, through `jaunder-adr-projection`, into

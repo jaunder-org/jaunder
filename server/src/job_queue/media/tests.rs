@@ -221,7 +221,7 @@ async fn a_reclaim_out_of_attempts_is_a_dead_letter_naming_the_file_until_redriv
         let claimed = jobs
             .claim(vec![selection.clone()], 1, hours_on(hours))
             .await;
-        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed.jobs.len(), 1);
     }
 
     attempt(&jobs, at_last_attempt).await;

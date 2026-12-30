@@ -20,6 +20,10 @@ pub struct MediaReclaim {
 impl Job for MediaReclaim {
     const KIND: &'static str = "media.reclaim";
     const VERSION: u16 = 1;
+
+    fn secrets(&self) -> Vec<&str> {
+        Vec::new()
+    }
 }
 
 impl MediaReclaim {

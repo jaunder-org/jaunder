@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 
 /**
  * Resolve a capture-file absolute path by asking the `test-support` binary, so the
@@ -9,7 +10,7 @@ import { execFileSync } from "node:child_process";
  * `JAUNDER_CAPTURE_DIR` is unset, so a misconfigured run fails loudly.
  */
 export function capturePathViaTool(
-  stream: "mail" | "websub" | "diag" | "otel",
+  stream: "mail" | "websub" | "diag" | "otel" | "otel-logs",
 ): string {
   return execFileSync("test-support", ["capture-path", stream], {
     stdio: "pipe",
@@ -17,4 +18,12 @@ export function capturePathViaTool(
   })
     .toString()
     .trim();
+}
+
+/** Every non-empty line of the capture file at `path`; none if it is absent. */
+export function captureLines(path: string): string[] {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter((line) => line.length > 0);
 }

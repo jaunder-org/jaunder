@@ -31,6 +31,9 @@ pub struct PasswordResetRequest {
 impl Job for PasswordResetRequest {
     const KIND: &'static str = "mail.password_reset_request";
     const VERSION: u16 = 1;
+    fn secrets(&self) -> Vec<&str> {
+        Vec::new()
+    }
 }
 
 impl PasswordResetRequest {
@@ -59,6 +62,9 @@ pub struct PasswordResetMail {
 impl Job for PasswordResetMail {
     const KIND: &'static str = "mail.password_reset";
     const VERSION: u16 = 1;
+    fn secrets(&self) -> Vec<&str> {
+        Vec::new()
+    }
 }
 
 impl PasswordResetMail {
@@ -95,6 +101,9 @@ pub struct VerificationMail {
 impl Job for VerificationMail {
     const KIND: &'static str = "mail.email_verification";
     const VERSION: u16 = 1;
+    fn secrets(&self) -> Vec<&str> {
+        Vec::new()
+    }
 }
 
 impl VerificationMail {
@@ -122,6 +131,10 @@ pub struct InvitationMail {
 impl Job for InvitationMail {
     const KIND: &'static str = "mail.invitation";
     const VERSION: u16 = 1;
+    /// The code, whose holder can register.
+    fn secrets(&self) -> Vec<&str> {
+        vec![self.code.as_ref()]
+    }
 }
 
 impl InvitationMail {
@@ -235,6 +248,14 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn only_an_invitation_holds_a_secret_its_code() {
+        assert_eq!(invitation().secrets(), ["distinctive-code"]);
+        assert!(request("alice").secrets().is_empty());
+        assert!(PasswordResetMail { user_id: user() }.secrets().is_empty());
+        assert!(verification("alice@example.com").secrets().is_empty());
     }
 
     #[test]

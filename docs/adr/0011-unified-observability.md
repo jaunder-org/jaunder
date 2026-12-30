@@ -464,3 +464,17 @@ OTLP telemetry when an endpoint is configured. The e2e seed harness marks its
 closed seed processes as `e2e.seed.jaunder` or `e2e.seed.test-support` so the VM
 gate can prove both binaries contributed `storage.*` spans to
 `otel-traces.jsonl`.
+
+## Addendum (2026-12-29): job-queue log events carried addresses and identifiers (#2303)
+
+As of [#2303](https://github.com/jaunder-org/jaunder/issues/2303), the PII
+discipline above was amended for two log events
+([dead and retriable Jobs](drafts/dead-and-retriable-jobs.md)): `job.dead` from
+`jaunder::job_queue::runner`, and `password_reset.request.unmatched` from
+`jaunder::job_queue::mail::reset_request`. `job.dead` carried a dead Job's
+payload and diagnostic, so an email address or a remote reply could reach the
+log store; each Job type named its secrets, which were blanked before emission.
+The unmatched event carried the reset identifier as submitted, which could be an
+email address, or a password typed into the wrong field. Spans, span fields,
+metrics and every other event kept the rule above. Current state:
+[ARCHITECTURE.md, "Traces"](../ARCHITECTURE.md#traces).

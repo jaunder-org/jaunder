@@ -9,7 +9,7 @@ use rstest::*;
 use rstest_reuse::*;
 use storage::{
     BackupExportOptions, BackupMode, StorageFactory,
-    job_queue::{Failure, FailureClass, JobAttempts, JobDiagnostic},
+    job_queue::{Failure, JobAttempts},
     mail_jobs::{PasswordResetRequest, VerificationMail},
     test_support::{
         Backend, SeededUser, backends, job_queue::Fixture, recorded_postgres_url, sqlite_url,
@@ -293,22 +293,12 @@ async fn no_secret_reaches_a_log_the_cli_or_a_diagnostic_and_no_token_is_stored(
     for status in [None, Some(450), Some(550)] {
         attempted.extend(attempt_every_kind(&world, &user, status).await);
     }
-    let dead = world.jobs.dead().await;
-    assert_eq!(dead.len(), 3);
+    // Mail refused for good is dead, so nothing is kept to redrive.
+    assert!(world.jobs.dead().await.is_empty());
+    assert_eq!(world.jobs.stored().await, 0);
     let listed = world.listed().await;
-    let refused = world.redrive(&[dead[0].id, JobId::from(-1)]).await;
+    let refused = world.redrive(&[JobId::from(-1)]).await;
     let cli = format!("{listed} {:?}", refused.expect_err("an unknown id"));
-    let rejected = Some(FailureClass::Rejected);
-    assert!(dead.iter().all(|job| job.failure == rejected));
-    let diagnostics = dead.iter().filter_map(|job| job.diagnostic.as_ref());
-    let diagnostics = diagnostics.map(JobDiagnostic::as_str).collect::<Vec<_>>();
-    let diagnostics = diagnostics.join(",");
-    // The operator is told what the server replied, and whom it named.
-    let reply = "550 distinctive-reply for";
-    for told in [&diagnostics, &cli] {
-        assert!(told.contains(reply), "{told}");
-        assert!(told.contains(ADDRESS), "{told}");
-    }
 
     let rows = world.every_row().await;
     let tokens: Vec<String> = attempted
@@ -330,11 +320,25 @@ async fn no_secret_reaches_a_log_the_cli_or_a_diagnostic_and_no_token_is_stored(
     let trace = trace_text(&output);
     assert!(trace.contains("job.attempt.ended"), "{trace}");
     assert_eq!(trace.matches("server.job_queue.mail.storage").count(), 2);
+    // Each kind's death is logged, with what the server replied and whom it
+    // named.
+    let (deaths, others): (Vec<&str>, Vec<&str>) = trace
+        .lines()
+        .partition(|line| line.contains(r#""message":"job.dead""#));
+    let (deaths, others) = (deaths.join("\n"), others.join("\n"));
+    assert_eq!(
+        deaths.matches(r#""failure":"rejected""#).count(),
+        3,
+        "{deaths}"
+    );
+    for logged in ["550 distinctive-reply for", ADDRESS, "invitee@example.com"] {
+        assert!(deaths.contains(logged), "{logged} in {deaths}");
+    }
     let mut secrets = vec![format!("\"{}\"", user.username)];
     secrets.extend(tokens);
     secrets.extend(codes);
     assert_has_none("CLI", &cli, &secrets);
-    assert_has_none("diagnostic", &diagnostics, &secrets);
+    assert_has_none("a dead job's log", &deaths, &secrets);
     secrets.extend(["distinctive-reply", ADDRESS, "invitee@example.com"].map(str::to_owned));
-    assert_has_none("trace", &trace, &secrets);
+    assert_has_none("trace", &others, &secrets);
 }

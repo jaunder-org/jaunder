@@ -1,5 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
-import { capturePathViaTool } from "./capture";
+import { captureLines, capturePathViaTool } from "./capture";
 import {
   browserDiagnosticSpanProjectionFor,
   expect,
@@ -14,13 +13,6 @@ import { SEL } from "./selectors";
 const LOCAL_WARNING = "jaunder swallowed browser error";
 const TELEMETRY_PATH = "/api/client-telemetry";
 const INTAKE_WARNING = "client error swallowed after reporting";
-
-function captureLines(path: string): string[] {
-  if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter((line) => line.length > 0);
-}
 
 type OtlpAttribute = {
   key: string;

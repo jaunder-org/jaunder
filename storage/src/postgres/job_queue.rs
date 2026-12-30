@@ -24,13 +24,15 @@ mod tests {
 
     use crate::{
         WriteScopeError,
-        job_queue::{ClaimedJob, FailureClass, JobError, JobRedriveError, NewJob, Requeued},
+        job_queue::{
+            Claimed, ClaimedJob, FailureClass, JobError, JobRedriveError, NewJob, Requeued,
+        },
         sql::RowCount,
         test_support::{
             Backend, confirmed,
             job_queue::{
-                Fixture, Letter, Operation, Parcel, assert_lost, assert_refused, at, lapsed,
-                letter, recipient,
+                Fixture, Letter, Operation, Parcel, Spent, assert_lost, assert_refused, at,
+                dead_recipient, lapsed, letter, recipient,
             },
             job_selection, postgres_only,
         },
@@ -158,7 +160,7 @@ mod tests {
         }
 
         fn claiming_letters(&self, now: UtcInstant) -> Operation<Vec<ClaimedJob>, JobError> {
-            self.claiming(vec![job_selection::<Letter>()], 10, now)
+            claimed_jobs(self.claiming(vec![job_selection::<Letter>()], 10, now))
         }
 
         /// Claims letters without waiting for anyone.
@@ -231,7 +233,7 @@ mod tests {
         async fn bury_parcel(&self, key: &str) -> JobId {
             self.enqueue(vec![parcel(key)], at(0)).await;
             let claim = self.claiming(vec![job_selection::<Parcel>()], 1, at(0));
-            let claimed = self.run(claim).await.unwrap();
+            let claimed = self.run(claim).await.unwrap().jobs;
             self.run(self.rejecting(&claimed[0], at(0))).await.unwrap();
             claimed[0].id()
         }
@@ -242,6 +244,15 @@ mod tests {
         operation: Operation<T, E>,
     ) -> Operation<(), E> {
         Box::new(move |transaction| Box::pin(async move { operation(transaction).await.map(drop) }))
+    }
+
+    /// `operation`, with only the jobs it claimed.
+    fn claimed_jobs(
+        operation: Operation<Claimed, JobError>,
+    ) -> Operation<Vec<ClaimedJob>, JobError> {
+        Box::new(move |transaction| {
+            Box::pin(async move { operation(transaction).await.map(|claimed| claimed.jobs) })
+        })
     }
 
     fn parcel(key: &str) -> NewJob {
@@ -421,7 +432,11 @@ mod tests {
         }
 
         let first = jobs
-            .hold(jobs.claiming(vec![job_selection::<Letter>()], 2, lapsed(0)))
+            .hold(claimed_jobs(jobs.claiming(
+                vec![job_selection::<Letter>()],
+                2,
+                lapsed(0),
+            )))
             .await;
         let second = jobs.pass_claiming_letters(lapsed(0)).await;
         let mut claimed = first.commit().await;
@@ -587,16 +602,12 @@ mod tests {
         #[values(true, false)] by_the_runner: bool,
     ) {
         let jobs = Fixture::new(backend).await;
-        jobs.enqueue(vec![letter("old").keyed(1).expiring_at(at(2))], at(0))
-            .await;
+        jobs.enqueue(vec![letter("old").keyed(1)], at(0)).await;
+        jobs.spend_attempts(Spent::AllButOne).await;
         let old = jobs.claim_letter(at(0)).await;
-        // Not yet due when the old job is buried, the newer job is left alone
-        // there, and free of any lock when a later claim finds it expired.
-        jobs.enqueue(
-            vec![letter("new").keyed(1).expiring_at(lapsed(2))],
-            lapsed(1),
-        )
-        .await;
+        // Not yet due when the old job is buried, the newer job is not claimed
+        // in its place.
+        jobs.enqueue(vec![letter("new").keyed(1)], lapsed(1)).await;
 
         let burying = if by_the_runner {
             jobs.rejecting(&old, lapsed(0))
@@ -604,6 +615,10 @@ mod tests {
             discarding(jobs.claiming_letters(lapsed(0)))
         };
         let burial = jobs.hold(burying).await;
+        // Out of attempts only once the old job is being buried, the newer job
+        // is left alone there, and free of any lock when a later claim judges
+        // it.
+        jobs.spend_attempts(Spent::All).await;
         assert!(jobs.pass_claiming_letters(lapsed(2)).await.is_empty());
         burial.commit().await;
         assert_eq!(jobs.dead().await[0].id, old.id());
@@ -613,7 +628,7 @@ mod tests {
         let dead = jobs.dead().await;
         assert_eq!(dead.len(), 1);
         assert_ne!(dead[0].id, old.id(), "the newer job is the one kept");
-        assert_eq!(dead[0].failure, Some(FailureClass::Expired));
+        assert_eq!(dead[0].failure, Some(FailureClass::Exhausted));
         assert_eq!(jobs.stored().await, 1);
     }
 
@@ -623,8 +638,8 @@ mod tests {
     async fn a_claim_passes_over_a_lapsed_job_its_runner_is_burying(#[case] backend: Backend) {
         let jobs = Fixture::new(backend).await;
         jobs.bury("dead", "key", 0).await;
-        jobs.enqueue(vec![letter("old").keyed("key").expiring_at(at(2))], at(1))
-            .await;
+        jobs.enqueue(vec![letter("old").keyed("key")], at(1)).await;
+        jobs.spend_attempts(Spent::AllButOne).await;
         let old = jobs.claim_letter(at(1)).await;
 
         // The runner stops once it holds the key's dead letter. Had it not
@@ -651,8 +666,8 @@ mod tests {
     ) {
         let jobs = Fixture::new(backend).await;
         let dead = jobs.bury("dead", "key", 0).await;
-        jobs.enqueue(vec![letter("new").keyed("key").expiring_at(at(2))], at(1))
-            .await;
+        jobs.enqueue(vec![letter("new").keyed("key")], at(1)).await;
+        jobs.spend_attempts(Spent::AllButOne).await;
         let new = jobs.claim_letter(at(1)).await;
 
         let redriving = || jobs.redriving(vec![dead], at(2));
@@ -833,8 +848,8 @@ mod tests {
     ) {
         let jobs = Fixture::new(backend).await;
         let dead = jobs.bury("dead", "key", 0).await;
-        jobs.enqueue(vec![letter("new").keyed("key").expiring_at(at(2))], at(1))
-            .await;
+        jobs.enqueue(vec![letter("new").keyed("key")], at(1)).await;
+        jobs.spend_attempts(Spent::All).await;
 
         // Its transaction stays open after the refusal.
         let queue = Arc::clone(&jobs.queue);
@@ -843,7 +858,7 @@ mod tests {
                 Box::pin(async move { Ok(queue.redrive(transaction, &[dead], None, at(1)).await) })
             }))
             .await;
-        // The expired pending job is buried, replacing the key's dead letter.
+        // The exhausted pending job is buried, replacing the key's retriable job.
         assert!(jobs.pass_claiming_letters(at(2)).await.is_empty());
         let refused = redrive.commit().await;
         assert_refused(&refused.map_err(WriteScopeError::Operation));
@@ -869,22 +884,73 @@ mod tests {
             .hold(jobs.enqueuing(vec![letter("first's").keyed("a")], at(1)))
             .await;
         let redrive = jobs.block(jobs.redriving(dead, at(1)), 1).await;
-        jobs.enqueue(
-            vec![
-                letter("second's").keyed("b"),
-                parcel("b").expiring_at(at(1)),
-            ],
-            at(1),
-        )
-        .await;
+        jobs.enqueue(vec![parcel("b")], at(1)).await;
+        jobs.spend_attempts(Spent::All).await;
+        jobs.enqueue(vec![letter("second's").keyed("b")], at(1))
+            .await;
         // It claims the second key's job and buries the parcel, replacing a dead
         // letter that the redrive has not reached.
         let selections = vec![job_selection::<Letter>(), job_selection::<Parcel>()];
         let claimed = jobs.pass(jobs.claiming(selections, 20, at(1))).await;
         newer.commit().await;
 
-        assert_eq!(recipients(&claimed.unwrap()), ["second's"]);
+        assert_eq!(recipients(&claimed.unwrap().jobs), ["second's"]);
         assert_refused(&redrive.await.unwrap());
+    }
+
+    // A claim's deletion of expired retriable jobs: it passes over those another
+    // transaction holds, and comes after everything in the claim that can wait.
+
+    #[apply(postgres_only)]
+    // reason: SQLite has one writer, so its write transactions never overlap.
+    #[tokio::test]
+    async fn a_claim_passes_over_an_expired_dead_letter_being_redriven(#[case] backend: Backend) {
+        let jobs = Fixture::new(backend).await;
+        let expiring = letter("dead").keyed("key").expiring_at(at(2));
+        let dead = jobs.bury_letters(vec![expiring], 0).await;
+
+        // A redrive whose clock runs behind takes a letter the claim's clock
+        // finds expired.
+        let redrive = jobs.hold(jobs.redriving(dead, at(1))).await;
+        let claim = jobs.claiming(vec![job_selection::<Letter>()], 10, at(2));
+        let claimed = jobs.pass(claim).await.unwrap();
+        assert!(claimed.jobs.is_empty());
+        assert!(claimed.dead.is_empty());
+        redrive.commit().await;
+
+        // The redriven copy keeps its expiry.
+        let killed = jobs.sweep_letters(at(2)).await;
+        assert_eq!(killed.len(), 1);
+        assert_eq!(dead_recipient(&killed[0]), "dead");
+        assert_eq!(jobs.stored().await, 0);
+    }
+
+    #[apply(postgres_only)]
+    // reason: SQLite has one writer, so its write transactions never overlap.
+    #[tokio::test]
+    async fn a_redrive_and_a_claim_that_kills_do_not_deadlock(#[case] backend: Backend) {
+        let jobs = Fixture::new(backend).await;
+        let expiring = |key| letter(key).keyed(key).expiring_at(at(5));
+        let dead = jobs
+            .bury_letters(vec![expiring("b"), expiring("c")], 0)
+            .await;
+        // The redrive holds the pending place of "b" while it waits for "c".
+        let newer = jobs
+            .hold(jobs.enqueuing(vec![letter("c's").keyed("c")], at(1)))
+            .await;
+        let redrive = jobs.block(jobs.redriving(dead, at(1)), 1).await;
+
+        // It kills both retriable jobs, neither of which the redrive has taken.
+        let claim = jobs.claiming(vec![job_selection::<Letter>()], 10, at(5));
+        let claimed = jobs.pass(claim).await.unwrap();
+        let mut killed: Vec<_> = claimed.dead.iter().map(dead_recipient).collect();
+        killed.sort();
+        assert_eq!(killed, ["b", "c"]);
+        newer.commit().await;
+
+        assert_refused(&redrive.await.unwrap());
+        assert!(jobs.dead().await.is_empty());
+        assert_eq!(recipient(&jobs.claim_letter(at(5)).await), "c's");
     }
 
     #[apply(postgres_only)]

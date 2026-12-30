@@ -1459,6 +1459,7 @@ mod tests {
         })
         .await;
         claimed
+            .jobs
             .iter()
             .map(|job| job.decode::<MediaReclaim>().unwrap().media())
             .collect()

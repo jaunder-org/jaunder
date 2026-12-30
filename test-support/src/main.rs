@@ -6,14 +6,17 @@ mod seed_e2e;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
 use common::display_name::DisplayName;
+use common::email::Email;
 use host::capture;
-use storage::DbConnectOptions;
+use serde_json::to_string;
+use storage::{DbConnectOptions, StorageRuntimeConfig, open_existing_database};
 use test_support::{
     FeedJobPhase, SandboxMediaOwnershipResolver, SandboxProfile, create_session_for_user,
     create_user,
     performance::{PerformanceSeedReceipt, PerformanceSeedStorage, seed_performance_fixture},
     reset_mail, sandbox_profile_anchor, seed_dead_letters, seed_demo_sandbox_profile,
-    seed_posts_for_user, seed_published_author_theme, seed_standard_sandbox_profile, seed_user,
+    seed_expired_invitation_mail, seed_posts_for_user, seed_published_author_theme,
+    seed_standard_sandbox_profile, seed_user,
 };
 
 #[derive(Parser)]
@@ -126,6 +129,16 @@ enum Commands {
         #[arg(long)]
         count: usize,
     },
+    /// Seed one retriable invitation mail whose expiry has passed, and print its
+    /// code as a JSON string.
+    SeedExpiredInvitationMail {
+        /// Database URL (`sqlite:...` or `postgres://...`) — the server's `--db`.
+        #[arg(long, env = "JAUNDER_DB")]
+        db: DbConnectOptions,
+        /// The address the mail was for, which identifies its dead Job's log.
+        #[arg(long)]
+        recipient: Email,
+    },
     /// Create a fixture user through the real storage path.
     CreateUser {
         /// Database URL (`sqlite:...` or `postgres://...`) — the server's `--db`.
@@ -176,7 +189,8 @@ enum Commands {
     /// Reset the mail-capture file (delete it; missing is fine). Derives
     /// `<JAUNDER_CAPTURE_DIR>/mail.jsonl`; errors if the capture dir is unset.
     ResetMail,
-    /// Print the resolved capture-file path for a stream (`mail`/`websub`/`diag`/`otel`),
+    /// Print the resolved capture-file path for a stream
+    /// (`mail`/`websub`/`diag`/`otel`/`otel-logs`),
     /// derived from `JAUNDER_CAPTURE_DIR`; collector streams resolve to an instance
     /// directory's capture root. Errors on an unset dir or unknown stream.
     CapturePath {
@@ -351,6 +365,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Commands::SeedDeadLetters { db, phase, count } => {
             let storage_runtime = storage_runtime_config(&db)?;
             cmd_seed_dead_letters(&db, &storage_runtime, phase, count).await
+        }
+        Commands::SeedExpiredInvitationMail { db, recipient } => {
+            let storage_runtime = storage_runtime_config(&db)?;
+            cmd_seed_expired_invitation_mail(&db, &storage_runtime, recipient).await
         }
         Commands::CreateUser {
             db,
@@ -614,6 +632,19 @@ async fn cmd_seed_dead_letters(
     let (jobs, runner) = (factory.job_queue(), factory.runner_queue());
     let ids = seed_dead_letters(jobs, runner, factory.write_scope(), phase, count).await?;
     println!("{}", serde_json::to_string(&ids)?);
+    Ok(())
+}
+
+/// Seed one expired, retriable invitation mail and print its code.
+async fn cmd_seed_expired_invitation_mail(
+    db: &DbConnectOptions,
+    runtime: &StorageRuntimeConfig,
+    recipient: Email,
+) -> anyhow::Result<()> {
+    let factory = open_existing_database(db, runtime).await?;
+    let (jobs, runner) = (factory.job_queue(), factory.runner_queue());
+    let code = seed_expired_invitation_mail(jobs, runner, factory.write_scope(), recipient).await?;
+    println!("{}", to_string(code.as_ref())?);
     Ok(())
 }
 
@@ -1117,6 +1148,13 @@ mod tests {
         }))
         .await
         .expect("seed-dead-letters should dispatch and succeed");
+
+        run(cli(Commands::SeedExpiredInvitationMail {
+            db: db.clone(),
+            recipient: "expired-invitee@example.com".parse().expect("recipient"),
+        }))
+        .await
+        .expect("seed-expired-invitation-mail should dispatch and succeed");
 
         run(cli(Commands::SeedUser {
             db: db.clone(),

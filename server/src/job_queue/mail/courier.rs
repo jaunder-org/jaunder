@@ -12,6 +12,7 @@ use common::{
 use futures_util::future::BoxFuture;
 use host::{
     error::{self, ErrorClass, ErrorKind, SwallowedSource},
+    invite::InviteCode,
     mail,
     metrics::EmailKind,
 };
@@ -68,14 +69,14 @@ impl Courier {
         Ok((format!("{link}?token={}", token.as_ref()), token))
     }
 
-    /// Sends a message, which may carry `token`.
+    /// Sends a message, which may carry `secret`.
     pub(super) async fn send(
         &self,
         kind: EmailKind,
         recipient: Email,
         subject: &str,
         body_text: String,
-        token: Option<&RawToken>,
+        secret: Option<Secret<'_>>,
     ) -> Result<(), Failure> {
         let message = EmailMessage {
             from: None,
@@ -91,8 +92,28 @@ impl Courier {
                     ErrorClass::External,
                     "server.job_queue.mail.send",
                 );
-                failure_of(&error, token)
+                failure_of(&error, secret)
             })
+    }
+}
+
+/// A secret that a message carries, which a reply echoing the message could
+/// quote.
+#[derive(Clone, Copy)]
+pub(super) enum Secret<'a> {
+    /// Never stored raw (ADR-0133).
+    Token(&'a RawToken),
+    /// Lets its holder register.
+    InviteCode(&'a InviteCode),
+}
+
+impl Secret<'_> {
+    /// `text`, with every copy of the secret replaced by its name.
+    fn redact(self, text: &str) -> String {
+        match self {
+            Self::Token(token) => text.replace(token.as_ref(), "[token]"),
+            Self::InviteCode(code) => text.replace(code.as_ref(), "[code]"),
+        }
     }
 }
 
@@ -112,9 +133,10 @@ fn report(kind: ErrorKind, class: ErrorClass, context: &'static str) {
 }
 
 /// What the queue stores of `error`: its class, and its text, which quotes any
-/// SMTP reply with its code. A reply that echoes the message could quote
-/// `token`, which is never stored raw (ADR-0133).
-fn failure_of(error: &MailError, token: Option<&RawToken>) -> Failure {
+/// SMTP reply with its code, without `secret`. A refusal for good means the
+/// message can never be delivered, so its failure is unfulfillable and the mail
+/// dies rather than waiting to be redriven.
+fn failure_of(error: &MailError, secret: Option<Secret<'_>>) -> Failure {
     let class = match error {
         MailError::NotConfigured => FailureClass::NotConfigured,
         // These ask for authentication, or for a different one, which an
@@ -129,10 +151,15 @@ fn failure_of(error: &MailError, token: Option<&RawToken>) -> Failure {
         MailError::Refused { .. } | MailError::Send(_) => FailureClass::Transient,
     };
     let mut text = error.to_string();
-    if let Some(token) = token {
-        text = text.replace(token.as_ref(), "[token]");
+    if let Some(secret) = secret {
+        text = secret.redact(&text);
     }
-    class.diagnosed(text)
+    let failure = class.diagnosed(text);
+    if class == FailureClass::Rejected {
+        failure.unfulfillable()
+    } else {
+        failure
+    }
 }
 
 #[cfg(test)]
@@ -207,23 +234,26 @@ mod tests {
         failure
     }
 
+    /// Only a refusal for good, and not one that asks for authentication, marks
+    /// the mail as one that nothing could fulfil.
     #[rstest]
-    #[case(421, FailureClass::Transient)]
-    #[case(450, FailureClass::Transient)]
-    #[case(451, FailureClass::Transient)]
-    #[case(500, FailureClass::Rejected)]
-    #[case(521, FailureClass::Rejected)]
-    #[case(530, FailureClass::Transient)]
-    #[case(534, FailureClass::Transient)]
-    #[case(535, FailureClass::Transient)]
-    #[case(538, FailureClass::Transient)]
-    #[case(550, FailureClass::Rejected)]
-    #[case(553, FailureClass::Rejected)]
-    #[case(554, FailureClass::Rejected)]
+    #[case(421, FailureClass::Transient, false)]
+    #[case(450, FailureClass::Transient, false)]
+    #[case(451, FailureClass::Transient, false)]
+    #[case(500, FailureClass::Rejected, true)]
+    #[case(521, FailureClass::Rejected, true)]
+    #[case(530, FailureClass::Transient, false)]
+    #[case(534, FailureClass::Transient, false)]
+    #[case(535, FailureClass::Transient, false)]
+    #[case(538, FailureClass::Transient, false)]
+    #[case(550, FailureClass::Rejected, true)]
+    #[case(553, FailureClass::Rejected, true)]
+    #[case(554, FailureClass::Rejected, true)]
     #[tokio::test]
     async fn an_smtp_reply_is_classified_by_its_status_and_kept_whole(
         #[case] status: u16,
         #[case] class: FailureClass,
+        #[case] unfulfillable: bool,
     ) {
         let failure = refusal(status).await;
         assert_eq!(failure.class, class);
@@ -234,6 +264,33 @@ mod tests {
             diagnostic.contains("distinctive reply text"),
             "{diagnostic}"
         );
+        let unmarked = class.diagnosed(diagnostic);
+        let marked = if unfulfillable {
+            unmarked.unfulfillable()
+        } else {
+            unmarked
+        };
+        assert_eq!(failure, marked);
+    }
+
+    #[test]
+    fn a_reply_that_quotes_a_secret_is_kept_without_it() {
+        let refusal = |reply: &str| MailError::Refused {
+            status: 550,
+            source: reply.to_owned().into(),
+        };
+        let token = RawToken::from_generated("distinctive-token");
+        let code: InviteCode = "distinctive-code".parse().expect("code");
+        for (secret, raw, name) in [
+            (Secret::Token(&token), "distinctive-token", "[token]"),
+            (Secret::InviteCode(&code), "distinctive-code", "[code]"),
+        ] {
+            let reply = format!("no mailbox for {raw}, quoting {raw}");
+            let failure = failure_of(&refusal(&reply), Some(secret));
+            let text = diagnostic(&failure);
+            let kept = format!("no mailbox for {name}, quoting {name}");
+            assert!(text.contains(&kept), "{text}");
+        }
     }
 
     fn diagnostic(failure: &Failure) -> &str {

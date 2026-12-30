@@ -1435,6 +1435,10 @@ mod reader_tests {
         impl Job for Pending {
             const KIND: &'static str = "corpus.pending";
             const VERSION: u16 = 1;
+
+            fn secrets(&self) -> Vec<&str> {
+                Vec::new()
+            }
         }
 
         #[derive(serde::Serialize, serde::Deserialize)]
@@ -1443,6 +1447,10 @@ mod reader_tests {
         impl Job for Claimed {
             const KIND: &'static str = "corpus.claimed";
             const VERSION: u16 = 1;
+
+            fn secrets(&self) -> Vec<&str> {
+                Vec::new()
+            }
         }
 
         const LEASE: Duration = Duration::from_mins(5);

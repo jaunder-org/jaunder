@@ -28,6 +28,7 @@ pub async fn enqueued<J: Job>(env: &TestEnv) -> Vec<J> {
     })
     .await;
     claimed
+        .jobs
         .iter()
         .map(|job| job.decode().expect("a payload of its kind"))
         .collect()

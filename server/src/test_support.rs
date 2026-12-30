@@ -19,6 +19,9 @@ use std::{io, path::Path};
 
 use reqwest::Client;
 #[cfg(test)]
+use serde_json::{Value, from_str};
+
+#[cfg(test)]
 use storage::{DbConnectOptions, SiteConfigStorage, SqliteSiteConfigStorage};
 use tempfile::{Builder, TempDir};
 
@@ -121,6 +124,27 @@ pub(crate) fn trace_capture_at(
 pub(crate) fn trace_text(output: &Arc<std::sync::Mutex<Vec<u8>>>) -> String {
     std::io::Write::flush(&mut SharedWriter(output.clone())).expect("flush trace");
     String::from_utf8(output.lock().expect("trace lock").clone()).expect("utf8 trace")
+}
+
+/// The fields, without the message, of each event in `output` whose message is
+/// `message`; each must come from `target`.
+#[cfg(test)]
+pub(crate) fn trace_events(
+    output: &Arc<std::sync::Mutex<Vec<u8>>>,
+    target: &str,
+    message: &str,
+) -> Vec<Value> {
+    trace_text(output)
+        .lines()
+        .map(|line| from_str::<Value>(line).expect("JSON event"))
+        .filter(|event| event["fields"]["message"] == message)
+        .map(|mut event| {
+            assert_eq!(event["target"], target);
+            let fields = event["fields"].as_object_mut().expect("fields");
+            fields.remove("message");
+            event["fields"].take()
+        })
+        .collect()
 }
 
 /// A directory for test sockets, short enough for `sun_path` (107 bytes): the

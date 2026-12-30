@@ -15,7 +15,7 @@ use storage::{
 };
 
 use super::{
-    courier::{self, Courier},
+    courier::{self, Courier, Secret},
     schedule::BACKOFFS,
 };
 use crate::job_queue::{Backoffs, Handler};
@@ -181,7 +181,7 @@ impl<J: TokenMail> Handler for TokenMailHandler<J> {
                 format!(
                     "Click the link below to {purpose}:\n\n{link}\n\nThis link expires in {lifetime}."
                 ),
-                Some(&token),
+                Some(Secret::Token(&token)),
             )
             .await?;
         J::sent();

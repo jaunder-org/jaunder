@@ -52,7 +52,8 @@ pub async fn bury<J: Job>(
             let lease = Duration::from_mins(5);
             let claimed = queue
                 .claim(transaction, &selection, free, lease, now)
-                .await?;
+                .await?
+                .jobs;
             for job in &claimed {
                 let settled = queue
                     .fail(transaction, job, failure.clone(), now, now)
@@ -155,7 +156,7 @@ pub mod queue {
 
     use crate::{
         WriteScopeError, WriteTransaction,
-        job_queue::{ClaimedJob, DeadLetter, Job, JobError, NewJob, Selection},
+        job_queue::{Claimed, DeadLetter, Job, JobError, NewJob, Selection},
         test_support::{Backend, TestEnv, WholeJobQueue, confirmed},
     };
 
@@ -169,6 +170,10 @@ pub mod queue {
     impl Job for Letter {
         const KIND: &'static str = "test.letter";
         const VERSION: u16 = 2;
+
+        fn secrets(&self) -> Vec<&str> {
+            Vec::new()
+        }
     }
 
     /// A letter to `to`.
@@ -225,7 +230,7 @@ pub mod queue {
             selections: Vec<Selection>,
             free: usize,
             now: UtcInstant,
-        ) -> Operation<Vec<ClaimedJob>, JobError> {
+        ) -> Operation<Claimed, JobError> {
             let queue = Arc::clone(&self.queue);
             Box::new(move |transaction| {
                 Box::pin(async move {
@@ -254,7 +259,7 @@ pub mod queue {
             selections: Vec<Selection>,
             free: usize,
             now: UtcInstant,
-        ) -> Vec<ClaimedJob> {
+        ) -> Claimed {
             self.run(self.claiming(selections, free, now))
                 .await
                 .unwrap()
@@ -303,7 +308,8 @@ pub mod queue {
         use crate::{
             WriteScopeError,
             job_queue::{
-                ClaimedJob, Failure, FailureClass, Job, JobError, JobRedriveError, NewJob, Requeued,
+                ClaimedJob, DeadJob, Failure, FailureClass, Job, JobError, JobRedriveError, NewJob,
+                Requeued,
             },
             test_support::{bury, job_selection},
         };
@@ -314,6 +320,10 @@ pub mod queue {
         impl Job for Parcel {
             const KIND: &'static str = "test.parcel";
             const VERSION: u16 = 1;
+
+            fn secrets(&self) -> Vec<&str> {
+                Vec::new()
+            }
         }
 
         /// Seconds after a fixed instant.
@@ -349,9 +359,10 @@ pub mod queue {
                 })
             }
 
-            pub(crate) fn retrying(
+            pub(crate) fn failing(
                 &self,
                 job: &ClaimedJob,
+                failure: Failure,
                 next_attempt_at: UtcInstant,
                 now: UtcInstant,
             ) -> Operation<Requeued, JobError> {
@@ -359,10 +370,19 @@ pub mod queue {
                 Box::new(move |transaction| {
                     Box::pin(async move {
                         queue
-                            .fail(transaction, &job, transient(), next_attempt_at, now)
+                            .fail(transaction, &job, failure, next_attempt_at, now)
                             .await
                     })
                 })
+            }
+
+            pub(crate) fn retrying(
+                &self,
+                job: &ClaimedJob,
+                next_attempt_at: UtcInstant,
+                now: UtcInstant,
+            ) -> Operation<Requeued, JobError> {
+                self.failing(job, transient(), next_attempt_at, now)
             }
 
             /// Fails `job` for good at `now`, which buries it.
@@ -393,7 +413,29 @@ pub mod queue {
             }
 
             pub(crate) async fn claim_letters(&self, now: UtcInstant) -> Vec<ClaimedJob> {
-                self.claim(vec![job_selection::<Letter>()], 10, now).await
+                self.claim(vec![job_selection::<Letter>()], 10, now)
+                    .await
+                    .jobs
+            }
+
+            /// Claims letters at `now`, finding none to claim, and returns
+            /// those the claim killed.
+            pub(crate) async fn sweep_letters(&self, now: UtcInstant) -> Vec<DeadJob> {
+                let claimed = self.claim(vec![job_selection::<Letter>()], 10, now).await;
+                assert!(claimed.jobs.is_empty());
+                claimed.dead
+            }
+
+            /// Uses up the attempts of every pending job, all of them or all
+            /// but the last, as earlier attempts would have.
+            pub(crate) async fn spend_attempts(&self, spent: Spent) {
+                let sql = match spent {
+                    Spent::All => "UPDATE job_queue SET attempts = 3 WHERE status = 'pending'",
+                    Spent::AllButOne => {
+                        "UPDATE job_queue SET attempts = 2 WHERE status = 'pending'"
+                    }
+                };
+                self.env.base.pool().execute(sql).await.unwrap();
             }
 
             pub(crate) async fn claim_letter(&self, now: UtcInstant) -> ClaimedJob {
@@ -414,6 +456,17 @@ pub mod queue {
                 job: &ClaimedJob,
             ) -> Result<(), WriteScopeError<JobError>> {
                 self.run(self.completing(job)).await
+            }
+
+            pub(crate) async fn fail(
+                &self,
+                job: &ClaimedJob,
+                failure: Failure,
+                next_attempt_at: UtcInstant,
+                now: UtcInstant,
+            ) -> Result<Requeued, WriteScopeError<JobError>> {
+                self.run(self.failing(job, failure, next_attempt_at, now))
+                    .await
             }
 
             pub(crate) async fn retry(
@@ -466,7 +519,18 @@ pub mod queue {
             }
         }
 
+        /// How many of a job's three attempts [`Fixture::spend_attempts`] uses.
+        #[derive(Clone, Copy)]
+        pub(crate) enum Spent {
+            All,
+            AllButOne,
+        }
+
         pub(crate) fn recipient(job: &ClaimedJob) -> String {
+            job.decode::<Letter>().unwrap().to
+        }
+
+        pub(crate) fn dead_recipient(job: &DeadJob) -> String {
             job.decode::<Letter>().unwrap().to
         }
 

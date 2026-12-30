@@ -12,7 +12,7 @@ const CONFIG: &str = "end2end/otel-collector.yaml";
 const POLICY: &str = "nix/otel-processors.yaml";
 // Digest of the reviewed JSON value (sorted object keys, compact encoding).
 // Policy changes need new semantic wire proof, not just a matching processor name.
-const POLICY_DIGEST: &str = "5220968775cdb944137f635ca79e98bd8cb1fc4e8ec1a3d8a59b3ab8e2d21bb2";
+const POLICY_DIGEST: &str = "90ff57df14143d4f11f0c2bee16ce1b9ae3109a7a4cd8dba888309955732a0a6";
 
 fn policy_problem(source: &str) -> Option<String> {
     use sha2::{Digest as _, Sha256};
