@@ -10,7 +10,7 @@ use rstest::*;
 use rstest_reuse::*;
 
 use crate::helpers::{
-    NarrowingResolver, confirmed_created_post, confirmed_mutation, create_post_json,
+    NarrowingResolver, confirmed_created_post, confirmed_updated_post, create_post_json,
     create_user_and_session, make_app, post_json, update_post_json,
 };
 use storage::test_support::{Backend, SeedRawPost, backends, backends_matrix, confirmed_for, fp};
@@ -235,7 +235,7 @@ async fn web_audience_set_survives_create_update_and_owner_read(#[case] backend:
     )
     .await;
     assert_eq!(status, StatusCode::OK, "update body: {body}");
-    let _ = confirmed_mutation::<web::posts::SavedPost>(&body);
+    let _ = confirmed_updated_post(&body);
     assert_eq!(read_selection(created.post_id).await, narrower);
     let (status, _) = get_post_form(
         app.clone(),
@@ -350,7 +350,7 @@ async fn update_without_an_audience_keeps_the_current_audiences(
     .await;
 
     assert_eq!(status, StatusCode::OK, "update body: {body}");
-    let _ = confirmed_mutation::<web::posts::SavedPost>(&body);
+    let _ = confirmed_updated_post(&body);
     assert_eq!(
         env.posts().get_post_audiences(post.post_id).await.unwrap(),
         current

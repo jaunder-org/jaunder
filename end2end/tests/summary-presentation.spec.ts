@@ -19,10 +19,9 @@ const POST_HOOK = '[data-jaunder-part="post"]';
 const BODY_HOOK = '[data-jaunder-part="post-body"]';
 const TITLE_HOOK = '[data-jaunder-part="post-title"]';
 
-type UpdatePublication = "draft" | "published" | "scheduled";
 type UpdatedPost = {
   post: { post_id: number; permalink: string };
-  publication: UpdatePublication;
+  content_etag: string;
 };
 
 async function setSummary(

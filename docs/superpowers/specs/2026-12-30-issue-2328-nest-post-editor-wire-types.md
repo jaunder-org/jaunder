@@ -42,8 +42,10 @@ generator does not model `#[serde(flatten)]`.
 - One host-native serde test in `web/src/posts/api.rs` pins the nested JSON of
   each type: the `snapshot` and `post` keys exist, and the inner fields are
   absent at the top level.
-- The `server/tests/web/posts/` tests for `get_preview` and `update` pass. The
-  only edit is the `history.rs` JSON path above.
+- The `server/tests/web/posts/` tests for `get_preview` and `update` pass. Two
+  edits: the `history.rs` JSON path above, and the `update` responses that tests
+  decoded as a bare `SavedPost` (lenient only while flat) now decode through a
+  `confirmed_updated_post` helper beside `confirmed_created_post`.
 - The touched Playwright specs pass under `dev e2e-local`:
   `default-post-format`, `posts` (the two `get_preview` readers), `theme` and
   `summary-presentation`. Nothing reads the `summary-presentation` type's fields

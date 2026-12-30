@@ -15,9 +15,9 @@ use rstest::*;
 use rstest_reuse::*;
 
 use crate::helpers::{
-    confirmed_created_post, confirmed_mutation, create_post_json, create_user_and_session,
-    make_app, post_form, post_json, set_public_default_audience, update_post_json,
-    update_post_json_with_etag,
+    confirmed_created_post, confirmed_mutation, confirmed_updated_post, create_post_json,
+    create_user_and_session, make_app, post_form, post_json, set_public_default_audience,
+    update_post_json, update_post_json_with_etag,
 };
 use storage::test_support::{Backend, backends, backends_matrix};
 
@@ -86,7 +86,7 @@ async fn update_post_updates_draft_content_and_slug(#[case] backend: Backend) {
     .await;
 
     assert_eq!(status, StatusCode::OK, "update body: {body}");
-    let updated = confirmed_mutation::<SavedPost>(&body);
+    let updated = confirmed_updated_post(&body);
     assert_eq!(updated.slug, "updated-slug");
     assert!(updated.published_at.is_none());
 
@@ -276,7 +276,7 @@ async fn update_post_freezes_slug_when_published(#[case] backend: Backend) {
     .await;
 
     assert_eq!(status, StatusCode::OK, "update body: {body}");
-    let updated = confirmed_mutation::<SavedPost>(&body);
+    let updated = confirmed_updated_post(&body);
     assert_eq!(
         updated.slug, original_slug,
         "slug must not change after publication"
@@ -326,7 +326,7 @@ async fn update_post_publishes_draft(#[case] backend: Backend) {
     .await;
 
     assert_eq!(status, StatusCode::OK, "update body: {body}");
-    let updated = confirmed_mutation::<SavedPost>(&body);
+    let updated = confirmed_updated_post(&body);
     assert!(updated.published_at.is_some());
     assert!(!updated.permalink.as_ref().is_empty());
 }
@@ -1114,7 +1114,7 @@ async fn unpublish_post_returns_the_draft_permalink(#[case] backend: Backend) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "update body: {body}");
-    let published = confirmed_mutation::<SavedPost>(&body);
+    let published = confirmed_updated_post(&body);
     assert!(
         published.permalink.contains("/2020/03/05/"),
         "published permalink should carry the backdated date: {}",
@@ -1413,7 +1413,7 @@ async fn update_org_header_applies_tags_and_rejects_mismatched_bookkeeping(
     )
     .await;
     assert_eq!(status, StatusCode::OK, "update body: {body}");
-    let updated = confirmed_mutation::<SavedPost>(&body);
+    let updated = confirmed_updated_post(&body);
     let record = env
         .posts()
         .get_post_by_id(
@@ -1520,7 +1520,7 @@ async fn update_org_uses_header_lifecycle_when_publish_is_omitted(#[case] backen
     )
     .await;
     assert_eq!(status, StatusCode::OK, "update body: {body}");
-    let updated = confirmed_mutation::<SavedPost>(&body);
+    let updated = confirmed_updated_post(&body);
     assert!(
         updated.published_at.is_some(),
         "an omitted transport lifecycle must leave the valid Org header effective"
@@ -1566,7 +1566,7 @@ async fn update_org_without_any_lifecycle_unpublishes_post(#[case] backend: Back
     )
     .await;
     assert_eq!(status, StatusCode::OK, "update body: {body}");
-    let updated = confirmed_mutation::<SavedPost>(&body);
+    let updated = confirmed_updated_post(&body);
     assert!(
         updated.published_at.is_none(),
         "absent transport and Org lifecycle state must unpublish"
@@ -1670,7 +1670,7 @@ async fn update_org_current_sync_succeeds_and_stale_sync_preserves_post(#[case] 
     Some(&cookie),)
     .await;
     assert_eq!(status, StatusCode::OK, "matching sync update: {body}");
-    let changed = confirmed_mutation::<SavedPost>(&body);
+    let changed = confirmed_updated_post(&body);
     let before_stale = env
         .posts()
         .get_post_by_id(

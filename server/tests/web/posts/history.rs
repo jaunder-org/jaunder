@@ -87,7 +87,7 @@ async fn publication_timezone_history_and_scheduled_wire_projections(#[case] bac
     let (status, body) = update_post_json(app.clone(), id, input.clone(), Some(&cookie)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let updated: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(updated["Confirmed"]["timezone"], "Europe/London");
+    assert_eq!(updated["Confirmed"]["post"]["timezone"], "Europe/London");
     let (status, body) = get_post_history(app.clone(), id, Some(&cookie)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let history: serde_json::Value = serde_json::from_str(&body).unwrap();
