@@ -152,9 +152,9 @@ fn cmd_shut_down_with(
     let runtime = read_runtime_record(&runtime_path)?
         .ok_or_else(|| anyhow!("missing runtime identity: {}", runtime_path.display()))?;
     let identity = runtime.process;
-    if runtime.port == 0 {
+    if !runtime.ready {
         return Err(anyhow!(
-            "instance still starting: runtime identity has port zero"
+            "instance still starting: runtime identity names no bound listener"
         ));
     }
 
@@ -743,6 +743,46 @@ mod tests {
 
         cmd_shut_down_with(temp.path(), Duration::from_secs(1), &operations)
             .expect("absent identity is completion");
+        assert_eq!(*operations.signals.borrow(), vec![7]);
+    }
+
+    fn write_unix_identity(path: &Path, identity: RuntimeProcessIdentity, bound: bool) {
+        let socket = if bound {
+            r#""socket":"/run/jaunder/jaunder.sock","#
+        } else {
+            ""
+        };
+        fs::write(
+            path,
+            format!(
+                r#"{{{socket}"pid":{},"start_time":{}}}"#,
+                identity.pid, identity.start_time
+            ),
+        )
+        .expect("runtime identity");
+    }
+
+    #[test]
+    fn unix_bound_runtime_identity_is_signaled_and_its_pre_bind_form_refused() {
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let path = runtime_path(&temp);
+        write_unix_identity(&path, CAPTURED, false);
+        let operations = FakeOperations::matching();
+        let error = cmd_shut_down_with(temp.path(), Duration::from_secs(1), &operations)
+            .expect_err("unbound Unix instance must refuse");
+        assert!(error.to_string().contains("instance still starting"));
+        assert!(operations.signals.borrow().is_empty());
+
+        write_unix_identity(&path, CAPTURED, true);
+        let removed_path = path.clone();
+        let operations = FakeOperations {
+            on_open: Some(Box::new(move || {
+                fs::remove_file(&removed_path).expect("remove identity");
+            })),
+            ..FakeOperations::matching()
+        };
+        cmd_shut_down_with(temp.path(), Duration::from_secs(1), &operations)
+            .expect("bound Unix instance shuts down");
         assert_eq!(*operations.signals.borrow(), vec![7]);
     }
 

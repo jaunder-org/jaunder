@@ -3248,7 +3248,14 @@ reverse proxy** ([ADR-0008](adr/0008-deployment-model.md)). It never terminates
 TLS itself — HTTPS is the reverse proxy's job (nginx, Caddy, …), so Jaunder
 binds plain HTTP (`--bind`, default `127.0.0.1:3000`, `server/src/cli.rs:267`)
 and production exposure is a proxy-configuration concern, not an application
-feature.
+feature. `--bind unix:/absolute/path` serves on a Unix domain socket instead:
+the path must be absolute and fit `sun_path`. After taking the storage lock,
+startup replaces a stale socket, one that refuses a non-blocking connect, and
+refuses a live socket or a non-socket path. Graceful shutdown removes the bound
+socket only while the path still names it. Jaunder never changes the socket's
+mode or owner; the service manager's umask, group and directory decide who may
+connect
+([Unix-socket listener and Transport Peer trust](adr/drafts/unix-socket-listener-and-transport-peer-trust.md)).
 
 The direct socket endpoint is retained as the Transport Peer. `jaunder serve`
 trusts no forwarding header by default; operators may declare trusted proxy
@@ -3260,7 +3267,13 @@ over-limit, all-trusted, or unrooted evidence falls back to the Transport Peer
 without rejecting the request. Neither identity is authentication or
 authorization evidence, and raw addresses are not telemetry
 ([trusted proxy client-IP derivation](adr/0205-trusted-proxy-client-ip.md)). The
-minimal NixOS module exposes `services.jaunder.trustedProxies`, an empty-by-
+Transport Peer is either a TCP address or a Unix socket peer. A Unix peer has no
+IP, so it is trusted only through the literal `unix` trusted-proxy member, and
+without a usable forwarded chain it yields no Effective Client IP. Jaunder walks
+its canonical, agreed chain itself for both kinds, leaving `axum-client-addr`
+CIDR parsing and membership
+([Unix-socket listener and Transport Peer trust](adr/drafts/unix-socket-listener-and-transport-peer-trust.md)).
+The minimal NixOS module exposes `services.jaunder.trustedProxies`, an empty-by-
 default string list serialized to `JAUNDER_TRUSTED_PROXIES`. The owned stack
 sets exactly `127.0.0.1/32` for its hard-coded Caddy hop and removes inbound
 `Forwarded`, leaving Caddy to produce the trusted-proxy-aware `X-Forwarded-For`
@@ -3285,7 +3298,9 @@ cleanup it writes the canonical `<storage>/runtime.json` identity; that initial
 reservation is fatal on failure. If the file identifies a live process through
 its JSON `pid` plus process start time, startup refuses before cleanup. The
 pre-bind reservation uses port zero; discovery consumers treat it as not ready
-and reread until the bound nonzero port is published. Address updates are
+and reread until the bound nonzero port is published. A Unix-socket serve
+instead reserves without a listener field and publishes `socket` once bound;
+`jaunder shut-down` treats either bound form as ready. Address updates are
 best-effort but preserve the live reservation on failure. Graceful shutdown
 first stops background admission and drains every admitted job and active
 measurement, then removes the canonical identity before releasing the lock;
@@ -3303,10 +3318,10 @@ validates both PID and process start time, sends SIGTERM through that handle,
 and waits for the captured instance to exit and relinquish the identity. Absent
 external escalation, that completion follows the ordinary graceful drain; the
 command cannot infer an external forced-exit cause. Missing, malformed, stale,
-mismatched, and port-zero identities are refused without mutation. Repeated
-SIGTERM is non-escalating so concurrent automation joins the same drain; a
-further SIGINT retains interactive forced exit. Because graceful shutdown takes
-a final backup, the wait defaults to 900 seconds
+mismatched, and not-yet-bound (port-zero or socketless) identities are refused
+without mutation. Repeated SIGTERM is non-escalating so concurrent automation
+joins the same drain; a further SIGINT retains interactive forced exit. Because
+graceful shutdown takes a final backup, the wait defaults to 900 seconds
 ([graceful shutdown takes a final backup](adr/0250-graceful-shutdown-takes-a-final-backup.md),
 amending ADR-0181's 30-second default). The bounded wait never escalates on
 timeout. No administration secret or network control channel exists
@@ -3460,18 +3475,18 @@ fallbacks and documented defaults
 ([process configuration](adr/0144-process-configuration-cli-contract.md), as
 qualified by the
 [bounded transient-data retention decision](adr/0167-bounded-transient-data-retention.md)).
-The process-shape variables are `JAUNDER_BIND` (listen address, `:267`),
-`JAUNDER_DB` (database URL, default `sqlite:./data/jaunder.db`, `:41`),
-`JAUNDER_STORAGE_PATH` (the data directory, default `./data`, `:33`),
-`JAUNDER_ENV` (`dev` | `prod`, `:271`), and `JAUNDER_VERBOSE` (`:25`).
-PostgreSQL takes its secret by either `JAUNDER_DB_PASSWORD` or
-`JAUNDER_DB_PASSWORD_FILE`; the file source wins over the variable, and either
-wins over an embedded URL password. `create-pg-db` reads neither variable: it
-takes the application role's password from the required
-`--app-role-password-file` and, when the bootstrap role needs one, the bootstrap
-password from `--bootstrap-password-file`, which overrides any other source. A
-file that is unreadable or blank after trimming trailing whitespace fails the
-command before it connects
+The process-shape variables are `JAUNDER_BIND` (TCP listen address or
+`unix:/absolute/path`, `:267`), `JAUNDER_DB` (database URL, default
+`sqlite:./data/jaunder.db`, `:41`), `JAUNDER_STORAGE_PATH` (the data directory,
+default `./data`, `:33`), `JAUNDER_ENV` (`dev` | `prod`, `:271`), and
+`JAUNDER_VERBOSE` (`:25`). PostgreSQL takes its secret by either
+`JAUNDER_DB_PASSWORD` or `JAUNDER_DB_PASSWORD_FILE`; the file source wins over
+the variable, and either wins over an embedded URL password. `create-pg-db`
+reads neither variable: it takes the application role's password from the
+required `--app-role-password-file` and, when the bootstrap role needs one, the
+bootstrap password from `--bootstrap-password-file`, which overrides any other
+source. A file that is unreadable or blank after trimming trailing whitespace
+fails the command before it connects
 ([`create-pg-db` password files](adr/0280-create-pg-db-password-files.md)). All
 runtime environment inputs — including the observability variables covered under
 [Observability](#observability) — are resolved once at an executable, command,

@@ -480,7 +480,7 @@ mod tests {
         let storage = initialized_storage(&base).await;
         let runtime_path = storage.storage_path.join("runtime.json");
 
-        let bind: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let bind: jaunder::listener::BindAddress = "127.0.0.1:0".parse().unwrap();
         let cli = test_cli(Commands::Serve {
             storage,
             bind,
@@ -661,7 +661,7 @@ mod tests {
         let base = TempDir::new().unwrap();
         let storage = test_storage_args(&base);
         let runtime_path = storage.storage_path.join("runtime.json");
-        let bind: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let bind: jaunder::listener::BindAddress = "127.0.0.1:0".parse().unwrap();
         let cli = test_cli(Commands::Serve {
             storage,
             bind,

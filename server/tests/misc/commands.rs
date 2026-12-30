@@ -37,7 +37,9 @@ use jaunder::commands::{
     CommandOutput, ServeCapturePaths, app_password_create, cmd_backup, cmd_init, cmd_restore,
     cmd_serve, prepare_server,
 };
+use jaunder::listener::{BindAddress, ServeListener};
 use sqlx::{postgres::PgPoolOptions, sqlite::SqlitePoolOptions};
+use std::os::unix::net::UnixListener as StdUnixListener;
 use storage::{
     BackupError, BackupManifest, BackupMode, OperatorStatus, ProvenLocalMediaRefs,
     ThemeAssetManager, ThemeOwner, job_queue::FailureClass, open_database, open_existing_database,
@@ -474,10 +476,10 @@ async fn cmd_serve_fails_when_not_initialized(#[case] backend: Backend) {
         Backend::Postgres => "jaunder create-pg-db",
     };
     let args = uninitialized_storage_args(backend, &base);
-    let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let bind: BindAddress = "127.0.0.1:0".parse().unwrap();
 
     let (telemetry, capture) = default_host_config();
-    let result = cmd_serve(&args, bind, true, &telemetry, false, capture.as_ref()).await;
+    let result = cmd_serve(&args, &bind, true, &telemetry, false, capture.as_ref()).await;
     assert!(result.is_err());
     let msg = result.unwrap_err().to_string();
     assert!(
@@ -681,7 +683,7 @@ async fn after_init_server_responds_to_health_check(#[case] backend: Backend) {
     let (telemetry, _capture) = default_host_config();
     let router = prepare_server(
         &args,
-        "127.0.0.1:0".parse().expect("loopback socket address"),
+        &"127.0.0.1:0".parse().expect("loopback socket address"),
         true,
         &telemetry,
         false,
@@ -717,11 +719,21 @@ async fn prepare_server_binds_and_builds_serving_router(#[case] backend: Backend
     drop(probe);
 
     let (telemetry, capture) = default_host_config();
-    let prepared = prepare_server(&args, bind, true, &telemetry, false, capture.as_ref())
-        .await
-        .expect("prepare_server should succeed after init");
+    let prepared = prepare_server(
+        &args,
+        &BindAddress::Tcp(bind),
+        true,
+        &telemetry,
+        false,
+        capture.as_ref(),
+    )
+    .await
+    .expect("prepare_server should succeed after init");
+    let ServeListener::Tcp(listener) = &prepared.listener else {
+        unreachable!("a TCP bind yields a TCP listener")
+    };
     assert_eq!(
-        prepared.listener.local_addr().unwrap(),
+        listener.local_addr().unwrap(),
         bind,
         "listener should be bound to the requested address"
     );
@@ -749,9 +761,16 @@ async fn prepare_server_writes_then_removes_runtime_file(#[case] backend: Backen
 
     let rt_path = args.storage_path.join("runtime.json");
     let (telemetry, capture) = default_host_config();
-    let prepared = prepare_server(&args, bind, true, &telemetry, false, capture.as_ref())
-        .await
-        .expect("prepare_server should succeed after init");
+    let prepared = prepare_server(
+        &args,
+        &BindAddress::Tcp(bind),
+        true,
+        &telemetry,
+        false,
+        capture.as_ref(),
+    )
+    .await
+    .expect("prepare_server should succeed after init");
 
     assert!(
         rt_path.exists(),
@@ -766,6 +785,109 @@ async fn prepare_server_writes_then_removes_runtime_file(#[case] backend: Backen
         !rt_path.exists(),
         "dropping PreparedServer should remove the runtime file"
     );
+}
+
+/// A socket path under a short directory: session temp paths can exceed
+/// `sun_path`.
+fn short_socket_dir() -> TempDir {
+    tempfile::Builder::new()
+        .prefix("jd")
+        .tempdir_in("/tmp")
+        .expect("short socket directory")
+}
+
+// A Unix-socket serve answers HTTP over the socket, names it in the runtime
+// file, and removes it when the prepared server drops.
+#[apply(backends)]
+#[tokio::test]
+async fn prepare_server_serves_over_a_unix_socket(#[case] backend: Backend) {
+    let env = InitializedCommandEnv::new(backend).await;
+    let args = env.args;
+    let socket_dir = short_socket_dir();
+    let socket = socket_dir.path().join("j.sock");
+
+    let (telemetry, capture) = default_host_config();
+    {
+        let prepared = prepare_server(
+            &args,
+            &BindAddress::Unix(socket.clone()),
+            true,
+            &telemetry,
+            false,
+            capture.as_ref(),
+        )
+        .await
+        .expect("prepare_server binds the Unix socket");
+        let runtime: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(args.storage_path.join("runtime.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(runtime["socket"], socket.to_str().unwrap());
+
+        // The rest of `prepared`, socket guard included, drops at block end.
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(
+            prepared
+                .listener
+                .serve(prepared.router.clone(), async move {
+                    let _ = stopped.await;
+                }),
+        );
+        let response = reqwest::Client::builder()
+            .unix_socket(socket.as_path())
+            .build()
+            .unwrap()
+            .get("http://localhost/")
+            .send()
+            .await
+            .expect("request over the Unix socket");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        stop.send(()).unwrap();
+        server.await.unwrap().expect("graceful serve");
+    }
+    assert!(
+        std::fs::symlink_metadata(&socket).is_err(),
+        "dropping PreparedServer removes the socket it bound"
+    );
+}
+
+// Startup clears a stale socket left by an unclean exit, but refuses a path
+// held by a live listener or by something other than a socket, leaving it.
+#[apply(backends)]
+#[tokio::test]
+async fn prepare_server_replaces_only_a_stale_socket(#[case] backend: Backend) {
+    let env = InitializedCommandEnv::new(backend).await;
+    let args = env.args;
+    let socket_dir = short_socket_dir();
+    let socket = socket_dir.path().join("j.sock");
+    let bind = BindAddress::Unix(socket.clone());
+    let (telemetry, capture) = default_host_config();
+
+    drop(StdUnixListener::bind(&socket).unwrap());
+    let prepared = prepare_server(&args, &bind, true, &telemetry, false, capture.as_ref())
+        .await
+        .expect("a stale socket is replaced");
+    drop(prepared);
+
+    let live = StdUnixListener::bind(&socket).unwrap();
+    let error = prepare_server(&args, &bind, true, &telemetry, false, capture.as_ref())
+        .await
+        .err()
+        .expect("a live listener refuses startup");
+    assert!(
+        error.to_string().contains("another server is listening"),
+        "{error:#}"
+    );
+    drop(live);
+    std::fs::remove_file(&socket).unwrap();
+
+    std::fs::write(&socket, "not a socket").unwrap();
+    let error = prepare_server(&args, &bind, true, &telemetry, false, capture.as_ref())
+        .await
+        .err()
+        .expect("a regular file refuses startup");
+    assert!(error.to_string().contains("is not a socket"), "{error:#}");
+    assert_eq!(std::fs::read(&socket).unwrap(), b"not a socket");
 }
 
 // app-password-create mints a usable token for an existing user, and errors for
@@ -1974,7 +2096,7 @@ async fn serve_once(args: &StorageArgs) {
     let (telemetry, _) = default_host_config();
     let prepared = prepare_server(
         args,
-        "127.0.0.1:0".parse().expect("loopback socket address"),
+        &"127.0.0.1:0".parse().expect("loopback socket address"),
         true,
         &telemetry,
         false,

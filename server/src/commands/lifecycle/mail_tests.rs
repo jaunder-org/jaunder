@@ -156,8 +156,8 @@ async fn mail_left_by_a_stopped_server_is_sent_when_it_is_reopened(#[case] backe
         websub: world.jobs.env.base.path().join("websub.jsonl"),
     };
     let telemetry = test_telemetry(None);
-    let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind address");
-    let serve = || prepare_server(&world.args, bind, false, &telemetry, false, Some(&capture));
+    let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind address"));
+    let serve = || prepare_server(&world.args, &bind, false, &telemetry, false, Some(&capture));
 
     let first = serve().await.expect("prepare server");
     // Before its first poll.

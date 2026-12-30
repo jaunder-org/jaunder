@@ -125,6 +125,25 @@ chain only after that trust check. Jaunder does not interpret `CF-Connecting-IP`
 or other vendor-specific headers, and CDN ranges must not be added to
 `trustedProxies`: Jaunder still trusts only its immediate Caddy Transport Peer.
 
+When Jaunder listens on a Unix socket (`--bind unix:/path`), its peer has no IP
+address, so no address or CIDR can match it. Add the literal member `unix` to
+trust every process that can connect to the socket; the socket's file
+permissions decide which processes those are. IP and CIDR members still mark
+trusted hops in the forwarding chain. Without `unix`, forwarding headers on the
+socket are ignored and the request has no Effective Client IP:
+
+```bash
+JAUNDER_BIND=unix:/run/jaunder/jaunder.sock JAUNDER_TRUSTED_PROXIES=unix jaunder serve
+```
+
+```caddyfile
+jaunder.example.com {
+  reverse_proxy unix//run/jaunder/jaunder.sock {
+    header_up -Forwarded
+  }
+}
+```
+
 To roll back forwarding attribution, clear `services.jaunder.trustedProxies`,
 rebuild the host, and restart the service. Jaunder then ignores every forwarding
 header and uses the Transport Peer again. This setting is diagnostic context,

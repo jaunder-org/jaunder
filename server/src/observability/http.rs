@@ -261,7 +261,9 @@ mod tests {
         request
             .extensions_mut()
             .insert(crate::trusted_proxy::RequestAddress {
-                transport_peer: Some("10.0.0.2:443".parse().expect("peer")),
+                transport_peer: Some(crate::trusted_proxy::TransportPeer::Tcp(
+                    "10.0.0.2:443".parse().expect("peer"),
+                )),
                 effective_client_ip: Some("203.0.113.10".parse().expect("client IP")),
                 outcome: crate::trusted_proxy::ResolutionOutcome::Forwarded,
             });
