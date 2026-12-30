@@ -1,6 +1,6 @@
-# ADR-DRAFT: Web Post editor saves are conditional on the content etag
+# ADR-0293: Web Post editor saves are conditional on the content etag
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-21
 - Issue: [#2316](https://github.com/jaunder-org/jaunder/issues/2316)
 

@@ -1032,7 +1032,7 @@ definitions rather than re-implementing them (#2315).
 
 **Every Post-editing ingress converges on one content validator, checked under
 the write lock**
-([web editor saves are conditional on the content etag](adr/drafts/web-editor-content-etag.md)).
+([web editor saves are conditional on the content etag](adr/0293-web-editor-content-etag.md)).
 `PostRecord::content_etag` derives `PostContentEtag` from a record and its
 audience targets, including the exact publication instant. AtomPub supplies it
 as `If-Match`, Org as `JAUNDER_SYNCED`, and the web editor as the `content_etag`
