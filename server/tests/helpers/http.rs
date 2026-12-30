@@ -14,6 +14,7 @@ use storage::{
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
+use web::posts::{ClassifiedSavedPost, SavedPost, UpdatedPost};
 
 use super::registrar::ensure_server_fns_registered;
 pub fn confirmed_mutation<T: serde::de::DeserializeOwned>(body: &str) -> T {
@@ -22,12 +23,12 @@ pub fn confirmed_mutation<T: serde::de::DeserializeOwned>(body: &str) -> T {
     confirmed_for(outcome, "integration test backend")
 }
 
-pub fn confirmed_created_post(body: &str) -> web::posts::SavedPost {
-    confirmed_mutation::<web::posts::ClassifiedSavedPost>(body).post
+pub fn confirmed_created_post(body: &str) -> SavedPost {
+    confirmed_mutation::<ClassifiedSavedPost>(body).post
 }
 
-pub fn confirmed_updated_post(body: &str) -> web::posts::SavedPost {
-    confirmed_mutation::<web::posts::UpdatedPost>(body).post
+pub fn confirmed_updated_post(body: &str) -> SavedPost {
+    confirmed_mutation::<UpdatedPost>(body).post
 }
 
 /// Read a response body fully and decode it as UTF-8.

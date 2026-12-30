@@ -386,6 +386,9 @@ pub struct AuthoredPostSnapshot {
 /// back with its save. Computing the validator from the returned post and
 /// audiences means a skew between their two reads can only cause a false
 /// "changed elsewhere", never a lost update (#2316).
+///
+/// Nested rather than `#[serde(flatten)]`, for the reasons [`AuthoredPost`]
+/// records (#2328).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PostEditorSnapshot {
     pub snapshot: AuthoredPostSnapshot,
@@ -393,8 +396,11 @@ pub struct PostEditorSnapshot {
     pub content_etag: ETag,
 }
 
-/// A saved update: the [`SavedPost`] fields plus the content validator of the
+/// A saved update: the saved [`SavedPost`] beside the content validator of the
 /// state the update wrote, for the editor's next conditional save.
+///
+/// Nested rather than `#[serde(flatten)]`, for the reasons [`AuthoredPost`]
+/// records (#2328).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdatedPost {
     pub post: SavedPost,
