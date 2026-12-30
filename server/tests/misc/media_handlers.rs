@@ -9,9 +9,9 @@ use tower::ServiceExt;
 use rstest::*;
 use rstest_reuse::*;
 
+use common::etag::from_content_hash;
 use common::ids::UserId;
 use common::test_support::parse_content_hash;
-use host::etag::from_content_hash;
 use server_fn::ServerFn;
 use storage::test_support::{Backend, backends, backends_matrix};
 

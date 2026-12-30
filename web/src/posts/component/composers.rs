@@ -8,13 +8,14 @@ use crate::media::MediaUpload;
 use crate::posts;
 use crate::posts::{
     ClassifiedSavedPost, ComposeState, ComposerMediaState, Create, CreatePublication,
-    InvalidSchedule, LoadedPublication, NamedAudienceState, PublicationTimeEditState,
+    InvalidSchedule, NamedAudienceState, PublicationTimeEditState,
 };
 use crate::tags::TagInput;
 use crate::topbar::Topbar;
 use common::MutationOutcome;
 use common::post_body::PostBody;
 use common::post_summary::PostSummary;
+use common::post_update::{PublicationState, slug_is_frozen};
 use common::render::PostFormat;
 use common::slug::Slug;
 use common::time::{self, UtcInstant};
@@ -120,7 +121,7 @@ pub fn ComposerFields(
 #[derive(Clone, Copy)]
 pub(super) enum ComposerActions {
     Save {
-        publication: LoadedPublication,
+        publication: PublicationState,
         scheduled: RwSignal<bool>,
         disabled: Signal<bool>,
         unpublish_disabled: Signal<bool>,
@@ -605,7 +606,7 @@ fn CreationComposer(
                 <ComposerControlRail
                     state=state
                     slug_field=slug_field
-                    publication=LoadedPublication::Draft
+                    publication=PublicationState::Draft
                     publication_time=None
                     schedule_error=Signal::derive(|| None::<InvalidSchedule>)
                     creation_schedule=Some(schedule)
@@ -936,7 +937,7 @@ fn DraftSaveButton(disabled: Signal<bool>, on_save: Callback<bool>) -> impl Into
 #[component]
 pub(super) fn PostSaveActions(
     /// Publication state that selects the Draft or published controls.
-    publication: LoadedPublication,
+    publication: PublicationState,
     /// Whether a Draft's committed optional time is in the future.
     scheduled: RwSignal<bool>,
     /// Whether Save is blocked by invalid form or publication-time state.
@@ -949,7 +950,7 @@ pub(super) fn PostSaveActions(
     on_save: Callback<bool>,
 ) -> impl IntoView {
     view! {
-        {if matches!(publication, LoadedPublication::Draft) {
+        {if matches!(publication, PublicationState::Draft) {
             view! {
                 <DraftSaveButton disabled=disabled on_save=on_save />
                 <button
@@ -1040,7 +1041,7 @@ pub(super) fn SlugOverrideInput(slug_field: Field<Slug>) -> impl IntoView {
 pub(super) fn ComposerControlRail(
     state: ComposeState,
     slug_field: Field<Slug>,
-    publication: LoadedPublication,
+    publication: PublicationState,
     publication_time: Option<PublicationTimeEditState>,
     schedule_error: Signal<Option<InvalidSchedule>>,
     creation_schedule: Option<CreationSchedule>,
@@ -1090,7 +1091,7 @@ pub(super) fn ComposerControlRail(
 pub(super) fn ComposeOptions(
     state: ComposeState,
     slug_field: Field<Slug>,
-    publication: LoadedPublication,
+    publication: PublicationState,
     publication_time: Option<PublicationTimeEditState>,
     schedule_error: Signal<Option<InvalidSchedule>>,
     creation_schedule: Option<CreationSchedule>,
@@ -1108,7 +1109,7 @@ pub(super) fn ComposeOptions(
         Signal::derive(move || posts::audience_disclosure_value(&state.audience.get()));
     view! {
         <div class="j-compose-options">
-            {matches!(publication, LoadedPublication::Draft)
+            {(!slug_is_frozen(publication.published_at()))
                 .then(|| {
                     view! {
                         <ComposerDisclosure
@@ -1130,7 +1131,7 @@ pub(super) fn ComposeOptions(
                 body_id="composer-publish-control"
             >
                 {match publication {
-                    LoadedPublication::Draft => {
+                    PublicationState::Draft => {
                         match creation_schedule {
                             Some(schedule) => {
                                 view! { <CreationScheduleControl state=state schedule=schedule /> }
@@ -1148,7 +1149,7 @@ pub(super) fn ComposeOptions(
                             }
                         }
                     }
-                    LoadedPublication::Scheduled(_) | LoadedPublication::Live(_) => {
+                    PublicationState::Scheduled(_) | PublicationState::Published(_) => {
                         view! {
                             <ScheduleControl
                                 state=state

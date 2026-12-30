@@ -13,22 +13,15 @@ use leptos::prelude::*;
 use common::post_body::PostBody;
 use common::post_summary::PostSummary;
 use common::post_title::PostTitle;
+use common::post_update::PublicationIntent;
 use common::render::PostFormat;
 use common::seed::{AuthoredPost, TagSummary};
 use common::slug::Slug;
-use common::time::{self, UtcInstant};
+use common::time;
 use common::visibility::AudienceSelection;
 
 use crate::forms::Field;
 use crate::posts::PostInputs;
-
-/// The author's explicit publication choice for a create or update.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PublicationIntent {
-    Draft,
-    PublishNow,
-    PublishAt(UtcInstant),
-}
 
 /// Map the create form's publish button and optional local schedule to a typed
 /// publication choice while preserving its existing invalid-value fallback.
@@ -39,7 +32,7 @@ pub fn publication_from_local(publish: bool, value: &str) -> PublicationIntent {
     } else if let Some(at) = time::utc_instant_from_local(value) {
         PublicationIntent::PublishAt(at)
     } else {
-        PublicationIntent::PublishNow
+        PublicationIntent::Publish
     }
 }
 
@@ -202,17 +195,13 @@ impl ComposeState {
         publication: PublicationIntent,
         slug_override: Option<Slug>,
     ) -> PostInputs {
-        let (publish, publish_at) = match publication {
-            PublicationIntent::Draft => (Some(false), None),
-            PublicationIntent::PublishNow => (Some(true), None),
-            PublicationIntent::PublishAt(at) => (Some(true), Some(at)),
-        };
+        let (publish, publish_at) = publication.wire();
         PostInputs {
             timezone: None,
             body,
             format: self.format.get(),
             slug_override,
-            publish,
+            publish: Some(publish),
             publish_at,
             tags: self
                 .tags_supplied
@@ -435,7 +424,7 @@ mod tests {
                 "an untouched new composer leaves Org header tags absent"
             );
 
-            let now = state.inputs(body.clone(), PublicationIntent::PublishNow, None);
+            let now = state.inputs(body.clone(), PublicationIntent::Publish, None);
             assert_eq!(now.publish, Some(true));
             assert_eq!(now.publish_at, None);
 
@@ -585,13 +574,10 @@ mod tests {
             PublicationIntent::Draft,
             "draft wins even when the schedule field has a value",
         );
-        assert_eq!(
-            publication_from_local(true, ""),
-            PublicationIntent::PublishNow,
-        );
+        assert_eq!(publication_from_local(true, ""), PublicationIntent::Publish,);
         assert_eq!(
             publication_from_local(true, "not-a-date"),
-            PublicationIntent::PublishNow,
+            PublicationIntent::Publish,
             "invalid input retains the existing publish-now fallback",
         );
         assert!(matches!(
@@ -616,7 +602,7 @@ mod tests {
             assert_eq!(state.tags.get().len(), 1);
             let inputs = state.inputs(
                 "edited body".parse().expect("a non-blank body parses"),
-                PublicationIntent::PublishNow,
+                PublicationIntent::Publish,
                 None,
             );
             assert_eq!(
@@ -839,7 +825,7 @@ mod tests {
             input.commit(tag.clone());
             assert_eq!(
                 state
-                    .inputs(body.clone(), PublicationIntent::PublishNow, None)
+                    .inputs(body.clone(), PublicationIntent::Publish, None)
                     .tags,
                 Some(vec![tag.display.clone()]),
                 "adding a tag supplies the structured collection"
@@ -847,7 +833,7 @@ mod tests {
 
             input.remove(&tag);
             assert_eq!(
-                state.inputs(body, PublicationIntent::PublishNow, None).tags,
+                state.inputs(body, PublicationIntent::Publish, None).tags,
                 Some(Vec::new()),
                 "clearing tags after interaction remains an explicit empty collection"
             );

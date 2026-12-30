@@ -1017,14 +1017,18 @@ non-authoritative bookkeeping. Web and AtomPub adapters map their wire presence
 into that interface. Storage-owned `perform_post_creation_with_media_ownership`,
 `perform_post_update_with_media_ownership`, `publish_post`, `unpublish_post`,
 and `soft_delete_post` then persist the canonical transition and its earned feed
-regeneration Jobs in one `WriteScope`; module-qualified host free functions
-construct ETags, and final slug/format/time are checked inside the write
-transaction before commit or revision creation. For Post update, that check and
-every other in-transaction decision (ownership, no-op, slug freeze, publish
-transition, tag/audience/media changes) is the pure
+regeneration Jobs in one `WriteScope`; module-qualified free functions in
+`common::etag` construct ETags, and final slug/format/time are checked inside
+the write transaction before commit or revision creation. For Post update, that
+check and every other in-transaction decision (ownership, no-op, slug freeze,
+publish transition, tag/audience/media changes) is the pure
 `storage/src/posts/update_decision.rs`, called by one backend-generic shell over
 the state it reads under the Post's write lock; the plan names kept columns so
-their stored bytes are never rewritten (#1420).
+their stored bytes are never rewritten (#1420). The rules that need no rows or
+locks — the slug freeze, the publication outcome and its `PublicationIntent`
+vocabulary, and the Post content validator — live in `common::post_update` and
+`common::etag`, which build for wasm, so the web editor calls the same
+definitions rather than re-implementing them (#2315).
 
 **`RenderedHtml` contains no author-controlled active markup, through a
 common-owned host-only sanitization boundary and a closed typed provider-embed
@@ -1237,7 +1241,9 @@ combining marks (`base_is_alphanumeric`, `common/src/slug.rs:72`, shared by
 an unusable title falls back to a synthesized slug. The slug is frozen while the
 Post's current `published_at` is non-null; pulling it back to draft makes the
 slug editable on a later update, and scheduling or publishing freezes it again
-(`storage/src/posts/update_decision.rs::decide_post_update`,
+(`common::post_update::slug_is_frozen`, applied by
+`storage/src/posts/update_decision.rs::decide_post_update` and by the editor's
+slug control,
 [scheduled publishing](adr/0027-scheduled-publishing-time-gated-visibility.md),
 [current-state slug freeze](adr/0130-current-publication-state-slug-freeze.md)).
 
@@ -1266,9 +1272,9 @@ gates `published_at <= now` with `now` an explicit parameter. The feed worker's
 steady-state and feed-relative restart passes admit only non-deleted Posts with
 a Public audience whose publication time became due, using their current author
 and Tags. The posts storage contract carries publish as an explicit
-`PublishUpdate { Unpublish, Publish { at } }` to each dialect's SQL-binding
-boundary, so scheduling, backdating, and pullback to draft round-trip
-([ADR-0027](adr/0027-scheduled-publishing-time-gated-visibility.md)).
+`PublicationIntent { Draft, Publish, PublishAt(at) }` to each dialect's
+SQL-binding boundary, so scheduling, backdating, and pullback to draft
+round-trip ([ADR-0027](adr/0027-scheduled-publishing-time-gated-visibility.md)).
 _Audience_: posts target audiences
 (`AudienceTarget::{Public, Private, Subscribers, Named}`) stored as
 `post_audiences` rows; a viewer is a `ViewerIdentity` (channel identity or

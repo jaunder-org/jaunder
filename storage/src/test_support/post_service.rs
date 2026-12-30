@@ -9,6 +9,7 @@ use crate::{
 
 use common::ids::{PostId, UserId};
 use common::post_body::PostBody;
+use common::post_update::PublicationIntent;
 use common::time::UtcInstant;
 use common::visibility::AudienceTarget;
 use std::sync::Arc;
@@ -121,7 +122,7 @@ pub async fn update_post_body_via_service(
             title: None,
             format: PostFormat::Markdown,
             slug_override: None,
-            publish: crate::PublishUpdate::Publish { at: None },
+            publish: PublicationIntent::Publish,
             summary: None,
             request_clock: UtcInstant::now(),
             expectations: PostBookkeepingExpectation::default(),

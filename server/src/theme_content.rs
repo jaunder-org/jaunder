@@ -9,8 +9,8 @@ use axum::{
     response::Response,
     routing,
 };
+use common::etag;
 use common::{media::ContentHash, theme::ThemeContentDigest};
-use host::etag;
 use storage::ThemeStorage;
 use tokio::fs;
 use tokio_util::io::ReaderStream;

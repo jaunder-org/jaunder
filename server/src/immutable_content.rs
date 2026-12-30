@@ -53,12 +53,13 @@ mod tests {
     };
 
     use super::response;
+    use common::etag::from_content_hash;
 
     const DIGEST: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     const ERROR_BOUNDARY: &str = "server.immutable_content.tests";
 
     fn etag() -> common::etag::ETag {
-        host::etag::from_content_hash(&DIGEST.parse().expect("valid content hash"))
+        from_content_hash(&DIGEST.parse().expect("valid content hash"))
     }
 
     #[tokio::test]

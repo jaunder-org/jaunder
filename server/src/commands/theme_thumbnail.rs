@@ -17,6 +17,7 @@ use axum::{
     response::Response,
     routing::get,
 };
+use common::etag::from_content_hash;
 use futures_util::{SinkExt, StreamExt};
 use host::error;
 use serde_json::{Value, json};
@@ -194,7 +195,7 @@ impl PreviewApplication {
             url: digest.content_url(),
             mime: content.mime().to_owned(),
             bytes: content.bytes().to_vec(),
-            etag: host::etag::from_content_hash(&hash),
+            etag: from_content_hash(&hash),
         })
     }
 }
@@ -289,7 +290,7 @@ impl PreviewContent {
         Self {
             mime: mime.to_owned(),
             bytes: bytes.to_vec(),
-            etag: host::etag::from_content_hash(&hash),
+            etag: from_content_hash(&hash),
         }
     }
 }
@@ -815,6 +816,7 @@ mod tests {
         cmd_theme_thumbnail, join_chromium_stderr_with_timeout, merge_primary_and_cleanup,
         page_endpoint, preview_origin_allowed, read_chromium_diagnostics,
     };
+    use common::etag::from_content_hash;
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
@@ -944,7 +946,7 @@ mod tests {
             .expect("compiler content address")
             .parse()
             .expect("compiler content hash");
-        let etag = host::etag::from_content_hash(&hash);
+        let etag = from_content_hash(&hash);
         for conditional in [false, true] {
             let request = client.get(format!("{origin}{url}"));
             let request = if conditional {

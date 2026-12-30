@@ -9,19 +9,20 @@
 
 use std::collections::BTreeSet;
 
+use common::etag;
 use common::ids::{AudienceId, UserId};
 use common::media::{
     ContentHash, Filename, MediaRef, MediaReference, MediaReferenceForm, MediaReferenceKind,
     MediaSource,
 };
 use common::post_search::post_search_projection;
+use common::post_update::slug_is_frozen;
 use common::slug::Slug;
 use common::time::{PublicationTimezone, UtcInstant};
 use common::visibility::{AudienceTarget, TargetKind};
-use host::etag;
 
 use crate::posts::media::media_lock_set;
-use crate::posts::models::{PostRecord, PublishUpdate, UpdatePostInput};
+use crate::posts::models::{PostRecord, UpdatePostInput};
 use crate::posts::search::StoredPostSearchText;
 use crate::posts::tags::{PostTagDiff, post_tag_diff};
 use crate::posts::visibility::{audience_target_from_row, audiences_are_equal};
@@ -105,19 +106,6 @@ pub(crate) enum PublishedAtChange {
     Write(Option<UtcInstant>),
 }
 
-/// The publication instant an update leaves, given the stored one.
-fn published_at_after(
-    current: Option<UtcInstant>,
-    publish: PublishUpdate,
-    request_clock: UtcInstant,
-) -> Option<UtcInstant> {
-    match publish {
-        PublishUpdate::Unpublish => None,
-        PublishUpdate::Publish { at: Some(at) } => Some(at),
-        PublishUpdate::Publish { at: None } => current.or(Some(request_clock)),
-    }
-}
-
 /// Decides what `input` does to the locked Post: `None` when the request
 /// restates the stored Post, so nothing is written.
 ///
@@ -128,8 +116,10 @@ pub(crate) fn decide_post_update<'a>(
     input: &'a UpdatePostInput,
 ) -> Result<Option<PostUpdatePlan<'a>>, UpdateRejection> {
     let record = locked.record;
-    let published_at = published_at_after(record.published_at, input.publish, input.request_clock);
-    let slug = record.published_at.is_none().then_some(&input.slug);
+    let published_at = input
+        .publish
+        .published_at_after(record.published_at, input.request_clock);
+    let slug = (!slug_is_frozen(record.published_at)).then_some(&input.slug);
     let final_slug = slug.unwrap_or(&record.slug);
     check_expectations(locked, input, final_slug, published_at)?;
 
@@ -261,6 +251,7 @@ mod tests {
     use crate::posts::tags::PostTag;
     use crate::test_support::media_url_for;
     use common::ids::{PostId, TagId};
+    use common::post_update::PublicationIntent;
     use common::render::PostFormat;
     use common::test_support::{
         parse_post_body, parse_post_summary, parse_post_title, parse_slug, parse_tag_label,
@@ -336,7 +327,7 @@ mod tests {
         }
     }
 
-    fn input(body: &str, publish: PublishUpdate) -> UpdatePostInput {
+    fn input(body: &str, publish: PublicationIntent) -> UpdatePostInput {
         UpdatePostInput {
             timezone: None,
             slug: parse_slug("hello"),
@@ -400,7 +391,7 @@ mod tests {
     fn restating_the_stored_post_writes_nothing() {
         let published = stored(BODY, Some(earlier()));
         let draft = stored(BODY, None);
-        let mut same_tags_and_audiences = input(BODY, PublishUpdate::Publish { at: None });
+        let mut same_tags_and_audiences = input(BODY, PublicationIntent::Publish);
         same_tags_and_audiences.tags = Some(vec![parse_tag_label("rust")]);
         same_tags_and_audiences.audiences = Some(vec![AudienceTarget::Public]);
         same_tags_and_audiences.timezone = Some(PublicationTimezone::utc());
@@ -409,31 +400,26 @@ mod tests {
         assert!(is_unchanged(
             &published,
             &[],
-            &input(
-                BODY,
-                PublishUpdate::Publish {
-                    at: Some(earlier())
-                }
-            )
+            &input(BODY, PublicationIntent::PublishAt(earlier()))
         ));
         assert!(is_unchanged(
             &draft,
             &[],
-            &input(BODY, PublishUpdate::Unpublish)
+            &input(BODY, PublicationIntent::Draft)
         ));
         let with_image = image_body("a.png");
         assert!(is_unchanged(
             &stored(&with_image, None),
             &media_rows(&with_image),
-            &input(&with_image, PublishUpdate::Unpublish)
+            &input(&with_image, PublicationIntent::Draft)
         ));
     }
 
     #[test]
     fn each_compared_change_is_written() {
         let draft = stored(BODY, None);
-        let unpublish = || input(BODY, PublishUpdate::Unpublish);
-        let body = input("Changed.", PublishUpdate::Unpublish);
+        let unpublish = || input(BODY, PublicationIntent::Draft);
+        let body = input("Changed.", PublicationIntent::Draft);
         let mut summary = unpublish();
         summary.summary = Some(parse_post_summary("A summary."));
         let mut zone = unpublish();
@@ -444,7 +430,7 @@ mod tests {
         tags.tags = Some(Vec::new());
         let mut audiences = unpublish();
         audiences.audiences = Some(vec![AudienceTarget::Subscribers]);
-        let publish = input(BODY, PublishUpdate::Publish { at: None });
+        let publish = input(BODY, PublicationIntent::Publish);
         let mut title = unpublish();
         title.rendered = render_post_scoped(
             PostId::from(POST),
@@ -487,21 +473,21 @@ mod tests {
     #[test]
     fn timezone_is_set_only_when_it_differs() {
         let draft = stored(BODY, None);
-        let mut same = input("Changed.", PublishUpdate::Unpublish);
+        let mut same = input("Changed.", PublicationIntent::Draft);
         same.timezone = Some(PublicationTimezone::utc());
         assert_eq!(plan(&draft, &[], &same).timezone, None);
 
         let other: PublicationTimezone = "America/New_York".parse().unwrap();
-        let mut changed = input("Changed.", PublishUpdate::Unpublish);
+        let mut changed = input("Changed.", PublicationIntent::Draft);
         changed.timezone = Some(other.clone());
         assert_eq!(plan(&draft, &[], &changed).timezone, Some(&other));
     }
 
     #[test]
     fn slug_follows_publication_state_at_the_start_of_the_update() {
-        let mut renamed = input(BODY, PublishUpdate::Unpublish);
+        let mut renamed = input(BODY, PublicationIntent::Draft);
         renamed.slug = parse_slug("renamed");
-        let mut renamed_publish = input(BODY, PublishUpdate::Publish { at: None });
+        let mut renamed_publish = input(BODY, PublicationIntent::Publish);
         renamed_publish.slug = parse_slug("renamed");
 
         let draft = stored(BODY, None);
@@ -529,29 +515,19 @@ mod tests {
         let draft = stored(BODY, None);
         let published = stored(BODY, Some(earlier()));
         for (record, publish, expected) in [
-            (&draft, PublishUpdate::Unpublish, Keep),
+            (&draft, PublicationIntent::Draft, Keep),
+            (&draft, PublicationIntent::Publish, Write(Some(clock()))),
             (
                 &draft,
-                PublishUpdate::Publish { at: None },
-                Write(Some(clock())),
-            ),
-            (
-                &draft,
-                PublishUpdate::Publish { at: Some(later()) },
+                PublicationIntent::PublishAt(later()),
                 Write(Some(later())),
             ),
-            (&published, PublishUpdate::Unpublish, Write(None)),
-            (&published, PublishUpdate::Publish { at: None }, Keep),
+            (&published, PublicationIntent::Draft, Write(None)),
+            (&published, PublicationIntent::Publish, Keep),
+            (&published, PublicationIntent::PublishAt(earlier()), Keep),
             (
                 &published,
-                PublishUpdate::Publish {
-                    at: Some(earlier()),
-                },
-                Keep,
-            ),
-            (
-                &published,
-                PublishUpdate::Publish { at: Some(later()) },
+                PublicationIntent::PublishAt(later()),
                 Write(Some(later())),
             ),
         ] {
@@ -569,13 +545,13 @@ mod tests {
     #[test]
     fn tags_and_audiences_are_replaced_only_when_given() {
         let draft = stored(BODY, None);
-        let kept = input("Changed.", PublishUpdate::Unpublish);
+        let kept = input("Changed.", PublicationIntent::Draft);
         let kept_plan = plan(&draft, &[], &kept);
         assert!(kept_plan.tags.to_add.is_empty());
         assert!(kept_plan.tags.to_remove.is_empty());
         assert_eq!(kept_plan.audiences, None);
 
-        let mut replaced = input(BODY, PublishUpdate::Unpublish);
+        let mut replaced = input(BODY, PublicationIntent::Draft);
         replaced.tags = Some(vec![parse_tag_label("Go")]);
         replaced.audiences = Some(vec![AudienceTarget::Subscribers]);
         let replaced_plan = plan(&draft, &[], &replaced);
@@ -596,7 +572,7 @@ mod tests {
         let new = image_body("new.png");
         let record = stored(&old, None);
         let old_rows = media_rows(&old);
-        let request = input(&new, PublishUpdate::Unpublish);
+        let request = input(&new, PublicationIntent::Draft);
         let locks = plan(&record, &old_rows, &request).media_locks;
         let names: Vec<_> = locks
             .iter()
@@ -609,7 +585,7 @@ mod tests {
     fn bookkeeping_mismatch_is_refused_before_a_no_op() {
         let published = stored(BODY, Some(earlier()));
         let expecting = |expectations: PostBookkeepingExpectation| {
-            let mut request = input(BODY, PublishUpdate::Publish { at: None });
+            let mut request = input(BODY, PublicationIntent::Publish);
             request.expectations = expectations;
             request
         };
@@ -662,7 +638,7 @@ mod tests {
     #[test]
     fn a_stale_content_validator_is_refused() {
         let published = stored(BODY, Some(earlier()));
-        let mut request = input("Changed.", PublishUpdate::Publish { at: None });
+        let mut request = input("Changed.", PublicationIntent::Publish);
         request.expectations.content_etag = Some(etag::sha256_of(b"stale"));
         assert_eq!(
             decide(&published, &[], &request).err(),

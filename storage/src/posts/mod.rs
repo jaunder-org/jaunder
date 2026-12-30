@@ -39,7 +39,7 @@ pub use models::{
     CreatePostInput, CreatedPost, CurrentPostRevisionSummary, InvalidPostFormat,
     PostBookkeepingExpectation, PostFormat, PostLifecycle, PostMutation, PostRecord,
     PostRevisionDetail, PostRevisionMetadata, PostRevisionPage, PostRevisionRecord,
-    PostRevisionTag, PublishUpdate, RenderedHtml, UpdatePostInput,
+    PostRevisionTag, RenderedHtml, UpdatePostInput,
 };
 pub use public_presentation::PublicPresentationPostRecord;
 pub use refresh::PostProjectionRefreshError;

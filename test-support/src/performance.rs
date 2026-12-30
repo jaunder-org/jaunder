@@ -22,6 +22,7 @@ use common::{
     pagination::PageSize,
     post_body::PostBody,
     post_title::PostTitle,
+    post_update::PublicationIntent,
     seed::TimelineOrder,
     slug::Slug,
     tag::TagLabel,
@@ -670,8 +671,8 @@ async fn apply_post_revisions(
         .map(|tag| tag.tag_display.clone())
         .collect::<Vec<_>>();
     let publish = match existing.published_at {
-        Some(at) => storage::PublishUpdate::Publish { at: Some(at) },
-        None => storage::PublishUpdate::Unpublish,
+        Some(at) => PublicationIntent::PublishAt(at),
+        None => PublicationIntent::Draft,
     };
     let mut body = existing.body;
     for revision in 0..target.revisions {

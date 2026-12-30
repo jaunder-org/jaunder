@@ -55,9 +55,8 @@ use common::visibility::{self, AudienceTarget};
 use {
     super::server,
     crate::{auth, error::InternalError, viewer},
-    common::org::{
-        self, OrgNormalization, OrgOperation, OrgStructuredMetadata, Presence, PublicationState,
-    },
+    common::org::{self, OrgNormalization, OrgOperation, OrgStructuredMetadata, Presence},
+    common::post_update::{PublicationIntent, PublicationState},
     common::tag,
     host::metrics,
     leptos::prelude::*,
@@ -65,8 +64,8 @@ use {
     storage::{
         self, AudienceStorage, CurrentPostRevisionSummary, MediaContentLocks, PerformUpdateError,
         PostBookkeepingExpectation, PostCreation, PostLifecycle, PostRecord, PostRevisionDetail,
-        PostRevisionMetadata, PostStorage, PostUpdate, PublishUpdate, SiteConfigStorage,
-        ThemeStorage, UserConfigStorage, WriteScope, job_queue::JobQueue,
+        PostRevisionMetadata, PostStorage, PostUpdate, SiteConfigStorage, ThemeStorage,
+        UserConfigStorage, WriteScope, job_queue::JobQueue,
     },
 };
 
@@ -95,17 +94,11 @@ fn structured_lifecycle(
     publish_at: Option<UtcInstant>,
     request_clock: UtcInstant,
 ) -> Presence<PublicationState> {
-    match publish {
-        None => Presence::Absent,
-        Some(false) => Presence::Present(PublicationState::Draft),
-        Some(true) => match publish_at {
-            Some(at) if at.value() > request_clock.value() => {
-                Presence::Present(PublicationState::Scheduled(at))
-            }
-            Some(at) => Presence::Present(PublicationState::Published(at)),
-            None => Presence::Present(PublicationState::Published(request_clock)),
-        },
-    }
+    publish.map_or(Presence::Absent, |publish| {
+        let published_at = PublicationIntent::from_wire(publish, publish_at)
+            .published_at_after(None, request_clock);
+        Presence::Present(PublicationState::at(published_at, request_clock))
+    })
 }
 
 /// Normalizes an Org request after preserving the web wire's actual field
@@ -729,11 +722,8 @@ pub async fn create(post: PostInputs) -> WebResult<MutationOutcome<ClassifiedSav
         // they have no header metadata from which to derive it.
         let publish = publish
             .ok_or_else(|| InternalError::validation("missing required structured lifecycle"))?;
-        let published_at = if publish {
-            Some(publish_at.unwrap_or(request_clock))
-        } else {
-            None
-        };
+        let published_at = PublicationIntent::from_wire(publish, publish_at)
+            .published_at_after(None, request_clock);
         (
             body,
             None,
@@ -1006,7 +996,7 @@ pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutc
         }
         let publish = match metadata.lifecycle {
             Presence::Present(state) => state.into(),
-            Presence::Absent => PublishUpdate::Unpublish,
+            Presence::Absent => PublicationIntent::Draft,
         };
         (
             normalized.body,
@@ -1025,11 +1015,7 @@ pub async fn update(post_id: PostId, post: PostInputs) -> WebResult<MutationOutc
             preserved_title,
             summary,
             structured_audiences,
-            if publish {
-                PublishUpdate::Publish { at: publish_at }
-            } else {
-                PublishUpdate::Unpublish
-            },
+            PublicationIntent::from_wire(publish, publish_at),
             PostBookkeepingExpectation::default(),
             structured_tags,
         )
@@ -2096,7 +2082,8 @@ mod server_tests {
 
     #[test]
     fn structured_lifecycle_preserves_transport_presence() {
-        use common::org::{Presence, PublicationState};
+        use common::org::Presence;
+        use common::post_update::PublicationState;
 
         let clock: UtcInstant = "2026-08-26T12:00:00Z".parse().unwrap();
         assert!(matches!(

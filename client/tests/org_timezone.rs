@@ -1,7 +1,8 @@
 #![cfg(target_arch = "wasm32")]
 
 use common::{
-    org::{OrgOperation, OrgStructuredMetadata, Presence, PublicationState, normalize_org},
+    org::{OrgOperation, OrgStructuredMetadata, Presence, normalize_org},
+    post_update::PublicationState,
     time::UtcInstant,
 };
 use jiff::tz::TimeZone;

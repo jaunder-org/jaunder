@@ -20,7 +20,6 @@ mod xml;
 pub use title::{CollectionFeedTitle, CollectionTitle, WorkspaceTitle};
 
 pub mod entry;
-pub(crate) use entry::canonical_audience_values;
 pub use entry::{
     FeedMeta, InvalidAtomAudience, InvalidAtomTimezone, MediaLinkEntry, draft_marker, entry_to_xml,
     is_draft, j_audiences, j_member_etag, j_slug, j_timezone, render_feed, render_media_link_entry,

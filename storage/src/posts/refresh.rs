@@ -391,6 +391,7 @@ mod tests {
         Backend, CloseablePool, JobWrite, SeedRawPost, SeedUser, TestEnv, backends,
         fail_job_writes, mend_job_writes, pending_keys,
     };
+    use common::etag::PostContentEtag;
     use common::test_support::parse_post_body;
     use common::visibility::ViewerIdentity;
     use rstest::*;
@@ -1000,11 +1001,12 @@ mod tests {
     async fn overlapping_author_edit_and_soft_delete_win_before_refresh_candidate_locks(
         #[case] backend: Backend,
     ) {
+        use crate::PostBookkeepingExpectation;
         use crate::post_service::{
             PostUpdate, perform_post_update_with_media_ownership, soft_delete_post,
         };
         use crate::test_support::fixture_post_media_ownership;
-        use crate::{PostBookkeepingExpectation, PublishUpdate};
+        use common::post_update::PublicationIntent;
         use common::visibility::AudienceTarget;
 
         let env = backend.setup().await;
@@ -1055,7 +1057,7 @@ mod tests {
                     title: None,
                     format: PostFormat::Org,
                     slug_override: None,
-                    publish: PublishUpdate::Publish { at: None },
+                    publish: PublicationIntent::Publish,
                     summary: None,
                     audiences: Some(vec![AudienceTarget::Public]),
                     tags: None,
@@ -1365,7 +1367,7 @@ mod tests {
         assert_eq!(updated_org.title, original.title);
         assert_eq!(updated_org.rendered_title, original.rendered_title);
         let member_etag = |record: &PostRecord| {
-            host::etag::PostContentEtag {
+            PostContentEtag {
                 timezone: &record.timezone,
                 title: record.title.as_ref(),
                 slug: &record.slug,

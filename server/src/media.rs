@@ -13,10 +13,10 @@ use thiserror::Error;
 use tokio::fs;
 use tokio_util::io::ReaderStream;
 
+use common::etag;
 use common::ids::UserId;
 use common::media::{self, ContentHash, ContentType, Filename, MediaSource};
 use common::tagged_url::MediaSourceUrl;
-use host::etag;
 use storage::{MediaError, MediaStorage};
 use web::auth;
 use web::error::InternalError;

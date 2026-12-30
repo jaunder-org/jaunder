@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use common::ids::{AudienceId, PostId, UserId};
 use common::post_title::PostTitle;
+use common::post_update::PublicationIntent;
 use common::slug::Slug;
 use common::tag::{Tag, TagLabel};
 use common::test_support::{
@@ -21,8 +22,8 @@ use storage::test_support::{
 };
 use storage::{
     AudienceStorage, CreatePostError, PostBookkeepingExpectation, PostFormat, PostLifecycle,
-    PostUpdate, ProvenLocalMediaRefs, PublishUpdate, RenderedPostContent, UpdatePostError,
-    create_rendered_post, perform_post_update_with_media_ownership,
+    PostUpdate, ProvenLocalMediaRefs, RenderedPostContent, UpdatePostError, create_rendered_post,
+    perform_post_update_with_media_ownership,
 };
 
 use super::fixtures::anon_by_tag;
@@ -261,7 +262,7 @@ fn update_input<'a>(
     editor_user_id: UserId,
     title: &'a PostTitle,
     slug: &'a Slug,
-    publish: PublishUpdate,
+    publish: PublicationIntent,
 ) -> PostUpdate<'a> {
     PostUpdate {
         timezone: None,
@@ -281,7 +282,7 @@ fn update_input<'a>(
 }
 
 // Issue #70/#747: the storage update's publication verb is an explicit
-// `PublishUpdate`, not a bool. One common test across both backends locks the
+// `PublicationIntent`, not a bool. One common test across both backends locks the
 // five publish-timestamp cases.
 #[apply(backends)]
 #[tokio::test]
@@ -310,7 +311,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
     let q: Slug = "q".parse().unwrap();
     let title = parse_post_title("Updated Title");
 
-    // Publish { at: Some(future) } on a draft => scheduled at that instant.
+    // PublishAt(future) on a draft => scheduled at that instant.
     let future = UtcInstant::try_from(
         now.value()
             .checked_add(24.hours())
@@ -329,7 +330,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
                 alice,
                 &title,
                 &p,
-                PublishUpdate::Publish { at: Some(future) },
+                PublicationIntent::PublishAt(future),
             ),
         )
         .await
@@ -341,7 +342,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
         "explicit future timestamp is stored"
     );
 
-    // Publish { at: Some(past) } stores the exact backdated instant.
+    // PublishAt(past) stores the exact backdated instant.
     let past = UtcInstant::try_from(
         now.value()
             .checked_sub(24.hours())
@@ -355,13 +356,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
             Arc::clone(&env.posts()),
             Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
-            update_input(
-                draft,
-                alice,
-                &title,
-                &p,
-                PublishUpdate::Publish { at: Some(past) },
-            ),
+            update_input(draft, alice, &title, &p, PublicationIntent::PublishAt(past)),
         )
         .await
         .unwrap(),
@@ -372,7 +367,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
         "explicit past timestamp is stored"
     );
 
-    // Publish { at: None } on an already-published post keeps the existing timestamp.
+    // Publish on an already-published post keeps the existing timestamp.
     let rec2 = confirmed(
         perform_post_update_with_media_ownership(
             &env.write_scope(),
@@ -380,13 +375,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
             Arc::clone(&env.posts()),
             Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
-            update_input(
-                draft,
-                alice,
-                &title,
-                &p,
-                PublishUpdate::Publish { at: None },
-            ),
+            update_input(draft, alice, &title, &p, PublicationIntent::Publish),
         )
         .await
         .unwrap(),
@@ -405,14 +394,14 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
             Arc::clone(&env.posts()),
             Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
-            update_input(draft, alice, &title, &p, PublishUpdate::Unpublish),
+            update_input(draft, alice, &title, &p, PublicationIntent::Draft),
         )
         .await
         .unwrap(),
     );
     assert_eq!(rec3.published_at, None, "unpublish clears published_at");
 
-    // Publish { at: None } on a never-published draft stamps ~now.
+    // Publish on a never-published draft stamps ~now.
     let draft2 = SeedRawPost::new(alice)
         .draft()
         .seed(env.posts(), env.write_scope())
@@ -425,13 +414,7 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
             Arc::clone(&env.posts()),
             Arc::clone(&env.jobs()),
             &fixture_post_media_ownership(),
-            update_input(
-                draft2,
-                alice,
-                &title,
-                &q,
-                PublishUpdate::Publish { at: None },
-            ),
+            update_input(draft2, alice, &title, &q, PublicationIntent::Publish),
         )
         .await
         .unwrap(),
@@ -1539,7 +1522,7 @@ async fn create_rendered_post_does_not_persist_derived_summary_or_revision(
                 slug_override: Some(&record.slug),
                 body: parse_post_body("**updated bold**"),
                 format: PostFormat::Markdown,
-                publish: PublishUpdate::Unpublish,
+                publish: PublicationIntent::Draft,
                 summary: None,
                 audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(vec![]),
@@ -1802,7 +1785,7 @@ async fn perform_post_update_markdown_renders_and_updates(#[case] backend: Backe
                 slug_override: Some(&post.slug),
                 body: parse_post_body("**updated**"),
                 format: PostFormat::Markdown,
-                publish: PublishUpdate::Unpublish,
+                publish: PublicationIntent::Draft,
                 summary: None,
                 audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(vec![]),
@@ -1857,7 +1840,7 @@ async fn perform_post_update_org_renders_and_updates(#[case] backend: Backend) {
                 slug_override: Some(&post.slug),
                 body: parse_post_body("*bold org*"),
                 format: PostFormat::Org,
-                publish: PublishUpdate::Unpublish,
+                publish: PublicationIntent::Draft,
                 summary: None,
                 audiences: Some(vec![AudienceTarget::Public]),
                 tags: Some(vec![]),

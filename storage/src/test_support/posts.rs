@@ -5,11 +5,11 @@ use super::{confirmed_for, fixture_media_content_locks};
 use crate::posts::{
     errors::CreatePostError,
     models::{
-        CreatePostInput, PostBookkeepingExpectation, PostFormat, PostRecord, PublishUpdate,
-        UpdatePostInput,
+        CreatePostInput, PostBookkeepingExpectation, PostFormat, PostRecord, UpdatePostInput,
     },
 };
 use crate::{PostStorage, WriteScope, job_queue::JobQueue};
+use common::post_update::PublicationIntent;
 
 use common::ids::{PostId, UserId};
 use common::post_body::PostBody;
@@ -441,7 +441,7 @@ impl SeedRawPost {
 /// this builder defaults the rest so a test overrides only what it means.
 ///
 /// Defaults: title `"Updated Title"`, body `"updated body"`, Markdown, no summary, `[Public]`,
-/// and [`PublishUpdate::Publish`] without an explicit timestamp, which keeps an existing
+/// and [`PublicationIntent::Publish`] without an explicit timestamp, which keeps an existing
 /// publication timestamp or stamps `now` for a previously-unpublished Post. A test that
 /// unpublishes says so with [`unpublish`][Self::unpublish]. The slug is the one required
 /// argument because an update's slug is what collides (or does not) with a sibling Post, so
@@ -460,7 +460,7 @@ pub struct UpdateRawPost {
     slug: Slug,
     body: PostBody,
     format: PostFormat,
-    publish: PublishUpdate,
+    publish: PublicationIntent,
     summary: Option<PostSummary>,
     audiences: Option<Vec<AudienceTarget>>,
     tags: Vec<TagLabel>,
@@ -476,7 +476,7 @@ impl UpdateRawPost {
             slug: parse_slug(slug.as_ref()),
             body: parse_post_body("updated body"),
             format: PostFormat::Markdown,
-            publish: PublishUpdate::Publish { at: None },
+            publish: PublicationIntent::Publish,
             summary: None,
             request_clock: UtcInstant::now(),
             audiences: Some(vec![AudienceTarget::Public]),
@@ -515,7 +515,7 @@ impl UpdateRawPost {
     /// Clear `published_at` back to NULL (draft / unschedule).
     #[must_use]
     pub fn unpublish(mut self) -> Self {
-        self.publish = PublishUpdate::Unpublish;
+        self.publish = PublicationIntent::Draft;
         self
     }
 

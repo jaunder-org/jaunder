@@ -37,6 +37,7 @@ pub mod post_body;
 pub mod post_search;
 pub mod post_summary;
 pub mod post_title;
+pub mod post_update;
 pub mod registration;
 pub mod render;
 pub mod revision_history;

@@ -56,6 +56,7 @@ mod tests {
         Backend, CloseablePool, PostgresDbGuard, PostgresTestConfig, backends, backends_matrix,
         sqlite_url, unique_postgres_url,
     };
+    use common::etag::PostContentEtag;
     use common::ids::PostId;
     use common::visibility::SubscriberRef;
 
@@ -3064,7 +3065,7 @@ main = putStrLn "hello"
         let before = db.pool.string_quintuples(AUTHORED).await.unwrap();
         let history = db.pool.string_quintuples(HISTORY).await.unwrap();
         let member_etag = |row: &(String, String, String, String, String)| {
-            host::etag::PostContentEtag {
+            PostContentEtag {
                 timezone: &common::time::PublicationTimezone::utc(),
                 title: None,
                 slug: &row.0.parse().unwrap(),

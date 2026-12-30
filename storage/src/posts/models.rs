@@ -10,11 +10,11 @@ use common::etag::ETag;
 use common::idempotency_key::IdempotencyKey;
 use common::ids::{PostId, RevisionId, UserId};
 use common::media::MediaReference;
-use common::org::PublicationState;
 use common::permalink_route::canonical_permalink_path;
 use common::post_body::PostBody;
 use common::post_summary::PostSummary;
 use common::post_title::PostTitle;
+use common::post_update::PublicationIntent;
 pub use common::render::{InvalidPostFormat, PostFormat, RenderedHtml, RenderedPostTitle};
 use common::root_relative_url::RootRelativeUrl;
 use common::slug::Slug;
@@ -384,28 +384,6 @@ pub struct CreatePostInput {
     pub idempotency_key: Option<IdempotencyKey>,
 }
 
-/// What an update does to a Post's publication state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PublishUpdate {
-    /// Clear `published_at` back to NULL (draft / unschedule).
-    Unpublish,
-    /// Publish. `at = Some(t)` sets `published_at = t` (future = scheduled,
-    /// past = backdated-live). `at = None` keeps an existing timestamp or
-    /// stamps `now` for a previously-unpublished Post.
-    Publish { at: Option<UtcInstant> },
-}
-
-impl From<PublicationState> for PublishUpdate {
-    fn from(state: PublicationState) -> Self {
-        match state {
-            PublicationState::Draft => Self::Unpublish,
-            PublicationState::Scheduled(at) | PublicationState::Published(at) => {
-                Self::Publish { at: Some(at) }
-            }
-        }
-    }
-}
-
 /// Input for updating an existing post.
 #[derive(Clone)]
 pub struct UpdatePostInput {
@@ -416,7 +394,7 @@ pub struct UpdatePostInput {
     /// Authored source and every derivative, assembled only by host rendering.
     pub rendered: PostRenderOutput,
     /// What this update does to the Post's publication state.
-    pub publish: PublishUpdate,
+    pub publish: PublicationIntent,
     /// Optional summary/excerpt of the post.
     pub summary: Option<PostSummary>,
     /// Audience targeting replacing the current set; `Private` and an empty vec
@@ -446,11 +424,10 @@ impl UpdatePostInput {
 
 #[cfg(test)]
 mod tests {
-    use super::{PostRecord, PublishUpdate, validate_rendered_title_presence};
+    use super::{PostRecord, PublicationIntent, validate_rendered_title_presence};
     use crate::ProvenLocalMediaRefs;
     use crate::test_support::{Backend, SeedRawPost, SeedUser, backends, confirmed};
     use common::ids::{PostId, UserId};
-    use common::org::PublicationState;
     use common::render::PostFormat;
     use common::test_support::{
         parse_post_body, parse_post_title, parse_slug, parse_username, parse_utc_instant,
@@ -491,9 +468,9 @@ mod tests {
             slug: old.slug.clone(),
             rendered: host::render::render_post(old.title.clone(), old.body.clone(), old.format)
                 .unwrap(),
-            publish: PublishUpdate::Publish {
-                at: old.published_at,
-            },
+            publish: old
+                .published_at
+                .map_or(PublicationIntent::Publish, PublicationIntent::PublishAt),
             summary: old.summary.clone(),
             audiences: Some(vec![common::visibility::AudienceTarget::Public]),
             tags: None,
@@ -713,25 +690,6 @@ mod tests {
         assert!(validate_rendered_title_presence(None, None).is_ok());
         assert!(validate_rendered_title_presence(title.as_ref(), None).is_err());
         assert!(validate_rendered_title_presence(None, rendered.as_ref()).is_err());
-    }
-
-    #[test]
-    fn publication_state_projects_publish_update() {
-        let at = parse_utc_instant("2026-11-01T05:30:00Z");
-
-        for (state, expected) in [
-            (PublicationState::Draft, PublishUpdate::Unpublish),
-            (
-                PublicationState::Scheduled(at),
-                PublishUpdate::Publish { at: Some(at) },
-            ),
-            (
-                PublicationState::Published(at),
-                PublishUpdate::Publish { at: Some(at) },
-            ),
-        ] {
-            assert_eq!(PublishUpdate::from(state), expected);
-        }
     }
 
     #[test]
