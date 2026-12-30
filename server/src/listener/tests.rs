@@ -1,22 +1,25 @@
 use std::{
     fs,
+    io::ErrorKind,
     os::unix::{fs::PermissionsExt, net::UnixListener as StdUnixListener},
     path::Path,
 };
 
-use tempfile::TempDir;
-use tokio::net::UnixStream;
+use axum::{
+    Router,
+    extract::{ConnectInfo, Request},
+    routing::get,
+};
+use reqwest::{Client, StatusCode};
+use tokio::{
+    net::{TcpListener, UnixStream},
+    sync::oneshot,
+};
 
 use super::{BindAddress, SocketFile, bind, clear_stale_socket};
-use crate::test_support::{trace_capture, trace_text};
-
-/// A socket directory short enough for `sun_path`; session temp paths are not.
-fn short_dir() -> TempDir {
-    tempfile::Builder::new()
-        .prefix("jl")
-        .tempdir_in("/tmp")
-        .expect("short socket directory")
-}
+use crate::create_router_with_trusted_proxies;
+use crate::test_support::{short_socket_dir, trace_capture, trace_text, unix_client};
+use crate::trusted_proxy::{RequestAddress, TransportPeer, TrustedProxy, TrustedProxyConfig};
 
 #[test]
 fn bind_address_round_trips_tcp_and_unix_forms() {
@@ -61,7 +64,7 @@ async fn tcp_bind_resolves_the_ephemeral_port_without_a_socket_file() {
 
 #[tokio::test]
 async fn tcp_bind_failure_names_the_address() {
-    let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = BindAddress::Tcp(taken.local_addr().unwrap());
     let error = bind(&address).await.err().expect("address in use");
     assert!(
@@ -72,7 +75,7 @@ async fn tcp_bind_failure_names_the_address() {
 
 #[tokio::test]
 async fn unix_bind_into_a_missing_directory_fails_with_context() {
-    let dir = short_dir();
+    let dir = short_socket_dir();
     let path = dir.path().join("missing").join("j.sock");
     let error = bind(&BindAddress::Unix(path))
         .await
@@ -86,7 +89,7 @@ async fn unix_bind_into_a_missing_directory_fails_with_context() {
 
 #[tokio::test]
 async fn socket_file_removes_only_the_socket_it_bound() {
-    let dir = short_dir();
+    let dir = short_socket_dir();
     let path = dir.path().join("j.sock");
 
     let bound = bind(&BindAddress::Unix(path.clone())).await.expect("bind");
@@ -114,7 +117,7 @@ fn capture_drop(socket_file: SocketFile) -> String {
 
 #[tokio::test]
 async fn socket_file_reports_a_failed_removal_but_not_an_absent_one() {
-    let dir = short_dir();
+    let dir = short_socket_dir();
     let path = dir.path().join("j.sock");
 
     let bound = bind(&BindAddress::Unix(path.clone())).await.expect("bind");
@@ -136,7 +139,7 @@ async fn socket_file_reports_a_failed_removal_but_not_an_absent_one() {
 
 #[tokio::test]
 async fn stale_probe_counts_a_full_backlog_as_live() {
-    let dir = short_dir();
+    let dir = short_socket_dir();
     let path = dir.path().join("j.sock");
     let _live = StdUnixListener::bind(&path).unwrap();
     // Fill the never-accepted backlog until a non-blocking connect would block.
@@ -144,7 +147,7 @@ async fn stale_probe_counts_a_full_backlog_as_live() {
     loop {
         match UnixStream::connect(&path).await {
             Ok(stream) => held.push(stream),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
             Err(error) => panic!("unexpected connect failure: {error}"),
         }
     }
@@ -157,7 +160,7 @@ async fn stale_probe_counts_a_full_backlog_as_live() {
 
 #[tokio::test]
 async fn stale_probe_failure_keeps_the_socket_and_its_cause() {
-    let dir = short_dir();
+    let dir = short_socket_dir();
     let path = dir.path().join("j.sock");
     drop(StdUnixListener::bind(&path).unwrap());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
@@ -172,7 +175,7 @@ async fn stale_probe_failure_keeps_the_socket_and_its_cause() {
 
 #[tokio::test]
 async fn stale_socket_inspection_failure_has_context() {
-    let dir = short_dir();
+    let dir = short_socket_dir();
     let inner = dir.path().join("locked");
     fs::create_dir(&inner).unwrap();
     fs::set_permissions(&inner, fs::Permissions::from_mode(0o000)).unwrap();
@@ -183,5 +186,111 @@ async fn stale_socket_inspection_failure_has_context() {
     assert!(
         error.to_string().contains("cannot inspect socket path"),
         "{error:#}"
+    );
+}
+
+/// Serves a route that reports the request's Transport Peer and resolved
+/// address on `bind`, sends one forwarded request through `client`, and
+/// returns the route's report.
+async fn live_request_address(
+    bind_address: BindAddress,
+    trusted: &[TrustedProxy],
+    client: Client,
+) -> String {
+    async fn context(request: Request) -> String {
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<TransportPeer>>()
+            .map(|ConnectInfo(peer)| *peer);
+        let address = request.extensions().get::<RequestAddress>().copied();
+        format!("{peer:?} {address:?}")
+    }
+
+    let bound = bind(&bind_address).await.expect("bind listener");
+    let trusted_proxies =
+        TrustedProxyConfig::new(trusted.iter().copied()).expect("trusted proxy configuration");
+    let instance_id = "123e4567-e89b-12d3-a456-426614174000"
+        .parse()
+        .expect("instance ID");
+    let router = create_router_with_trusted_proxies(
+        Router::new().route("/", get(context)),
+        &instance_id,
+        false,
+        false,
+        trusted_proxies,
+    );
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let server = tokio::spawn(bound.listener.serve(router, async move {
+        let _ = shutdown_rx.await;
+    }));
+
+    let host = match &bound.address {
+        BindAddress::Tcp(address) => address.to_string(),
+        BindAddress::Unix(_) => "localhost".to_owned(),
+    };
+    let response = client
+        .get(format!("http://{host}/"))
+        .header("x-forwarded-for", "203.0.113.10")
+        .send()
+        .await
+        .expect("request live server");
+    assert_eq!(response.status(), StatusCode::OK);
+    let report = response.text().await.expect("context response");
+    shutdown_tx
+        .send(())
+        .expect("server must still wait for shutdown");
+    server
+        .await
+        .expect("server task")
+        .expect("graceful server completion");
+    report
+}
+
+fn loopback_trust() -> TrustedProxy {
+    TrustedProxy::Network("127.0.0.1".parse().expect("loopback CIDR"))
+}
+
+#[tokio::test]
+async fn live_tcp_server_preserves_connect_info_for_trusted_proxy_context() {
+    let report = live_request_address(
+        BindAddress::Tcp("127.0.0.1:0".parse().expect("loopback")),
+        &[loopback_trust()],
+        Client::new(),
+    )
+    .await;
+    assert!(report.starts_with("Some(Tcp(127.0.0.1:"), "{report}");
+    assert!(
+        report.contains("effective_client_ip: Some(203.0.113.10), outcome: Forwarded"),
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn live_unix_server_ignores_forwarding_until_unix_peers_are_trusted() {
+    let dir = short_socket_dir();
+    let path = dir.path().join("j.sock");
+
+    let untrusted = live_request_address(
+        BindAddress::Unix(path.clone()),
+        &[loopback_trust()],
+        unix_client(&path),
+    )
+    .await;
+    assert_eq!(
+        untrusted,
+        "Some(Unix) Some(RequestAddress { transport_peer: Some(Unix), \
+         effective_client_ip: None, outcome: Socket })"
+    );
+
+    let trusted = live_request_address(
+        BindAddress::Unix(path.clone()),
+        &[TrustedProxy::UnixPeers],
+        unix_client(&path),
+    )
+    .await;
+    assert_eq!(
+        trusted,
+        "Some(Unix) Some(RequestAddress { transport_peer: Some(Unix), \
+         effective_client_ip: Some(203.0.113.10), outcome: Forwarded })"
     );
 }

@@ -1312,8 +1312,10 @@ mod tests {
     use super::super::test_support::{assert_command_source, sqlite_storage_args};
     use super::*;
     use crate::media_ownership::LiveMediaReferenceOwnershipResolver;
+    use crate::test_support::{short_socket_dir, unix_client};
     use crate::websub::NoopWebSubClient;
     use common::mailer::test_utils::CapturingMailSender;
+    use reqwest::StatusCode;
     use rstest::*;
     use rstest_reuse::*;
     use storage::{
@@ -2608,132 +2610,6 @@ mod tests {
         );
     }
 
-    /// Serves a route that reports the request's Transport Peer and resolved
-    /// address on `bind`, sends one forwarded request through `client`, and
-    /// returns the route's report.
-    async fn live_request_address(
-        bind: BindAddress,
-        trusted: &[crate::trusted_proxy::TrustedProxy],
-        client: reqwest::Client,
-    ) -> String {
-        async fn context(request: axum::extract::Request) -> String {
-            let peer = request
-                .extensions()
-                .get::<axum::extract::ConnectInfo<crate::trusted_proxy::TransportPeer>>()
-                .map(|axum::extract::ConnectInfo(peer)| *peer);
-            let address = request
-                .extensions()
-                .get::<crate::trusted_proxy::RequestAddress>()
-                .copied();
-            format!("{peer:?} {address:?}")
-        }
-
-        let bound = listener::bind(&bind).await.expect("bind listener");
-        let trusted_proxies =
-            crate::trusted_proxy::TrustedProxyConfig::new(trusted.iter().copied())
-                .expect("trusted proxy configuration");
-        let instance_id = "123e4567-e89b-12d3-a456-426614174000"
-            .parse()
-            .expect("instance ID");
-        let router = crate::create_router_with_trusted_proxies(
-            axum::Router::new().route("/", axum::routing::get(context)),
-            &instance_id,
-            false,
-            false,
-            trusted_proxies,
-        );
-        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(bound.listener.serve(router, async move {
-            let _ = shutdown_rx.await;
-        }));
-
-        let host = match &bound.address {
-            BindAddress::Tcp(address) => address.to_string(),
-            BindAddress::Unix(_) => "localhost".to_owned(),
-        };
-        let response = client
-            .get(format!("http://{host}/"))
-            .header("x-forwarded-for", "203.0.113.10")
-            .send()
-            .await
-            .expect("request live server");
-        assert_eq!(response.status(), reqwest::StatusCode::OK);
-        let report = response.text().await.expect("context response");
-        shutdown_tx
-            .send(())
-            .expect("server must still wait for shutdown");
-        server
-            .await
-            .expect("server task")
-            .expect("graceful server completion");
-        report
-    }
-
-    fn loopback_trust() -> crate::trusted_proxy::TrustedProxy {
-        crate::trusted_proxy::TrustedProxy::Network("127.0.0.1".parse().expect("loopback CIDR"))
-    }
-
-    #[tokio::test]
-    async fn live_tcp_server_preserves_connect_info_for_trusted_proxy_context() {
-        let report = live_request_address(
-            BindAddress::Tcp("127.0.0.1:0".parse().expect("loopback")),
-            &[loopback_trust()],
-            reqwest::Client::new(),
-        )
-        .await;
-        assert!(report.starts_with("Some(Tcp(127.0.0.1:"), "{report}");
-        assert!(
-            report.contains("effective_client_ip: Some(203.0.113.10), outcome: Forwarded"),
-            "{report}"
-        );
-    }
-
-    /// A socket path under a short directory: session temp paths can exceed
-    /// `sun_path`.
-    fn short_socket_dir() -> TempDir {
-        tempfile::Builder::new()
-            .prefix("jd")
-            .tempdir_in("/tmp")
-            .expect("short socket directory")
-    }
-
-    fn unix_client(path: &Path) -> reqwest::Client {
-        reqwest::Client::builder()
-            .unix_socket(path)
-            .build()
-            .expect("Unix socket client")
-    }
-
-    #[tokio::test]
-    async fn live_unix_server_ignores_forwarding_until_unix_peers_are_trusted() {
-        let dir = short_socket_dir();
-        let path = dir.path().join("j.sock");
-
-        let untrusted = live_request_address(
-            BindAddress::Unix(path.clone()),
-            &[loopback_trust()],
-            unix_client(&path),
-        )
-        .await;
-        assert_eq!(
-            untrusted,
-            "Some(Unix) Some(RequestAddress { transport_peer: Some(Unix), \
-             effective_client_ip: None, outcome: Socket })"
-        );
-
-        let trusted = live_request_address(
-            BindAddress::Unix(path.clone()),
-            &[crate::trusted_proxy::TrustedProxy::UnixPeers],
-            unix_client(&path),
-        )
-        .await;
-        assert_eq!(
-            trusted,
-            "Some(Unix) Some(RequestAddress { transport_peer: Some(Unix), \
-             effective_client_ip: Some(203.0.113.10), outcome: Forwarded })"
-        );
-    }
-
     // The shutdown tests below raise a REAL signal to their own process. This is
     // safe only under `cargo nextest` (one process per test): installation is
     // synchronous, so the signal is delivered to this command's handler rather
@@ -2912,7 +2788,7 @@ mod tests {
             .send()
             .await
             .expect("request over the Unix socket");
-        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
 
         stop_with_sigterm(command, &runtime_path)
             .await

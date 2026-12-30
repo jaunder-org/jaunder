@@ -691,6 +691,7 @@ impl FromStr for DeadLetterCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::resolve_trusted_proxies;
     use crate::trusted_proxy::TransportPeer;
     use axum::http::{HeaderMap, HeaderName, HeaderValue};
     use common::session_label::MAX_SESSION_LABEL_CHARS;
@@ -851,27 +852,37 @@ mod tests {
                 };
                 format!("environment={environment}")
             }
-            "trusted-proxies-env" | "trusted-proxies-flag" | "trusted-proxies-blank-flag" => {
-                let args = match scenario.as_str() {
-                    "trusted-proxies-flag" => vec!["serve", "--trusted-proxy", "10.0.0.2"],
-                    "trusted-proxies-blank-flag" => vec!["serve", "--trusted-proxy", ""],
-                    _ => vec!["serve"],
+            "trusted-proxies-env"
+            | "trusted-proxies-flag"
+            | "trusted-proxies-unix-flag"
+            | "trusted-proxies-blank-flag" => {
+                let member = match scenario.as_str() {
+                    "trusted-proxies-flag" => Some("10.0.0.2"),
+                    "trusted-proxies-unix-flag" => Some("unix"),
+                    "trusted-proxies-blank-flag" => Some(""),
+                    _ => None,
                 };
+                let mut args = vec!["serve"];
+                args.extend(
+                    member
+                        .map(|member| ["--trusted-proxy", member])
+                        .into_iter()
+                        .flatten(),
+                );
                 let trusted_proxies =
                     serve_trusted_proxies(parse(&args)).expect("trusted-proxy scenarios serve");
-                let config = crate::commands::resolve_trusted_proxies(trusted_proxies)
-                    .expect("trusted proxy configuration");
-                config
-                    .resolve(
-                        &HeaderMap::from_iter([(
-                            HeaderName::from_static("x-forwarded-for"),
-                            HeaderValue::from_static("203.0.113.10"),
-                        )]),
-                        Some(TransportPeer::Tcp("10.0.0.2:443".parse().expect("peer"))),
-                    )
-                    .outcome
-                    .as_str()
-                    .to_owned()
+                let config =
+                    resolve_trusted_proxies(trusted_proxies).expect("trusted proxy configuration");
+                let headers = HeaderMap::from_iter([(
+                    HeaderName::from_static("x-forwarded-for"),
+                    HeaderValue::from_static("203.0.113.10"),
+                )]);
+                let outcome = |peer| config.resolve(&headers, Some(peer)).outcome.as_str();
+                format!(
+                    "unix={} tcp={}",
+                    outcome(TransportPeer::Unix),
+                    outcome(TransportPeer::Tcp("10.0.0.2:443".parse().expect("peer")))
+                )
             }
             "db-flag" => {
                 let Commands::Init { storage, .. } =
@@ -1126,8 +1137,7 @@ mod tests {
         else {
             unreachable!("parse yields Commands::Serve")
         };
-        let config = crate::commands::resolve_trusted_proxies(trusted_proxies)
-            .expect("trusted proxy configuration");
+        let config = resolve_trusted_proxies(trusted_proxies).expect("trusted proxy configuration");
         let headers = HeaderMap::from_iter([(
             HeaderName::from_static("x-forwarded-for"),
             HeaderValue::from_static("203.0.113.10"),
@@ -1165,20 +1175,40 @@ mod tests {
                 "trusted-proxies-env",
                 &[("JAUNDER_TRUSTED_PROXIES", " 10.0.0.2 , 2001:db8::/32 ")],
             ),
-            "forwarded"
+            "unix=socket tcp=forwarded"
         );
     }
 
     #[test]
+    fn unix_alone_trusts_unix_peers_and_no_tcp_peer() {
+        for (scenario, env) in [
+            (
+                "trusted-proxies-env",
+                &[("JAUNDER_TRUSTED_PROXIES", "unix")][..],
+            ),
+            ("trusted-proxies-unix-flag", &[]),
+        ] {
+            assert_eq!(
+                parse_in_child(scenario, env),
+                "unix=forwarded tcp=socket",
+                "{scenario}"
+            );
+        }
+    }
+
+    #[test]
     fn absent_trusted_proxies_environment_means_empty_trust_set() {
-        assert_eq!(parse_in_child("trusted-proxies-env", &[]), "socket");
+        assert_eq!(
+            parse_in_child("trusted-proxies-env", &[]),
+            "unix=socket tcp=socket"
+        );
     }
 
     #[test]
     fn empty_trusted_proxies_environment_means_empty_trust_set() {
         assert_eq!(
             parse_in_child("trusted-proxies-env", &[("JAUNDER_TRUSTED_PROXIES", "")]),
-            "socket"
+            "unix=socket tcp=socket"
         );
     }
 
@@ -1189,7 +1219,7 @@ mod tests {
                 "trusted-proxies-env",
                 &[("JAUNDER_TRUSTED_PROXIES", "  \t ")]
             ),
-            "socket"
+            "unix=socket tcp=socket"
         );
     }
 
@@ -1299,7 +1329,7 @@ mod tests {
                 "trusted-proxies-flag",
                 &[("JAUNDER_TRUSTED_PROXIES", "192.0.2.0/24")],
             ),
-            "forwarded"
+            "unix=socket tcp=forwarded"
         );
     }
 

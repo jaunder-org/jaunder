@@ -206,10 +206,10 @@ impl Drop for SocketFile {
             }
         }) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => error::report_swallowed(
-                host::error::ErrorKind::Internal,
-                host::error::ErrorClass::Transient,
+                error::ErrorKind::Internal,
+                error::ErrorClass::Transient,
                 "server.listener.socket_remove",
-                host::error::SwallowedSource::Error(&error),
+                error::SwallowedSource::Error(&error),
             ),
             _ => {}
         }

@@ -20,7 +20,11 @@ use std::sync::Arc;
 use std::path::Path;
 
 #[cfg(test)]
+use reqwest::Client;
+#[cfg(test)]
 use storage::{DbConnectOptions, SiteConfigStorage, SqliteSiteConfigStorage};
+#[cfg(test)]
+use tempfile::{Builder, TempDir};
 
 #[cfg(test)]
 /// Opens a `SQLite` pool at `db_path` and runs migrations, returning the pool.
@@ -121,4 +125,23 @@ pub(crate) fn trace_capture_at(
 pub(crate) fn trace_text(output: &Arc<std::sync::Mutex<Vec<u8>>>) -> String {
     std::io::Write::flush(&mut SharedWriter(output.clone())).expect("flush trace");
     String::from_utf8(output.lock().expect("trace lock").clone()).expect("utf8 trace")
+}
+
+#[cfg(test)]
+/// A directory for test sockets, short enough for `sun_path` (107 bytes): the
+/// checkout-local temp directory can be too long, so this one is under `/tmp`.
+pub(crate) fn short_socket_dir() -> TempDir {
+    Builder::new()
+        .prefix("jd")
+        .tempdir_in("/tmp")
+        .expect("short socket directory")
+}
+
+#[cfg(test)]
+/// An HTTP client that connects every request to the Unix socket at `path`.
+pub(crate) fn unix_client(path: &Path) -> Client {
+    Client::builder()
+        .unix_socket(path)
+        .build()
+        .expect("Unix socket client")
 }

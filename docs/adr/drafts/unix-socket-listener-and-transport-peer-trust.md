@@ -74,8 +74,9 @@ group. Connecting needs write permission on Linux, so the service manager
 decides who may connect (`UMask=`, `Group=`, directory mode).
 
 **Runtime identity.** TCP records are unchanged. A Unix serve publishes
-`{pid, start_time}` before binding and adds `"socket": "<path>"` once bound.
-Readiness means a nonzero TCP port or a present `socket`. `jaunder shut-down`
+`{socket: null, pid, start_time}` before binding and sets `socket` to the path
+once bound. A record with neither a `socket` nor TCP fields stays malformed.
+Readiness means a nonzero TCP port or a non-null `socket`. `jaunder shut-down`
 refuses a record that is not ready.
 
 Socket activation (`LISTEN_FDS`), abstract-namespace sockets and several

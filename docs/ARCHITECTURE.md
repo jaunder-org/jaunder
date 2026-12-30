@@ -3299,7 +3299,7 @@ reservation is fatal on failure. If the file identifies a live process through
 its JSON `pid` plus process start time, startup refuses before cleanup. The
 pre-bind reservation uses port zero; discovery consumers treat it as not ready
 and reread until the bound nonzero port is published. A Unix-socket serve
-instead reserves without a listener field and publishes `socket` once bound;
+instead reserves with a null `socket` and publishes its path once bound;
 `jaunder shut-down` treats either bound form as ready. Address updates are
 best-effort but preserve the live reservation on failure. Graceful shutdown
 first stops background admission and drains every admitted job and active
@@ -3318,7 +3318,7 @@ validates both PID and process start time, sends SIGTERM through that handle,
 and waits for the captured instance to exit and relinquish the identity. Absent
 external escalation, that completion follows the ordinary graceful drain; the
 command cannot infer an external forced-exit cause. Missing, malformed, stale,
-mismatched, and not-yet-bound (port-zero or socketless) identities are refused
+mismatched, and not-yet-bound (port-zero or null-socket) identities are refused
 without mutation. Repeated SIGTERM is non-escalating so concurrent automation
 joins the same drain; a further SIGINT retains interactive forced exit. Because
 graceful shutdown takes a final backup, the wait defaults to 900 seconds

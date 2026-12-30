@@ -748,14 +748,14 @@ mod tests {
 
     fn write_unix_identity(path: &Path, identity: RuntimeProcessIdentity, bound: bool) {
         let socket = if bound {
-            r#""socket":"/run/jaunder/jaunder.sock","#
+            r#""/run/jaunder/jaunder.sock""#
         } else {
-            ""
+            "null"
         };
         fs::write(
             path,
             format!(
-                r#"{{{socket}"pid":{},"start_time":{}}}"#,
+                r#"{{"socket":{socket},"pid":{},"start_time":{}}}"#,
                 identity.pid, identity.start_time
             ),
         )

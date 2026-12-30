@@ -5,7 +5,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
-    sync::Mutex,
+    sync::{Mutex, oneshot},
 };
 
 use axum::{
@@ -825,7 +825,7 @@ async fn prepare_server_serves_over_a_unix_socket(#[case] backend: Backend) {
         assert_eq!(runtime["socket"], socket.to_str().unwrap());
 
         // The rest of `prepared`, socket guard included, drops at block end.
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (stop, stopped) = oneshot::channel::<()>();
         let server = tokio::spawn(
             prepared
                 .listener
