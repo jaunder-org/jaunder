@@ -48,8 +48,9 @@ export function captureLines(path: string, from = 0): string[] {
     const length = fstatSync(file).size - from;
     if (length <= 0) return [];
     const bytes = Buffer.alloc(length);
-    readSync(file, bytes, 0, length, from);
+    const read = readSync(file, bytes, 0, length, from);
     return bytes
+      .subarray(0, read)
       .toString("utf8")
       .split("\n")
       .filter((line) => line.length > 0);

@@ -109,25 +109,21 @@ function text(record: LogRecord, key: string): string | undefined {
 
 /** Where each capture ends now, so a test reads only what it caused. */
 function captureMarks() {
-  const streams = ["otel-logs", "otel", "diag"] as const;
-  return new Map(
-    streams.map((stream) => {
-      const path = capturePathViaTool(stream);
-      return [stream, { path, from: captureOffset(path) }];
-    }),
-  );
+  const mark = (stream: "otel-logs" | "otel" | "diag") => {
+    const path = capturePathViaTool(stream);
+    return { stream, path, from: captureOffset(path) };
+  };
+  return [mark("otel-logs"), mark("otel"), mark("diag")] as const;
 }
 
-type CaptureMarks = ReturnType<typeof captureMarks>;
-
+/** Polls the log records written from byte `from` of the log capture. */
 function pollLogs<T>(
   name: string,
   describe: string,
+  from: number,
   probe: (records: LogRecord[]) => T | undefined,
-  marks?: CaptureMarks,
 ): Promise<T> {
   const path = capturePathViaTool("otel-logs");
-  const from = marks?.get("otel-logs")?.from ?? 0;
   return pollUntil(name, () => probe(logRecords(path, from)), {
     intervalMs: 100,
     timeoutMs: 15_000,
@@ -143,6 +139,7 @@ test("an unmatched reset request reaches the logs with who was asked for", async
   page,
 }) => {
   const marks = captureMarks();
+  const [logs] = marks;
   const identifier = `unmatched_${unique()}`;
   await requestPasswordReset(page, identifier);
   await expect(page.locator("p")).toContainText("a reset link will be sent");
@@ -150,6 +147,7 @@ test("an unmatched reset request reaches the logs with who was asked for", async
   const unmatched = await pollLogs(
     "wait.reset_request_unmatched_log",
     "the unmatched reset request's log record",
+    logs.from,
     (records) =>
       records.find(
         (record) =>
@@ -157,13 +155,13 @@ test("an unmatched reset request reaches the logs with who was asked for", async
           record.message === "password_reset.request.unmatched" &&
           text(record, "identifier") === identifier,
       ),
-    marks,
   );
   expect(text(unmatched, "reason")).toBe("no_account");
 
   const ended = await pollLogs(
     "wait.reset_request_attempt_log",
     "a reset request's job.attempt.ended record",
+    logs.from,
     (records) =>
       records.find(
         (record) =>
@@ -171,19 +169,20 @@ test("an unmatched reset request reaches the logs with who was asked for", async
           record.message === "job.attempt.ended" &&
           text(record, "kind") === "mail.password_reset_request",
       ),
-    marks,
   );
   expect(text(ended, "outcome")).toBe("completed");
 });
 
 test("a dead invitation mail is logged in full, without its code", async () => {
   const marks = captureMarks();
+  const [logs] = marks;
   const recipient = `expired-${unique()}@example.com`;
   const code = await seedExpiredInvitationMailViaTool(recipient);
 
   const dead = await pollLogs(
     "wait.job_dead_log",
     "the dead invitation mail's job.dead record",
+    logs.from,
     (records) =>
       records.find(
         (record) =>
@@ -191,7 +190,6 @@ test("a dead invitation mail is logged in full, without its code", async () => {
           record.message === "job.dead" &&
           text(record, "payload")?.includes(recipient) === true,
       ),
-    marks,
   );
   expect(text(dead, "kind")).toBe("mail.invitation");
   expect(dead.attributes.get("attempts")?.intValue).toBe("1");
@@ -199,7 +197,7 @@ test("a dead invitation mail is logged in full, without its code", async () => {
   expect(text(dead, "diagnostic")).toContain("550 no such mailbox");
   expect(dead.attributes.get("committed")?.boolValue).toBe(true);
   // The code was minted by this test, so only what it caused can carry it.
-  for (const [stream, { path, from }] of marks) {
+  for (const { stream, path, from } of marks) {
     expect(
       captureLines(path, from).join("\n"),
       `${stream} carries the Invitation code`,
@@ -212,6 +210,8 @@ test("other producers keep only their location and none of the job fields", asyn
   const records = await pollLogs(
     "wait.other_jaunder_logs",
     "a log record from another jaunder producer",
+    // The startup records are what it checks, so it reads the whole capture.
+    0,
     (records) => (records.some(isOtherJaunder) ? records : undefined),
   );
   // One assertion per rule over every record: an assertion per record would
