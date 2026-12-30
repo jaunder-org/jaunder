@@ -2027,9 +2027,8 @@ mod dead_letter_tests {
             .await;
 
         assert!(claimed.jobs.is_empty());
-        let [dead] = claimed.dead.as_slice() else {
-            panic!("one dead job, got {:?}", claimed.dead);
-        };
+        assert_eq!(claimed.dead.len(), 1, "one dead job");
+        let dead = &claimed.dead[0];
         assert_eq!(dead.kind().as_ref(), InvitationMail::KIND);
         assert_eq!(dead.attempts(), JobAttempts::saturating(1));
         let mail = dead.decode::<InvitationMail>().expect("payload");
