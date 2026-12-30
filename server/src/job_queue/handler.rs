@@ -74,7 +74,7 @@ impl LogForm {
     /// found.
     fn of<J: Job>(job: &J, diagnostic: Option<&JobDiagnostic>) -> Option<Self> {
         let blank = |text: &str| {
-            let secrets = job.secrets().into_iter();
+            let secrets = (J::SECRETS)(job).into_iter();
             // An empty secret would match between every character.
             let secrets = secrets.filter(|secret| !secret.is_empty());
             secrets.fold(text.to_owned(), |text, secret| {

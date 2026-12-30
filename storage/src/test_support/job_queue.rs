@@ -156,7 +156,7 @@ pub mod queue {
 
     use crate::{
         WriteScopeError, WriteTransaction,
-        job_queue::{Claimed, DeadLetter, Job, JobError, NewJob, Selection},
+        job_queue::{Claimed, DeadLetter, Job, JobError, NewJob, Selection, no_secrets},
         test_support::{Backend, TestEnv, WholeJobQueue, confirmed},
     };
 
@@ -171,9 +171,7 @@ pub mod queue {
         const KIND: &'static str = "test.letter";
         const VERSION: u16 = 2;
 
-        fn secrets(&self) -> Vec<&str> {
-            Vec::new()
-        }
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     /// A letter to `to`.
@@ -309,7 +307,7 @@ pub mod queue {
             WriteScopeError,
             job_queue::{
                 ClaimedJob, DeadJob, Failure, FailureClass, Job, JobError, JobRedriveError, NewJob,
-                Requeued,
+                Requeued, no_secrets,
             },
             test_support::{bury, job_selection},
         };
@@ -321,9 +319,7 @@ pub mod queue {
             const KIND: &'static str = "test.parcel";
             const VERSION: u16 = 1;
 
-            fn secrets(&self) -> Vec<&str> {
-                Vec::new()
-            }
+            const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
         }
 
         /// Seconds after a fixed instant.

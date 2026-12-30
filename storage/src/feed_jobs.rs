@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     WriteTransaction,
-    job_queue::{DeadLetter, Job, JobError, JobKind, JobQueue, NewJob},
+    job_queue::{DeadLetter, Job, JobError, JobKind, JobQueue, NewJob, no_secrets},
 };
 
 /// Renders a feed and caches it.
@@ -24,9 +24,7 @@ impl Job for FeedRegeneration {
     const KIND: &'static str = "feed.regenerate";
     const VERSION: u16 = 1;
 
-    fn secrets(&self) -> Vec<&str> {
-        Vec::new()
-    }
+    const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
 }
 
 impl FeedRegeneration {
@@ -47,9 +45,7 @@ impl Job for FeedPublication {
     const KIND: &'static str = "feed.publish";
     const VERSION: u16 = 1;
 
-    fn secrets(&self) -> Vec<&str> {
-        Vec::new()
-    }
+    const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
 }
 
 impl FeedPublication {

@@ -7,7 +7,7 @@
 use common::media::{ContentHash, Filename, MediaRef, MediaSource, path};
 use serde::{Deserialize, Serialize};
 
-use crate::job_queue::{Job, NewJob, UnencodableJob};
+use crate::job_queue::{Job, NewJob, UnencodableJob, no_secrets};
 
 /// Removes a content-addressed media file once nothing names it.
 #[derive(Serialize, Deserialize)]
@@ -21,9 +21,7 @@ impl Job for MediaReclaim {
     const KIND: &'static str = "media.reclaim";
     const VERSION: u16 = 1;
 
-    fn secrets(&self) -> Vec<&str> {
-        Vec::new()
-    }
+    const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
 }
 
 impl MediaReclaim {

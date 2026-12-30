@@ -798,7 +798,7 @@ and diagnostics never reach spans or metrics
 After the write that killed a Job, from settlement or from a claim's sweep, the
 runner logs one `job.dead` event with `kind`, `attempts`, `failure` (the class
 that killed it, `expired` for every death by expiry), `diagnostic`, `payload`
-and `committed`. Each `Job` type names its secrets (`Job::secrets`, which has no
+and `committed`. Each `Job` type names its secrets (`Job::SECRETS`, which has no
 default); every exact occurrence is replaced by `[secret]` in the payload and
 the diagnostic, old diagnostics included. A payload that does not decode is
 logged with neither payload nor diagnostic, since serde's error may quote it.

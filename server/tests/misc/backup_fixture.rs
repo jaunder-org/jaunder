@@ -28,7 +28,7 @@ use axum::{
     body::Body,
     http::{HeaderMap, Request, StatusCode, header},
 };
-use storage::job_queue::{FailureClass, Job, NewJob};
+use storage::job_queue::{FailureClass, Job, NewJob, no_secrets};
 use storage::test_support::WholeJobQueue;
 use storage::test_support::{
     SeedRawPost, bury, confirmed_for, job_selection, passkey_credential_fixture,
@@ -422,9 +422,7 @@ impl Job for BackupLetter {
     const KIND: &'static str = "backup.letter";
     const VERSION: u16 = 1;
 
-    fn secrets(&self) -> Vec<&str> {
-        Vec::new()
-    }
+    const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -434,9 +432,7 @@ impl Job for BackupParcel {
     const KIND: &'static str = "backup.parcel";
     const VERSION: u16 = 1;
 
-    fn secrets(&self) -> Vec<&str> {
-        Vec::new()
-    }
+    const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
 }
 
 const BACKUP_JOB_LEASE: Duration = Duration::from_mins(5);

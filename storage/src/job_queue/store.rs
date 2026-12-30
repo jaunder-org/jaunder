@@ -1057,9 +1057,7 @@ mod tests {
         const KIND: &'static str = Letter::KIND;
         const VERSION: u16 = 3;
 
-        fn secrets(&self) -> Vec<&str> {
-            Vec::new()
-        }
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     #[apply(backends)]
@@ -2081,9 +2079,7 @@ mod tests {
         const KIND: &'static str = "test.list";
         const VERSION: u16 = 1;
 
-        fn secrets(&self) -> Vec<&str> {
-            Vec::new()
-        }
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     #[derive(Deserialize)]
@@ -2099,9 +2095,7 @@ mod tests {
         const KIND: &'static str = "test.unencodable";
         const VERSION: u16 = 1;
 
-        fn secrets(&self) -> Vec<&str> {
-            Vec::new()
-        }
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     #[test]

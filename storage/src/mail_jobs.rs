@@ -13,7 +13,7 @@ use common::{
 use host::invite::InviteCode;
 use serde::{Deserialize, Serialize};
 
-use crate::job_queue::{Job, NewJob, UnencodableJob};
+use crate::job_queue::{Job, NewJob, UnencodableJob, no_secrets};
 
 const PASSWORD_RESET_EXPIRY: Duration = Duration::from_hours(1);
 const VERIFICATION_EXPIRY: Duration = Duration::from_hours(24);
@@ -31,9 +31,7 @@ pub struct PasswordResetRequest {
 impl Job for PasswordResetRequest {
     const KIND: &'static str = "mail.password_reset_request";
     const VERSION: u16 = 1;
-    fn secrets(&self) -> Vec<&str> {
-        Vec::new()
-    }
+    const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
 }
 
 impl PasswordResetRequest {
@@ -62,9 +60,7 @@ pub struct PasswordResetMail {
 impl Job for PasswordResetMail {
     const KIND: &'static str = "mail.password_reset";
     const VERSION: u16 = 1;
-    fn secrets(&self) -> Vec<&str> {
-        Vec::new()
-    }
+    const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
 }
 
 impl PasswordResetMail {
@@ -101,9 +97,7 @@ pub struct VerificationMail {
 impl Job for VerificationMail {
     const KIND: &'static str = "mail.email_verification";
     const VERSION: u16 = 1;
-    fn secrets(&self) -> Vec<&str> {
-        Vec::new()
-    }
+    const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
 }
 
 impl VerificationMail {
@@ -132,9 +126,7 @@ impl Job for InvitationMail {
     const KIND: &'static str = "mail.invitation";
     const VERSION: u16 = 1;
     /// The code, whose holder can register.
-    fn secrets(&self) -> Vec<&str> {
-        vec![self.code.as_ref()]
-    }
+    const SECRETS: fn(&Self) -> Vec<&str> = |job| vec![job.code.as_ref()];
 }
 
 impl InvitationMail {
@@ -252,10 +244,13 @@ mod tests {
 
     #[test]
     fn only_an_invitation_holds_a_secret_its_code() {
-        assert_eq!(invitation().secrets(), ["distinctive-code"]);
-        assert!(request("alice").secrets().is_empty());
-        assert!(PasswordResetMail { user_id: user() }.secrets().is_empty());
-        assert!(verification("alice@example.com").secrets().is_empty());
+        let invitation = invitation();
+        assert_eq!((InvitationMail::SECRETS)(&invitation), ["distinctive-code"]);
+        assert!((PasswordResetRequest::SECRETS)(&request("alice")).is_empty());
+        let reset = PasswordResetMail { user_id: user() };
+        assert!((PasswordResetMail::SECRETS)(&reset).is_empty());
+        let verification = verification("alice@example.com");
+        assert!((VerificationMail::SECRETS)(&verification).is_empty());
     }
 
     #[test]

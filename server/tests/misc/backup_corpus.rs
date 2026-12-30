@@ -1426,7 +1426,9 @@ mod reader_tests {
     /// instants that status carries.
     async fn assert_reader_job_inventory(factory: &storage::StorageFactory) {
         use std::time::Duration;
-        use storage::job_queue::{DeadLetter, FailureClass, Job, JobAttempts, JobDiagnostic};
+        use storage::job_queue::{
+            DeadLetter, FailureClass, Job, JobAttempts, JobDiagnostic, no_secrets,
+        };
         use storage::test_support::job_selection;
 
         #[derive(serde::Serialize, serde::Deserialize)]
@@ -1436,9 +1438,7 @@ mod reader_tests {
             const KIND: &'static str = "corpus.pending";
             const VERSION: u16 = 1;
 
-            fn secrets(&self) -> Vec<&str> {
-                Vec::new()
-            }
+            const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
         }
 
         #[derive(serde::Serialize, serde::Deserialize)]
@@ -1448,9 +1448,7 @@ mod reader_tests {
             const KIND: &'static str = "corpus.claimed";
             const VERSION: u16 = 1;
 
-            fn secrets(&self) -> Vec<&str> {
-                Vec::new()
-            }
+            const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
         }
 
         const LEASE: Duration = Duration::from_mins(5);

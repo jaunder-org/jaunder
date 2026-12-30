@@ -411,7 +411,7 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
     use storage::{
-        job_queue::{Job, JobAttempts, JobDiagnostic, NewJob},
+        job_queue::{Job, JobAttempts, JobDiagnostic, NewJob, no_secrets},
         mail_jobs::InvitationMail,
         test_support::{
             Backend, backends, job_queue::Fixture, job_selection, mock_write_scope,
@@ -453,9 +453,7 @@ mod tests {
         const KIND: &'static str = "test.greeting";
         const VERSION: u16 = 2;
 
-        fn secrets(&self) -> Vec<&str> {
-            Vec::new()
-        }
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     /// The same kind as [`Greeting`], as another build would store it.
@@ -466,9 +464,7 @@ mod tests {
         const KIND: &'static str = Greeting::KIND;
         const VERSION: u16 = 3;
 
-        fn secrets(&self) -> Vec<&str> {
-            Vec::new()
-        }
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     /// A payload that is stored as a [`Greeting`] but is not one.
@@ -479,9 +475,7 @@ mod tests {
         const KIND: &'static str = Greeting::KIND;
         const VERSION: u16 = Greeting::VERSION;
 
-        fn secrets(&self) -> Vec<&str> {
-            Vec::new()
-        }
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     /// A kind that no runner here handles.
@@ -492,9 +486,7 @@ mod tests {
         const KIND: &'static str = "test.stranger";
         const VERSION: u16 = 1;
 
-        fn secrets(&self) -> Vec<&str> {
-            Vec::new()
-        }
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     /// A kind with a schedule unlike a greeting's: a long first wait, and only
@@ -506,9 +498,7 @@ mod tests {
         const KIND: &'static str = "test.parcel";
         const VERSION: u16 = 1;
 
-        fn secrets(&self) -> Vec<&str> {
-            Vec::new()
-        }
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     /// Fails every parcel in a way that may pass.

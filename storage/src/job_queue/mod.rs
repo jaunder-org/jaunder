@@ -56,7 +56,7 @@
 //! A payload or key can name a person or carry a secret, and so can a failure's
 //! diagnostic, which may quote either or a remote reply. Their types redact
 //! `Debug`. A key is never traced. A payload and a diagnostic are logged only
-//! when their job dies, with every secret its kind names in [`Job::secrets`]
+//! when their job dies, with every secret its kind names in [`Job::SECRETS`]
 //! blanked.
 //!
 //! # Where the job queue lives
@@ -68,6 +68,7 @@
 //! - This module: the vocabulary and one trait per caller.
 //! - `dead_job`: what a claim returns, with the jobs its sweeps killed.
 //! - `payload`: reading a stored payload back, for claimed and dead jobs alike.
+//! - `secrets`: [`no_secrets`], the secrets of a kind that holds none.
 //! - `store`: the SQL, which `postgres/job_queue.rs` and `sqlite/job_queue.rs`
 //!   specialise through [`JobDialect`], and its tests on both backends.
 //! - `postgres/job_queue.rs`: also the tests of the rules between two live
@@ -87,6 +88,7 @@
 
 mod dead_job;
 mod payload;
+mod secrets;
 mod store;
 
 use std::{fmt, str::FromStr, time::Duration};
@@ -100,12 +102,13 @@ use thiserror::Error;
 use crate::{WriteTransaction, feed_jobs::FeedDeadLetter};
 
 pub use dead_job::{Claimed, DeadJob};
+pub use secrets::no_secrets;
 pub(crate) use store::{JobDialect, JobStore, insert_jobs};
 
 /// Work that can be stored and run later.
 ///
 /// When a job dies, its payload and diagnostic are logged with every secret
-/// that [`secrets`](Self::secrets) names blanked, so each kind must say what
+/// that [`SECRETS`](Self::SECRETS) names blanked, so each kind must say what
 /// secrets it holds.
 pub trait Job: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// The stored name of this kind of work. It must not be blank.
@@ -114,9 +117,10 @@ pub trait Job: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// under needs a new version.
     const VERSION: u16;
 
-    /// Every secret this job holds, which no log may show. It has no default,
-    /// so that a new kind cannot leave a secret unnamed by omission.
-    fn secrets(&self) -> Vec<&str>;
+    /// Every secret a job of this kind holds, which is blanked before the job
+    /// is logged. It has no default, so that each kind must say whether it
+    /// holds any; a kind that holds none names [`no_secrets`].
+    const SECRETS: fn(&Self) -> Vec<&str>;
 }
 
 /// The stored name of a kind of job. It is open text: a database can hold kinds
@@ -251,7 +255,7 @@ impl FailureClass {
 /// What an operator is told of a failure: free text that may quote a payload or
 /// a remote reply, such as an SMTP reply naming its recipient. It is stored with
 /// the job and never counted. Only the log event of a dead job carries it, with
-/// the job's [secrets](Job::secrets) blanked.
+/// the job's [secrets](Job::SECRETS) blanked.
 #[derive(Clone, PartialEq, Eq, macros::SqlxBridge)]
 pub struct JobDiagnostic(String);
 
