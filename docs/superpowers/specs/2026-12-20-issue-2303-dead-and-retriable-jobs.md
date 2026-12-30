@@ -66,12 +66,18 @@ WebSub page. Until then, a "dead letter" in the code means a retriable Job.
   therefore treats `committed = false` as "possibly". `job.attempt.ended`
   reports the settlement's outcome as `dead`.
 
-- **What is logged, and secrets.** Each `Job` type must state its log form. The
-  trait gives no default, so no new kind can leak a secret unless someone writes
-  it.
-  - Most kinds log their whole payload. `InvitationMail` leaves out its code.
+- **What is logged, and secrets.** Each `Job` type must name its secrets. The
+  trait gives no default, so a new kind has to say whether it holds any.
+  - Before `job.dead` is emitted, every occurrence of those secrets is blanked
+    in both the payload and the diagnostic. This also covers diagnostics stored
+    before this change. `InvitationMail` names its code; no other stored payload
+    holds a secret, since reset and verification tokens are minted when the mail
+    is sent.
   - The courier now redacts an Invitation code from SMTP replies, as it already
-    redacts a token, so the code cannot reach a diagnostic either.
+    redacts a token, so the stored row does not keep it either.
+  - Redaction matches the exact string only. A remote reply that echoed a secret
+    altered (folded, encoded or split) would reach the logs. The ADR records
+    this residual risk.
   - If a dead Job's payload does not decode, both `payload` and `diagnostic` are
     left out, since serde's error may quote the payload.
 - **Reset requests that match nobody.** Such a request completes, and nothing is
@@ -142,7 +148,7 @@ Proof to run (storage tests on both backends):
   `committed`. `committed` is false when the commit acknowledgement is lost.
   - An expired Job reports `expired`.
   - A dead `InvitationMail`'s event contains no code, in the payload or the
-    diagnostic.
+    diagnostic, even when the stored diagnostic quotes it.
   - An undecodable payload has neither `payload` nor `diagnostic`.
   - The settlement's `job.attempt.ended` outcome is `dead`.
 - **Courier.** Only rejected sends are marked unfulfillable. An SMTP reply that
