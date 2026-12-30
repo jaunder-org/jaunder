@@ -67,6 +67,7 @@
 //!
 //! - This module: the vocabulary and one trait per caller.
 //! - `dead_job`: what a claim returns, with the jobs its sweeps killed.
+//! - `payload`: reading a stored payload back, for claimed and dead jobs alike.
 //! - `store`: the SQL, which `postgres/job_queue.rs` and `sqlite/job_queue.rs`
 //!   specialise through [`JobDialect`], and its tests on both backends.
 //! - `postgres/job_queue.rs`: also the tests of the rules between two live
@@ -85,6 +86,7 @@
 //! - `maintenance`: prunes dead letters past retention.
 
 mod dead_job;
+mod payload;
 mod store;
 
 use std::{fmt, str::FromStr, time::Duration};
@@ -92,7 +94,7 @@ use std::{fmt, str::FromStr, time::Duration};
 use async_trait::async_trait;
 use common::{ids::JobId, pagination::PageSize, time::UtcInstant};
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::{from_str, to_string};
+use serde_json::to_string;
 use thiserror::Error;
 
 use crate::{WriteTransaction, feed_jobs::FeedDeadLetter};
@@ -358,14 +360,6 @@ impl fmt::Debug for StoredJobPayload {
     }
 }
 
-impl StoredJobPayload {
-    /// Reads the payload as a `J`, or fails terminally, diagnosed by serde's
-    /// error, which may quote the payload.
-    fn decode<J: Job>(&self) -> Result<J, Failure> {
-        from_str(&self.0).map_err(|error| FailureClass::UndecodablePayload.diagnosed(error))
-    }
-}
-
 /// What makes two jobs of one kind the same work.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, macros::SqlxBridge)]
 pub(crate) struct StoredJobKey(String);
@@ -603,8 +597,9 @@ pub trait RunnerQueue: Send + Sync {
     /// retriable jobs, whose expiry has passed are dead: they are deleted and
     /// returned in [`Claimed::dead`]. Pending and lapsed jobs that have used
     /// their attempts become retriable. A lapsed job, of whatever payload
-    /// version, is deleted when a newer one with its key is pending. A pending job waits, neither claimed nor judged, while one
-    /// with its key is claimed. With no room, it does nothing.
+    /// version, is deleted when a newer one with its key is pending. A pending
+    /// job waits, neither claimed nor judged, while one with its key is
+    /// claimed. With no room, it does nothing.
     async fn claim(
         &self,
         transaction: &mut WriteTransaction,
