@@ -97,8 +97,8 @@ TCP. A forced exit leaves a stale socket file until the next start.
 
 - Amends [ADR-0205](../0205-trusted-proxy-client-ip.md): the Transport Peer may
   be a Unix socket peer, trusted only through the `unix` member, and Jaunder
-  walks the chain itself, leaving `axum-client-addr` CIDR parsing and
-  membership.
+  walks the chain itself, leaving only CIDR parsing and membership to
+  `axum-client-addr`.
 - Amends [ADR-0035](../0035-elisp-live-integration-harness.md): `runtime.json`
   gains the `socket` form beside `{ip, port}`.
 - Amends [ADR-0181](../0181-identity-verified-local-shutdown.md): `shut-down`

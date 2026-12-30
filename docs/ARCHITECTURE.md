@@ -3270,8 +3270,8 @@ authorization evidence, and raw addresses are not telemetry
 Transport Peer is either a TCP address or a Unix socket peer. A Unix peer has no
 IP, so it is trusted only through the literal `unix` trusted-proxy member, and
 without a usable forwarded chain it yields no Effective Client IP. Jaunder walks
-its canonical, agreed chain itself for both kinds, leaving `axum-client-addr`
-CIDR parsing and membership
+its canonical, agreed chain itself for both kinds, leaving only CIDR parsing and
+membership to `axum-client-addr`
 ([Unix-socket listener and Transport Peer trust](adr/drafts/unix-socket-listener-and-transport-peer-trust.md)).
 The minimal NixOS module exposes `services.jaunder.trustedProxies`, an empty-by-
 default string list serialized to `JAUNDER_TRUSTED_PROXIES`. The owned stack
