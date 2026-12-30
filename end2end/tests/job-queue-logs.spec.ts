@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { captureLines, capturePathViaTool } from "./capture";
+import { captureLines, captureOffset, capturePathViaTool } from "./capture";
 import { expect, test } from "./fixtures";
 import { requestPasswordReset } from "./helpers";
 import { pollUntil } from "./polling";
@@ -64,13 +64,14 @@ function attributeMap(attributes: OtlpAttribute[] | undefined) {
   );
 }
 
-function logRecords(path: string): LogRecord[] {
-  return captureLines(path).flatMap((line) => {
+function logRecords(path: string, from: number): LogRecord[] {
+  return captureLines(path, from).flatMap((line) => {
     let exported: OtlpLogExport;
     try {
       exported = JSON.parse(line) as OtlpLogExport;
     } catch {
-      // The Collector may be appending its final JSON line while we poll.
+      // The Collector may be appending its final JSON line while we poll, and
+      // a line cut by `from` was written before the test began.
       return [];
     }
     return exported.resourceLogs.flatMap((resource) =>
@@ -106,13 +107,28 @@ function text(record: LogRecord, key: string): string | undefined {
   return record.attributes.get(key)?.stringValue;
 }
 
+/** Where each capture ends now, so a test reads only what it caused. */
+function captureMarks() {
+  const streams = ["otel-logs", "otel", "diag"] as const;
+  return new Map(
+    streams.map((stream) => {
+      const path = capturePathViaTool(stream);
+      return [stream, { path, from: captureOffset(path) }];
+    }),
+  );
+}
+
+type CaptureMarks = ReturnType<typeof captureMarks>;
+
 function pollLogs<T>(
   name: string,
   describe: string,
   probe: (records: LogRecord[]) => T | undefined,
+  marks?: CaptureMarks,
 ): Promise<T> {
   const path = capturePathViaTool("otel-logs");
-  return pollUntil(name, () => probe(logRecords(path)), {
+  const from = marks?.get("otel-logs")?.from ?? 0;
+  return pollUntil(name, () => probe(logRecords(path, from)), {
     intervalMs: 100,
     timeoutMs: 15_000,
     describe,
@@ -126,6 +142,7 @@ function unique(): string {
 test("an unmatched reset request reaches the logs with who was asked for", async ({
   page,
 }) => {
+  const marks = captureMarks();
   const identifier = `unmatched_${unique()}`;
   await requestPasswordReset(page, identifier);
   await expect(page.locator("p")).toContainText("a reset link will be sent");
@@ -140,6 +157,7 @@ test("an unmatched reset request reaches the logs with who was asked for", async
           record.message === "password_reset.request.unmatched" &&
           text(record, "identifier") === identifier,
       ),
+    marks,
   );
   expect(text(unmatched, "reason")).toBe("no_account");
 
@@ -153,11 +171,13 @@ test("an unmatched reset request reaches the logs with who was asked for", async
           record.message === "job.attempt.ended" &&
           text(record, "kind") === "mail.password_reset_request",
       ),
+    marks,
   );
   expect(text(ended, "outcome")).toBe("completed");
 });
 
 test("a dead invitation mail is logged in full, without its code", async () => {
+  const marks = captureMarks();
   const recipient = `expired-${unique()}@example.com`;
   const code = await seedExpiredInvitationMailViaTool(recipient);
 
@@ -171,15 +191,17 @@ test("a dead invitation mail is logged in full, without its code", async () => {
           record.message === "job.dead" &&
           text(record, "payload")?.includes(recipient) === true,
       ),
+    marks,
   );
   expect(text(dead, "kind")).toBe("mail.invitation");
   expect(dead.attributes.get("attempts")?.intValue).toBe("1");
   expect(text(dead, "failure")).toBe("expired");
   expect(text(dead, "diagnostic")).toContain("550 no such mailbox");
   expect(dead.attributes.get("committed")?.boolValue).toBe(true);
-  for (const stream of ["otel-logs", "otel", "diag"] as const) {
+  // The code was minted by this test, so only what it caused can carry it.
+  for (const [stream, { path, from }] of marks) {
     expect(
-      captureLines(capturePathViaTool(stream)).join("\n"),
+      captureLines(path, from).join("\n"),
       `${stream} carries the Invitation code`,
     ).not.toContain(code);
   }
@@ -192,21 +214,31 @@ test("other producers keep only their location and none of the job fields", asyn
     "a log record from another jaunder producer",
     (records) => (records.some(isOtherJaunder) ? records : undefined),
   );
-  for (const record of records.filter(isOtherJaunder)) {
-    expect(
-      [...record.attributes.keys()].filter((key) => !LOCATION.includes(key)),
-      `${record.producer} ${record.message ?? ""}`,
-    ).toEqual([]);
-  }
+  // One assertion per rule over every record: an assertion per record would
+  // put a report step per record of the whole shard's capture.
+  const offending = (
+    candidates: LogRecord[],
+    flagged: (key: string) => boolean,
+  ) =>
+    candidates.flatMap((record) =>
+      [...record.attributes.keys()]
+        .filter(flagged)
+        .map((key) => `${record.producer} ${record.message ?? ""}: ${key}`),
+    );
+  expect(
+    offending(records.filter(isOtherJaunder), (key) => !LOCATION.includes(key)),
+    "other jaunder producers keep only their location",
+  ).toEqual([]);
   // Whatever the producer, `host::`, `web::` and `storage::` included, only
   // the two job producers may carry the fields admitted for them.
-  const others = records.filter(
-    (record) => record.producer !== RUNNER && record.producer !== RESET_REQUEST,
-  );
-  for (const record of others) {
-    expect(
-      [...record.attributes.keys()].filter((key) => ADMITTED.includes(key)),
-      `${record.producer} ${record.message ?? ""}`,
-    ).toEqual([]);
-  }
+  expect(
+    offending(
+      records.filter(
+        (record) =>
+          record.producer !== RUNNER && record.producer !== RESET_REQUEST,
+      ),
+      (key) => ADMITTED.includes(key),
+    ),
+    "only the job producers carry the job fields",
+  ).toEqual([]);
 });
