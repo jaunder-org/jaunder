@@ -187,6 +187,7 @@ async fn post_update_writes_revision_and_updates_record(#[case] backend: Backend
         )
         .unwrap(),
     )
+    .mutation
     .record;
 
     assert_eq!(record.title.as_deref(), Some("Updated Title"));
@@ -335,7 +336,9 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
         )
         .await
         .unwrap(),
-    );
+    )
+    .mutation
+    .record;
     assert_eq!(
         rec.published_at,
         Some(future),
@@ -360,7 +363,9 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
         )
         .await
         .unwrap(),
-    );
+    )
+    .mutation
+    .record;
     assert_eq!(
         backdated.published_at,
         Some(past),
@@ -379,7 +384,9 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
         )
         .await
         .unwrap(),
-    );
+    )
+    .mutation
+    .record;
     assert_eq!(
         rec2.published_at,
         Some(past),
@@ -398,7 +405,9 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
         )
         .await
         .unwrap(),
-    );
+    )
+    .mutation
+    .record;
     assert_eq!(rec3.published_at, None, "unpublish clears published_at");
 
     // Publish on a never-published draft stamps ~now.
@@ -418,7 +427,9 @@ async fn update_publish_timestamp_semantics(#[case] backend: Backend) {
         )
         .await
         .unwrap(),
-    );
+    )
+    .mutation
+    .record;
     assert!(
         rec4.published_at.is_some(),
         "publish-now stamps a timestamp"
@@ -844,6 +855,7 @@ async fn post_revisions_created(#[case] backend: Backend) {
         )
         .expect("update_post failed"),
     )
+    .mutation
     .record;
 
     assert_eq!(result.title.as_deref(), Some("Updated"));
@@ -1079,9 +1091,14 @@ async fn rendered_title_lifecycle_preserves_transitions_no_op_and_prior_snapshot
         )
         .unwrap(),
     );
-    assert_eq!(current.record.format, PostFormat::Html);
+    assert_eq!(current.mutation.record.format, PostFormat::Html);
     assert_eq!(
-        current.record.rendered_title.as_ref().map(AsRef::as_ref),
+        current
+            .mutation
+            .record
+            .rendered_title
+            .as_ref()
+            .map(AsRef::as_ref),
         Some("<em>Current title</em>")
     );
     let revisions = env.count_post_revisions(post_id).await.unwrap();
@@ -1095,7 +1112,10 @@ async fn rendered_title_lifecycle_preserves_transitions_no_op_and_prior_snapshot
         )
         .unwrap(),
     );
-    assert_eq!(no_op.record.updated_at, current.record.updated_at);
+    assert_eq!(
+        no_op.mutation.record.updated_at,
+        current.mutation.record.updated_at
+    );
     assert_eq!(env.count_post_revisions(post_id).await.unwrap(), revisions);
 
     let titleless = confirmed(
@@ -1114,8 +1134,8 @@ async fn rendered_title_lifecycle_preserves_transitions_no_op_and_prior_snapshot
         )
         .unwrap(),
     );
-    assert_eq!(titleless.record.title, None);
-    assert_eq!(titleless.record.rendered_title, None);
+    assert_eq!(titleless.mutation.record.title, None);
+    assert_eq!(titleless.mutation.record.rendered_title, None);
     let revision = env
         .posts()
         .list_post_revision_history(owner, post_id, None, parse_page_size("10"))
@@ -1132,13 +1152,13 @@ async fn rendered_title_lifecycle_preserves_transitions_no_op_and_prior_snapshot
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(detail.revision.title, current.record.title);
+    assert_eq!(detail.revision.title, current.mutation.record.title);
     assert_eq!(
         detail.revision.rendered_title,
-        current.record.rendered_title
+        current.mutation.record.rendered_title
     );
-    assert_eq!(detail.revision.body, current.record.body);
-    assert_eq!(detail.revision.format, current.record.format);
+    assert_eq!(detail.revision.body, current.mutation.record.body);
+    assert_eq!(detail.revision.format, current.mutation.record.format);
 }
 
 #[apply(backends)]
@@ -1795,7 +1815,9 @@ async fn perform_post_update_markdown_renders_and_updates(#[case] backend: Backe
         )
         .await
         .unwrap(),
-    );
+    )
+    .mutation
+    .record;
 
     assert_eq!(record.title.as_deref(), Some("Updated Title"));
     assert!(
@@ -1850,7 +1872,9 @@ async fn perform_post_update_org_renders_and_updates(#[case] backend: Backend) {
         )
         .await
         .unwrap(),
-    );
+    )
+    .mutation
+    .record;
 
     assert_eq!(record.title.as_deref(), Some("Updated Org Title"));
     assert!(

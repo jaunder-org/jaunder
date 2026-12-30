@@ -391,9 +391,8 @@ mod tests {
         Backend, CloseablePool, JobWrite, SeedRawPost, SeedUser, TestEnv, backends,
         fail_job_writes, mend_job_writes, pending_keys,
     };
-    use common::etag::PostContentEtag;
     use common::test_support::parse_post_body;
-    use common::visibility::ViewerIdentity;
+    use common::visibility::{AudienceTarget, ViewerIdentity};
     use rstest::*;
     use rstest_reuse::*;
 
@@ -1007,7 +1006,6 @@ mod tests {
         };
         use crate::test_support::fixture_post_media_ownership;
         use common::post_update::PublicationIntent;
-        use common::visibility::AudienceTarget;
 
         let env = backend.setup().await;
         let owner = SeedUser::new()
@@ -1233,7 +1231,6 @@ mod tests {
         #[case] backend: Backend,
     ) {
         use common::test_support::parse_utc_instant;
-        use common::visibility::AudienceTarget;
 
         let env = backend.setup().await;
         let owner = SeedUser::new()
@@ -1366,20 +1363,7 @@ mod tests {
         assert_eq!(updated_org.updated_at, original.updated_at);
         assert_eq!(updated_org.title, original.title);
         assert_eq!(updated_org.rendered_title, original.rendered_title);
-        let member_etag = |record: &PostRecord| {
-            PostContentEtag {
-                timezone: &record.timezone,
-                title: record.title.as_ref(),
-                slug: &record.slug,
-                body: &record.body,
-                format: record.format,
-                summary: record.summary.as_ref(),
-                tags: record.tags.iter().map(|tag| &tag.tag_display).collect(),
-                audiences: vec![common::visibility::AudienceTarget::Public],
-                draft: false,
-            }
-            .etag()
-        };
+        let member_etag = |record: &PostRecord| record.content_etag(&[AudienceTarget::Public]);
         assert_eq!(member_etag(&original), member_etag(&updated_org));
         assert_eq!(
             env.count_post_revisions(org.post_id)

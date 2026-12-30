@@ -1,5 +1,5 @@
 use axum::http::StatusCode;
-use common::ids::AudienceId;
+use common::ids::{AudienceId, PostId};
 use common::render::PostFormat;
 use common::test_support::{parse_audience_name, parse_post_body};
 use common::visibility::{AudienceSelection, AudienceTarget};
@@ -11,11 +11,11 @@ use rstest_reuse::*;
 
 use crate::helpers::{
     NarrowingResolver, confirmed_created_post, confirmed_mutation, create_post_json,
-    create_user_and_session, make_app, post_form, post_json, update_post_json,
+    create_user_and_session, make_app, post_json, update_post_json,
 };
 use storage::test_support::{Backend, SeedRawPost, backends, backends_matrix, confirmed_for, fp};
 
-use super::fixtures::get_post_form;
+use super::fixtures::{editor_snapshot, get_post_form, get_post_preview_form};
 use storage::{SessionStorage, UserStorage, WriteScope};
 
 // ── Audience-picker server fns ────────────────────────────────
@@ -99,16 +99,9 @@ async fn post_audience_selection_returns_private_for_new_post(#[case] backend: B
     assert_eq!(status, StatusCode::OK, "create body: {body}");
     let created = confirmed_created_post(&body);
 
-    let (status, body) = post_form(
-        app.clone(),
-        <web::posts::GetAudienceSelection as ServerFn>::PATH,
-        format!("post_id={}", created.post_id),
-        Some(&cookie),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    let selection: AudienceSelection = serde_json::from_str(&body).unwrap();
+    let selection = editor_snapshot(app.clone(), created.post_id, &cookie)
+        .await
+        .audience;
     // With no configured defaults, an omitted audience resolves to Private.
     assert!(!selection.public);
     assert!(!selection.subscribers);
@@ -153,17 +146,7 @@ async fn web_audience_set_survives_create_update_and_owner_read(#[case] backend:
     let read_selection = |post_id| {
         let app = app.clone();
         let cookie = cookie.clone();
-        async move {
-            let (status, body) = post_form(
-                app,
-                <web::posts::GetAudienceSelection as ServerFn>::PATH,
-                format!("post_id={post_id}"),
-                Some(&cookie),
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "read body: {body}");
-            serde_json::from_str::<AudienceSelection>(&body).unwrap()
-        }
+        async move { editor_snapshot(app, post_id, &cookie).await.audience }
     };
 
     let (status, body) = create_post_json(
@@ -485,18 +468,13 @@ async fn update_without_an_audience_does_not_undo_a_concurrent_narrowing(
 
 #[apply(backends)]
 #[tokio::test]
-async fn post_audience_selection_rejects_missing_post(#[case] backend: Backend) {
+async fn editor_snapshot_rejects_missing_post(#[case] backend: Backend) {
     let env = backend.setup().await;
     let app = make_app!(&env, &env.base);
     let cookie = author_with_cookie(env.users(), env.sessions(), env.write_scope()).await;
 
-    let (status, body) = post_form(
-        app.clone(),
-        <web::posts::GetAudienceSelection as ServerFn>::PATH,
-        "post_id=99999".to_string(),
-        Some(&cookie),
-    )
-    .await;
+    let (status, body) =
+        get_post_preview_form(app.clone(), PostId::from(99_999), Some(&cookie)).await;
 
     assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
@@ -504,7 +482,7 @@ async fn post_audience_selection_rejects_missing_post(#[case] backend: Backend) 
 
 #[apply(backends)]
 #[tokio::test]
-async fn post_audience_selection_rejects_non_owner(#[case] backend: Backend) {
+async fn editor_snapshot_rejects_non_owner(#[case] backend: Backend) {
     let env = backend.setup().await;
     let app = make_app!(&env, &env.base);
     let author_cookie = user_with_cookie(env.users(), env.sessions(), env.write_scope()).await;
@@ -522,15 +500,13 @@ async fn post_audience_selection_rejects_non_owner(#[case] backend: Backend) {
     assert_eq!(status, StatusCode::OK, "create body: {body}");
     let created = confirmed_created_post(&body);
 
-    // A different user must not learn another author's targeting.
-    let (status, body) = post_form(
-        app.clone(),
-        <web::posts::GetAudienceSelection as ServerFn>::PATH,
-        format!("post_id={}", created.post_id),
-        Some(&other_cookie),
-    )
-    .await;
+    // A different user must not learn another author's targeting or content
+    // validator, even for a published Post they can read.
+    let (status, body) =
+        get_post_preview_form(app.clone(), created.post_id, Some(&other_cookie)).await;
 
     assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
     assert!(body.contains("Post not found"), "body: {body}");
+    assert!(!body.contains("audience"), "body: {body}");
+    assert!(!body.contains("content_etag"), "body: {body}");
 }

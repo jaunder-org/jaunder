@@ -9,8 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use common::etag;
-use common::ids::{AudienceId, UserId};
+use common::ids::UserId;
 use common::media::{
     ContentHash, Filename, MediaRef, MediaReference, MediaReferenceForm, MediaReferenceKind,
     MediaSource,
@@ -25,10 +24,7 @@ use crate::posts::media::media_lock_set;
 use crate::posts::models::{PostRecord, UpdatePostInput};
 use crate::posts::search::StoredPostSearchText;
 use crate::posts::tags::{PostTagDiff, post_tag_diff};
-use crate::posts::visibility::{audience_target_from_row, audiences_are_equal};
-
-/// One stored audience row: its target kind and, for a named audience, its id.
-pub(crate) type AudienceRow = (TargetKind, Option<AudienceId>);
+use crate::posts::visibility::{AudienceRow, audience_targets_from_rows, audiences_are_equal};
 
 /// One stored current-subject media reference row.
 pub(crate) type MediaRefRow = (
@@ -210,22 +206,7 @@ fn check_expectations(
     let Some(expected_etag) = expected.content_etag.as_ref() else {
         return Ok(());
     };
-    let current_etag = etag::PostContentEtag {
-        timezone: &record.timezone,
-        title: record.title.as_ref(),
-        slug: &record.slug,
-        body: &record.body,
-        format: record.format,
-        summary: record.summary.as_ref(),
-        tags: record.tags.iter().map(|tag| &tag.tag_display).collect(),
-        audiences: locked
-            .audiences
-            .iter()
-            .filter_map(|(kind, audience_id)| audience_target_from_row(*kind, *audience_id))
-            .collect(),
-        draft: record.published_at.is_none(),
-    }
-    .etag();
+    let current_etag = record.content_etag(&audience_targets_from_rows(locked.audiences));
     if expected_etag == &current_etag {
         Ok(())
     } else {
@@ -250,6 +231,7 @@ mod tests {
     use crate::posts::models::PostBookkeepingExpectation;
     use crate::posts::tags::PostTag;
     use crate::test_support::media_url_for;
+    use common::etag;
     use common::ids::{PostId, TagId};
     use common::post_update::PublicationIntent;
     use common::render::PostFormat;

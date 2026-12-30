@@ -1030,6 +1030,20 @@ vocabulary, and the Post content validator — live in `common::post_update` and
 `common::etag`, which build for wasm, so the web editor calls the same
 definitions rather than re-implementing them (#2315).
 
+**Every Post-editing ingress converges on one content validator, checked under
+the write lock**
+([web editor saves are conditional on the content etag](adr/drafts/web-editor-content-etag.md)).
+`PostRecord::content_etag` derives `PostContentEtag` from a record and its
+audience targets, including the exact publication instant. AtomPub supplies it
+as `If-Match`, Org as `JAUNDER_SYNCED`, and the web editor as the `content_etag`
+loaded by `get_preview` with the Post and audience selection it seeds the form
+from. `PostBookkeepingExpectation::expect_content_etag` merges a second source
+with an Org marker and refuses a disagreement. An omitted validator is an
+unconditional write. The update reads the post-write record and audiences under
+the same lock and returns their etag, which the editor adopts only on a
+confirmed commit and AtomPub `PUT` answers with, so no client is handed a
+validator from a read after commit.
+
 **`RenderedHtml` contains no author-controlled active markup, through a
 common-owned host-only sanitization boundary and a closed typed provider-embed
 assembly door** ([ADR-0079](adr/0079-rendered-html-sanitization.md),

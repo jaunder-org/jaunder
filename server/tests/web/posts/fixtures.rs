@@ -2,6 +2,7 @@ use axum::{Router, http::StatusCode};
 use common::ids::PostId;
 use common::seed::{PageCursor, TimelineCursor};
 use server_fn::ServerFn;
+use web::posts::PostEditorSnapshot;
 
 use crate::helpers::{create_user_and_session, post_form, post_json};
 use storage::test_support::{Backend, TestEnv};
@@ -19,6 +20,32 @@ pub(super) async fn get_post_form(
     // the ISO `YYYY-MM-DD` field, #583).
     let body = format!("username={username}&date={year:04}-{month:02}-{day:02}&slug={slug}");
     post_form(app, <web::posts::Get as ServerFn>::PATH, body, cookie).await
+}
+
+pub(super) async fn get_post_preview_form(
+    app: Router,
+    post_id: PostId,
+    cookie: Option<&str>,
+) -> (StatusCode, String) {
+    post_form(
+        app,
+        <web::posts::GetPreview as ServerFn>::PATH,
+        format!("post_id={post_id}"),
+        cookie,
+    )
+    .await
+}
+
+/// Loads the author's editor snapshot for `post_id`, the readback for its
+/// stored audience selection and content validator.
+pub(super) async fn editor_snapshot(
+    app: Router,
+    post_id: PostId,
+    cookie: &str,
+) -> PostEditorSnapshot {
+    let (status, body) = get_post_preview_form(app, post_id, Some(cookie)).await;
+    assert_eq!(status, StatusCode::OK, "get_preview body: {body}");
+    serde_json::from_str(&body).expect("get_preview returns an editor snapshot")
 }
 
 // The listing helpers below post JSON, not a form: their timeline request carries
