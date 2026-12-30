@@ -4,7 +4,6 @@ use std::num::{NonZeroU64, ParseIntError};
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use axum_client_addr::IpCidr;
 use clap::{
     Args, CommandFactory, FromArgMatches, Parser, Subcommand,
     error::ErrorKind,
@@ -259,12 +258,9 @@ fn parse_trusted_proxy(value: &str) -> Result<TrustedProxyEntry, String> {
     if value.is_empty() {
         return Ok(TrustedProxyEntry::Empty);
     }
-    if value == "unix" {
-        return Ok(TrustedProxyEntry::Proxy(TrustedProxy::UnixPeers));
-    }
     value
-        .parse::<IpCidr>()
-        .map(|cidr| TrustedProxyEntry::Proxy(TrustedProxy::Network(cidr)))
+        .parse::<TrustedProxy>()
+        .map(TrustedProxyEntry::Proxy)
         .map_err(|error| format!("invalid trusted proxy {value:?}: {error}"))
 }
 

@@ -7,7 +7,10 @@
 //! IP to start the dependency's resolver from
 //! (`docs/adr/drafts/unix-socket-listener-and-transport-peer-trust.md`).
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    str::FromStr,
+};
 
 use axum::{
     Router,
@@ -53,6 +56,19 @@ pub enum TrustedProxy {
     Network(IpCidr),
     /// Every peer of the Unix-domain listener.
     UnixPeers,
+}
+
+impl FromStr for TrustedProxy {
+    type Err = <IpCidr as FromStr>::Err;
+
+    /// Parses the literal `unix` as [`TrustedProxy::UnixPeers`], and anything
+    /// else as an IP address or CIDR.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value == "unix" {
+            return Ok(Self::UnixPeers);
+        }
+        value.parse().map(Self::Network)
+    }
 }
 
 /// An immutable trust set for peers allowed to supply forwarding evidence.
@@ -429,20 +445,13 @@ mod tests {
         http::{HeaderMap, StatusCode},
         routing::get,
     };
-    use axum_client_addr::IpCidr;
     use rstest::rstest;
     use tower::ServiceExt;
 
-    use super::{
-        RequestAddress, ResolutionOutcome, TransportPeer, TrustedProxy, TrustedProxyConfig,
-    };
+    use super::{RequestAddress, ResolutionOutcome, TransportPeer, TrustedProxyConfig};
 
     fn config(proxies: &[&str]) -> TrustedProxyConfig {
-        TrustedProxyConfig::new(proxies.iter().map(|proxy| match *proxy {
-            "unix" => TrustedProxy::UnixPeers,
-            cidr => TrustedProxy::Network(cidr.parse::<IpCidr>().unwrap()),
-        }))
-        .unwrap()
+        TrustedProxyConfig::new(proxies.iter().map(|proxy| proxy.parse().unwrap())).unwrap()
     }
 
     fn peer(value: &str) -> TransportPeer {

@@ -15,15 +15,11 @@
 
 #[cfg(test)]
 use std::sync::Arc;
+use std::{io, path::Path};
 
-#[cfg(test)]
-use std::path::Path;
-
-#[cfg(test)]
 use reqwest::Client;
 #[cfg(test)]
 use storage::{DbConnectOptions, SiteConfigStorage, SqliteSiteConfigStorage};
-#[cfg(test)]
 use tempfile::{Builder, TempDir};
 
 #[cfg(test)]
@@ -127,21 +123,23 @@ pub(crate) fn trace_text(output: &Arc<std::sync::Mutex<Vec<u8>>>) -> String {
     String::from_utf8(output.lock().expect("trace lock").clone()).expect("utf8 trace")
 }
 
-#[cfg(test)]
 /// A directory for test sockets, short enough for `sun_path` (107 bytes): the
 /// checkout-local temp directory can be too long, so this one is under `/tmp`.
-pub(crate) fn short_socket_dir() -> TempDir {
-    Builder::new()
-        .prefix("jd")
-        .tempdir_in("/tmp")
-        .expect("short socket directory")
+/// Shared with the integration tests.
+///
+/// # Errors
+///
+/// Returns the I/O error from creating the directory.
+pub fn short_socket_dir() -> io::Result<TempDir> {
+    Builder::new().prefix("jd").tempdir_in("/tmp")
 }
 
-#[cfg(test)]
 /// An HTTP client that connects every request to the Unix socket at `path`.
-pub(crate) fn unix_client(path: &Path) -> Client {
-    Client::builder()
-        .unix_socket(path)
-        .build()
-        .expect("Unix socket client")
+/// Shared with the integration tests.
+///
+/// # Errors
+///
+/// Returns the client builder's error.
+pub fn unix_client(path: &Path) -> reqwest::Result<Client> {
+    Client::builder().unix_socket(path).build()
 }

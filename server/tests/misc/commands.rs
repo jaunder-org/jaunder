@@ -38,8 +38,8 @@ use jaunder::commands::{
     cmd_serve, prepare_server,
 };
 use jaunder::listener::{BindAddress, ServeListener};
+use jaunder::test_support::{short_socket_dir, unix_client};
 use sqlx::{postgres::PgPoolOptions, sqlite::SqlitePoolOptions};
-use std::os::unix::net::UnixListener as StdUnixListener;
 use storage::{
     BackupError, BackupManifest, BackupMode, OperatorStatus, ProvenLocalMediaRefs,
     ThemeAssetManager, ThemeOwner, job_queue::FailureClass, open_database, open_existing_database,
@@ -787,15 +787,6 @@ async fn prepare_server_writes_then_removes_runtime_file(#[case] backend: Backen
     );
 }
 
-/// A socket path under a short directory: session temp paths can exceed
-/// `sun_path`.
-fn short_socket_dir() -> TempDir {
-    tempfile::Builder::new()
-        .prefix("jd")
-        .tempdir_in("/tmp")
-        .expect("short socket directory")
-}
-
 // A Unix-socket serve answers HTTP over the socket, names it in the runtime
 // file, and removes it when the prepared server drops.
 #[apply(backends)]
@@ -803,7 +794,7 @@ fn short_socket_dir() -> TempDir {
 async fn prepare_server_serves_over_a_unix_socket(#[case] backend: Backend) {
     let env = InitializedCommandEnv::new(backend).await;
     let args = env.args;
-    let socket_dir = short_socket_dir();
+    let socket_dir = short_socket_dir().expect("short socket directory");
     let socket = socket_dir.path().join("j.sock");
 
     let (telemetry, capture) = default_host_config();
@@ -833,10 +824,8 @@ async fn prepare_server_serves_over_a_unix_socket(#[case] backend: Backend) {
                     let _ = stopped.await;
                 }),
         );
-        let response = reqwest::Client::builder()
-            .unix_socket(socket.as_path())
-            .build()
-            .unwrap()
+        let response = unix_client(&socket)
+            .expect("Unix socket client")
             .get("http://localhost/")
             .send()
             .await
@@ -849,45 +838,6 @@ async fn prepare_server_serves_over_a_unix_socket(#[case] backend: Backend) {
         std::fs::symlink_metadata(&socket).is_err(),
         "dropping PreparedServer removes the socket it bound"
     );
-}
-
-// Startup clears a stale socket left by an unclean exit, but refuses a path
-// held by a live listener or by something other than a socket, leaving it.
-#[apply(backends)]
-#[tokio::test]
-async fn prepare_server_replaces_only_a_stale_socket(#[case] backend: Backend) {
-    let env = InitializedCommandEnv::new(backend).await;
-    let args = env.args;
-    let socket_dir = short_socket_dir();
-    let socket = socket_dir.path().join("j.sock");
-    let bind = BindAddress::Unix(socket.clone());
-    let (telemetry, capture) = default_host_config();
-
-    drop(StdUnixListener::bind(&socket).unwrap());
-    let prepared = prepare_server(&args, &bind, true, &telemetry, false, capture.as_ref())
-        .await
-        .expect("a stale socket is replaced");
-    drop(prepared);
-
-    let live = StdUnixListener::bind(&socket).unwrap();
-    let error = prepare_server(&args, &bind, true, &telemetry, false, capture.as_ref())
-        .await
-        .err()
-        .expect("a live listener refuses startup");
-    assert!(
-        error.to_string().contains("another server is listening"),
-        "{error:#}"
-    );
-    drop(live);
-    std::fs::remove_file(&socket).unwrap();
-
-    std::fs::write(&socket, "not a socket").unwrap();
-    let error = prepare_server(&args, &bind, true, &telemetry, false, capture.as_ref())
-        .await
-        .err()
-        .expect("a regular file refuses startup");
-    assert!(error.to_string().contains("is not a socket"), "{error:#}");
-    assert_eq!(std::fs::read(&socket).unwrap(), b"not a socket");
 }
 
 // app-password-create mints a usable token for an existing user, and errors for

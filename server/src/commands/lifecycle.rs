@@ -2774,7 +2774,7 @@ mod tests {
         storage::open_database(&storage.db, &StorageRuntimeConfig::default())
             .await
             .expect("initialize test database");
-        let socket_dir = short_socket_dir();
+        let socket_dir = short_socket_dir().expect("short socket directory");
         let socket = socket_dir.path().join("j.sock");
         let runtime_path = runtime_file::canonical_runtime_path(&storage.storage_path);
 
@@ -2784,6 +2784,7 @@ mod tests {
                 .expect("runtime JSON");
         assert_eq!(runtime["socket"], socket.to_str().expect("UTF-8 socket"));
         let response = unix_client(&socket)
+            .expect("Unix socket client")
             .get("http://localhost/")
             .send()
             .await

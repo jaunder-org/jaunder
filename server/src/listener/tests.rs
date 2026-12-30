@@ -75,7 +75,7 @@ async fn tcp_bind_failure_names_the_address() {
 
 #[tokio::test]
 async fn unix_bind_into_a_missing_directory_fails_with_context() {
-    let dir = short_socket_dir();
+    let dir = short_socket_dir().expect("short socket directory");
     let path = dir.path().join("missing").join("j.sock");
     let error = bind(&BindAddress::Unix(path))
         .await
@@ -89,7 +89,7 @@ async fn unix_bind_into_a_missing_directory_fails_with_context() {
 
 #[tokio::test]
 async fn socket_file_removes_only_the_socket_it_bound() {
-    let dir = short_socket_dir();
+    let dir = short_socket_dir().expect("short socket directory");
     let path = dir.path().join("j.sock");
 
     let bound = bind(&BindAddress::Unix(path.clone())).await.expect("bind");
@@ -117,7 +117,7 @@ fn capture_drop(socket_file: SocketFile) -> String {
 
 #[tokio::test]
 async fn socket_file_reports_a_failed_removal_but_not_an_absent_one() {
-    let dir = short_socket_dir();
+    let dir = short_socket_dir().expect("short socket directory");
     let path = dir.path().join("j.sock");
 
     let bound = bind(&BindAddress::Unix(path.clone())).await.expect("bind");
@@ -137,9 +137,36 @@ async fn socket_file_reports_a_failed_removal_but_not_an_absent_one() {
     );
 }
 
+// Binding clears a stale socket left by an unclean exit, but refuses a path held
+// by a live listener or by something other than a socket, leaving it intact.
+#[tokio::test]
+async fn unix_bind_replaces_only_a_stale_socket() {
+    let dir = short_socket_dir().expect("short socket directory");
+    let path = dir.path().join("j.sock");
+    let address = BindAddress::Unix(path.clone());
+
+    drop(StdUnixListener::bind(&path).unwrap());
+    let bound = bind(&address).await.expect("a stale socket is replaced");
+    drop(bound);
+
+    let live = StdUnixListener::bind(&path).unwrap();
+    let error = bind(&address).await.err().expect("a live listener refuses");
+    assert!(
+        error.to_string().contains("another server is listening"),
+        "{error:#}"
+    );
+    drop(live);
+    fs::remove_file(&path).unwrap();
+
+    fs::write(&path, "not a socket").unwrap();
+    let error = bind(&address).await.err().expect("a regular file refuses");
+    assert!(error.to_string().contains("is not a socket"), "{error:#}");
+    assert_eq!(fs::read(&path).unwrap(), b"not a socket");
+}
+
 #[tokio::test]
 async fn stale_probe_counts_a_full_backlog_as_live() {
-    let dir = short_socket_dir();
+    let dir = short_socket_dir().expect("short socket directory");
     let path = dir.path().join("j.sock");
     let _live = StdUnixListener::bind(&path).unwrap();
     // Fill the never-accepted backlog until a non-blocking connect would block.
@@ -160,7 +187,7 @@ async fn stale_probe_counts_a_full_backlog_as_live() {
 
 #[tokio::test]
 async fn stale_probe_failure_keeps_the_socket_and_its_cause() {
-    let dir = short_socket_dir();
+    let dir = short_socket_dir().expect("short socket directory");
     let path = dir.path().join("j.sock");
     drop(StdUnixListener::bind(&path).unwrap());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
@@ -175,7 +202,7 @@ async fn stale_probe_failure_keeps_the_socket_and_its_cause() {
 
 #[tokio::test]
 async fn stale_socket_inspection_failure_has_context() {
-    let dir = short_socket_dir();
+    let dir = short_socket_dir().expect("short socket directory");
     let inner = dir.path().join("locked");
     fs::create_dir(&inner).unwrap();
     fs::set_permissions(&inner, fs::Permissions::from_mode(0o000)).unwrap();
@@ -267,13 +294,13 @@ async fn live_tcp_server_preserves_connect_info_for_trusted_proxy_context() {
 
 #[tokio::test]
 async fn live_unix_server_ignores_forwarding_until_unix_peers_are_trusted() {
-    let dir = short_socket_dir();
+    let dir = short_socket_dir().expect("short socket directory");
     let path = dir.path().join("j.sock");
 
     let untrusted = live_request_address(
         BindAddress::Unix(path.clone()),
         &[loopback_trust()],
-        unix_client(&path),
+        unix_client(&path).expect("Unix socket client"),
     )
     .await;
     assert_eq!(
@@ -285,7 +312,7 @@ async fn live_unix_server_ignores_forwarding_until_unix_peers_are_trusted() {
     let trusted = live_request_address(
         BindAddress::Unix(path.clone()),
         &[TrustedProxy::UnixPeers],
-        unix_client(&path),
+        unix_client(&path).expect("Unix socket client"),
     )
     .await;
     assert_eq!(

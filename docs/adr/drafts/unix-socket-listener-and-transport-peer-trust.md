@@ -94,3 +94,14 @@ existing conformance cases, all keeping their expectations, are what guard it.
 The runtime-file schema has a second form, so a discovery consumer that only
 reads `ip`/`port` cannot find a Unix-bound instance; the current harnesses bind
 TCP. A forced exit leaves a stale socket file until the next start.
+
+- Amends [ADR-0205](../0205-trusted-proxy-client-ip.md): the Transport Peer may
+  be a Unix socket peer, trusted only through the `unix` member, and Jaunder
+  walks the chain itself, leaving `axum-client-addr` CIDR parsing and
+  membership.
+- Amends [ADR-0035](../0035-elisp-live-integration-harness.md): `runtime.json`
+  gains the `socket` form beside `{ip, port}`.
+- Amends [ADR-0181](../0181-identity-verified-local-shutdown.md): `shut-down`
+  refuses a not-yet-bound identity of either form, not only a port-zero one.
+- Amends [ADR-0144](../0144-process-configuration-cli-contract.md): `--bind` and
+  `JAUNDER_BIND` accept `unix:<absolute path>`.
