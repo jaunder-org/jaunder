@@ -1527,6 +1527,10 @@ test("a stale editor tab's save is refused and keeps the other tab's content", a
     await expect(tabB.locator(SEL.editSaveConflict)).toContainText(
       "changed elsewhere",
     );
+    // The author is told the text is unsaved and that reloading replaces it.
+    await expect(tabB.locator(SEL.editSaveConflict)).toContainText(
+      "Copy anything you want to keep before reloading",
+    );
     await expect(tabB.locator(SEL.saveSummary)).toHaveCount(0);
     // The refused text stays in the editor so the author can copy it.
     await expect(tabB.locator(SEL.postBody)).toHaveValue(/body from tab B/);

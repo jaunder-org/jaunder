@@ -538,7 +538,7 @@ fn EditSaveOutcome(action: ServerAction<posts::Update>) -> impl IntoView {
                     EditSaveFeedback::ChangedElsewhere => {
                         view! {
                             <p class="error" data-test="edit-save-conflict">
-                                "This post was changed elsewhere after you opened it. Reload to edit the current version; your unsaved text stays here until you do."
+                                "This post was changed elsewhere after you opened it, so your changes were not saved. Copy anything you want to keep before reloading: reloading replaces your edits with the current version."
                             </p>
                         }
                             .into_any()
