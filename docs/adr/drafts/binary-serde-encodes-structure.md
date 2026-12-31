@@ -6,8 +6,7 @@
 
 ## Context
 
-Several `common` wire types had hand-written serde that emitted a string in
-every format:
+Several wire types had hand-written serde that emitted a string in every format:
 
 - `#[text_enum]` enums emitted their strum token
   ([ADR-0075](../0075-adopt-strum-retire-str-enum.md),

@@ -4346,12 +4346,12 @@ A closed string-backed enum is declared with one attribute, `#[text_enum(…)]`
 `AsRefStr`/`Display`/`EnumString`/`IntoStaticStr` and the
 `parse_err_ty`/`parse_err_fn` pair, and generates the named parse error, its
 parse fn, `Serialize`/`Deserialize`, and — with the opt-in `sqlx` flag
-(`macros/src/text_enum.rs:235`) — the storage bridge. It is an attribute rather
-than a derive because a derive cannot add attributes to its item, and it must be
-the item's first attribute, since an attribute macro sees only what is written
-below it. Enums across the workspace adopt it; those with `sqlx` include
-`PostFormat` (`common/src/render.rs:26`), `TargetKind` and `DefaultAudience`
-(`common/src/visibility.rs:43,180`), `MediaSource`
+(`sqlx_bridge` in `macros/src/text_enum.rs`) — the storage bridge. It is an
+attribute rather than a derive because a derive cannot add attributes to its
+item, and it must be the item's first attribute, since an attribute macro sees
+only what is written below it. Enums across the workspace adopt it; those with
+`sqlx` include `PostFormat` (`common/src/render.rs:26`), `TargetKind` and
+`DefaultAudience` (`common/src/visibility.rs:43,180`), `MediaSource`
 (`common/src/media/storage.rs`), `SmtpTlsMode`
 (`common/src/smtp_tls_mode.rs:18`), and the host-owned `UserConfigKey` and
 `SiteConfigKey` (`host/src/config_key.rs:206,91`).

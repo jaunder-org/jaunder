@@ -233,7 +233,7 @@ impl UtcInstant {
         }
     }
 
-    /// The inner [`Timestamp`] by value. Use `Timestamp::from(x)` / `x.into()`
+    /// The [`Timestamp`] by value. Use `Timestamp::from(x)` / `x.into()`
     /// where that reads better than `x.value()`.
     #[must_use]
     pub const fn value(self) -> Timestamp {
@@ -632,6 +632,8 @@ impl<'r> sqlx::Decode<'r, sqlx::Sqlite> for UtcInstant {
 
 #[cfg(test)]
 mod tests {
+    use postcard::{from_bytes, to_allocvec};
+
     use super::*;
 
     #[test]
@@ -986,7 +988,7 @@ mod tests {
 
     /// The structure a derive gives `UtcInstant`: what a `facet`-generated foreign type
     /// expects in a binary format.
-    #[derive(Debug, PartialEq, Serialize)]
+    #[derive(Serialize)]
     #[serde(rename = "UtcInstant")]
     struct DerivedInstant {
         seconds: i64,
@@ -1024,20 +1026,18 @@ mod tests {
             ),
         ];
         for (instant, seconds, nanos, golden) in cases {
-            let bytes = postcard::to_allocvec(&instant).unwrap();
-            let derived = postcard::to_allocvec(&DerivedInstant { seconds, nanos }).unwrap();
+            let bytes = to_allocvec(&instant).unwrap();
+            let derived = to_allocvec(&DerivedInstant { seconds, nanos }).unwrap();
             assert_eq!(bytes, derived, "{instant}");
             assert_eq!(bytes, golden, "{instant}");
-            assert_eq!(postcard::from_bytes::<UtcInstant>(&bytes).unwrap(), instant);
+            assert_eq!(from_bytes::<UtcInstant>(&bytes).unwrap(), instant);
         }
     }
 
     #[test]
     fn utc_instant_binary_decode_normalizes_signs_and_enforces_bounds() {
         let decode = |seconds, nanos| {
-            postcard::from_bytes::<UtcInstant>(
-                &postcard::to_allocvec(&DerivedInstant { seconds, nanos }).unwrap(),
-            )
+            from_bytes::<UtcInstant>(&to_allocvec(&DerivedInstant { seconds, nanos }).unwrap())
         };
         // Jiff's rule: a pair whose signs differ is normalized, not rejected.
         assert_eq!(
@@ -1053,12 +1053,16 @@ mod tests {
     }
 
     #[test]
-    fn utc_instant_field_storage_keeps_bounds_order_and_debug() {
+    fn utc_instant_bounds_are_the_application_minimum_and_jiffs_maximum() {
         assert_eq!(
             UtcInstant::MIN.value(),
             Timestamp::constant(-62_135_596_800, 0)
         );
         assert_eq!(UtcInstant::MAX.value(), Timestamp::MAX);
+    }
+
+    #[test]
+    fn utc_instant_orders_as_its_timestamp_across_the_epoch() {
         let ordered: Vec<UtcInstant> = [
             "0001-01-01T00:00:00Z",
             "1969-12-31T23:59:58.5Z",
@@ -1075,15 +1079,16 @@ mod tests {
             assert!(pair[0] < pair[1], "{} < {}", pair[0], pair[1]);
             assert_eq!(pair[0].cmp(&pair[1]), pair[0].value().cmp(&pair[1].value()));
         }
+    }
+
+    #[test]
+    fn utc_instant_debug_shows_its_timestamp() {
         let instant: UtcInstant = "2024-07-01T16:24Z".parse().unwrap();
-        assert_eq!(
-            format!("{instant:?}"),
-            format!("UtcInstant({:?})", instant.value())
-        );
+        assert_eq!(format!("{instant:?}"), "UtcInstant(2024-07-01T16:24:00Z)");
     }
 
     /// The structure a derive gives `PermalinkDate`.
-    #[derive(Debug, PartialEq, Serialize)]
+    #[derive(Serialize)]
     #[serde(rename = "PermalinkDate")]
     struct DerivedDate {
         year: i16,
@@ -1099,37 +1104,29 @@ mod tests {
             (9999, 12, 31, &[0x9e, 0x9c, 0x01, 0x0c, 0x1f]),
         ];
         for (year, month, day, golden) in cases {
-            let date = PermalinkDate::from_ymd(
-                year.into(),
-                month.unsigned_abs().into(),
-                day.unsigned_abs().into(),
-            )
-            .unwrap();
-            let bytes = postcard::to_allocvec(&date).unwrap();
-            let derived = postcard::to_allocvec(&DerivedDate { year, month, day }).unwrap();
+            let date = PermalinkDate::from(civil::date(year, month, day));
+            let bytes = to_allocvec(&date).unwrap();
+            let derived = to_allocvec(&DerivedDate { year, month, day }).unwrap();
             assert_eq!(bytes, derived, "{date}");
             assert_eq!(bytes, golden, "{date}");
-            assert_eq!(postcard::from_bytes::<PermalinkDate>(&bytes).unwrap(), date);
+            assert_eq!(from_bytes::<PermalinkDate>(&bytes).unwrap(), date);
         }
     }
 
     #[test]
     fn permalink_date_binary_decode_rejects_impossible_dates() {
         for (year, month, day) in [(2026, 2, 30), (2026, 13, 1), (2026, 1, 0), (10_000, 1, 1)] {
-            let bytes = postcard::to_allocvec(&DerivedDate { year, month, day }).unwrap();
+            let bytes = to_allocvec(&DerivedDate { year, month, day }).unwrap();
             assert!(
-                postcard::from_bytes::<PermalinkDate>(&bytes).is_err(),
+                from_bytes::<PermalinkDate>(&bytes).is_err(),
                 "{year}-{month}-{day}"
             );
         }
     }
 
     #[test]
-    fn permalink_date_debug_is_unchanged() {
+    fn permalink_date_debug_shows_its_civil_date() {
         let date = PermalinkDate::from_ymd(2026, 1, 2).unwrap();
-        assert_eq!(
-            format!("{date:?}"),
-            format!("PermalinkDate({:?})", date.value())
-        );
+        assert_eq!(format!("{date:?}"), "PermalinkDate(2026-01-02)");
     }
 }
