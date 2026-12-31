@@ -314,8 +314,9 @@ where
 
     /// Starts a statement over at most `limit` rows of the selected kinds that
     /// meet `condition`, the longest due first, and that no other transaction
-    /// holds, named by `id IN (SELECT id FROM chosen)`. A claim passes one kind
-    /// at a time, so that each takes only its own limit.
+    /// holds, named by `id IN (SELECT id FROM chosen)`. A claim's sweeps pass
+    /// every selected kind; its claiming statements pass one kind at a time,
+    /// so that each takes only its own limit.
     fn choose(
         condition: Condition,
         selections: &[Selection],
