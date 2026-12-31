@@ -3,6 +3,9 @@
 - Status: accepted
 - Date: 2026-09-15
 - Issue: [#1489](https://github.com/jaunder-org/jaunder/issues/1489)
+- Amended: 2026-12-31 — the stack serves any number of isolated instances, each
+  on a Unix socket only Caddy can open (#2324,
+  docs/adr/drafts/multi-instance-nixos-deployment.md)
 
 ## Context
 

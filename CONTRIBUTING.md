@@ -3082,16 +3082,16 @@ Pure synchronous `#[test]` unit tests are never flagged.
 ## NixOS integration
 
 The narrow `nixosModules.jaunder` module is the building block for custom NixOS
-deployments; it owns only Jaunder's systemd service:
+deployments; it owns only Jaunder's systemd services, one per instance keyed by
+public host name:
 
 ```nix
 {
   imports = [ inputs.jaunder.nixosModules.jaunder ];
 
-  services.jaunder = {
+  services.jaunder.instances."jaunder.example.com" = {
     enable = true;
     bind = "127.0.0.1:3000";
-    db = "sqlite:/var/lib/jaunder/data/jaunder.db";
     prod = true;
   };
 }
@@ -3103,9 +3103,8 @@ For the supported single-host composition, import `nixosModules.jaunder-stack`:
 {
   imports = [ inputs.jaunder.nixosModules.jaunder-stack ];
 
-  services.jaunder.stack = {
+  services.jaunder.stack.instances."jaunder.example.com" = {
     enable = true;
-    hostName = "jaunder.example.com";
     database = "sqlite"; # or "postgresql" for the host's local instance
   };
 }

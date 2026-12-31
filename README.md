@@ -62,17 +62,14 @@ By default, `Jaunder` will listen on http://localhost:3000/. To make this
 publically accessible, you need to have a reverse proxy (`Caddy` is recommended)
 that will listen on a publically accessible IP address and handle HTTPS.
 
-On NixOS, the single-host stack deploys Jaunder behind Caddy with automatic
-HTTPS:
+On NixOS, the single-host stack deploys one or more isolated Jaunder instances
+behind Caddy with automatic HTTPS, one per host name:
 
 ```nix
 {
   imports = [ inputs.jaunder.nixosModules.jaunder-stack ];
 
-  services.jaunder.stack = {
-    enable = true;
-    hostName = "jaunder.example.com";
-  };
+  services.jaunder.stack.instances."jaunder.example.com".enable = true;
 }
 ```
 

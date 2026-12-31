@@ -5,6 +5,9 @@
 - Issue: [#938](https://github.com/jaunder-org/jaunder/issues/938)
 - Amended: 2026-11-25 — no tool reads `packages.site` any longer (#2101)
 - Amended: 2026-11-25 — `packages.site` is removed (#2120)
+- Amended: 2026-12-31 — the module declares host-keyed instances with
+  per-instance `bind` defaulting to a Unix socket (#2324,
+  docs/adr/drafts/multi-instance-nixos-deployment.md)
 
 ## Context
 

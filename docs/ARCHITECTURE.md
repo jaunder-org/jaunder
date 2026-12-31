@@ -3367,11 +3367,13 @@ without a usable forwarded chain it yields no Effective Client IP. Jaunder walks
 its canonical, agreed chain itself for both kinds, leaving only CIDR parsing and
 membership to `axum-client-addr`
 ([Unix-socket listener and Transport Peer trust](adr/0294-unix-socket-listener-and-transport-peer-trust.md)).
-The minimal NixOS module exposes `services.jaunder.trustedProxies`, an empty-by-
+The minimal NixOS module exposes a per-instance `trustedProxies`, an empty-by-
 default string list serialized to `JAUNDER_TRUSTED_PROXIES`. The owned stack
-sets exactly `127.0.0.1/32` for its hard-coded Caddy hop and removes inbound
-`Forwarded`, leaving Caddy to produce the trusted-proxy-aware `X-Forwarded-For`
-chain. CDN ranges remain Caddy configuration rather than Jaunder defaults.
+reaches each instance over a Unix socket only Caddy can open, so it sets exactly
+`unix` (trust socket peers), and removes inbound `Forwarded`, leaving Caddy to
+produce the trusted-proxy-aware `X-Forwarded-For` chain
+([multiple isolated instances per NixOS host](adr/drafts/multi-instance-nixos-deployment.md)).
+CDN ranges remain Caddy configuration rather than Jaunder defaults.
 
 **What is inside the executable.** Two `rust-embed` trees, so **no external file
 is needed to serve the client** ([ADR-0003](adr/0003-asset-management.md)).
@@ -3628,33 +3630,54 @@ embeds the CSR bundle, and no separate site-tree output exists. Size analysis
 uses the CSR outputs directly: `dev wasm-audit report` builds `.#csrBundle`, and
 `--breakdown` builds the unstripped `.#csrWasm` (`nix/packages.nix`,
 [declarative NixOS deployment and package outputs](adr/0142-declarative-nixos-deployment-package-outputs.md)).
-The `services.jaunder` module (`nix/nixos.nix`) has the ADR-0142 operator
-options `enable`, `bind`, `db`, and `prod`, plus the empty-by-default
-`trustedProxies` string list from the
-[trusted proxy client-IP derivation](adr/0205-trusted-proxy-client-ip.md). It
-creates a dedicated `jaunder` user/group, runs under systemd from
-`StateDirectory=jaunder` with `WorkingDirectory=%S/jaunder`, passes `bind` and
-`db` through unconditionally, `JAUNDER_ENV=prod` only when `prod` is set, and
-`JAUNDER_TRUSTED_PROXIES` only when `trustedProxies` is nonempty (comma-joined),
-runs `jaunder init --db "$JAUNDER_DB" --skip-if-exists` in `preStart`, and
-starts `jaunder serve`. It has no module option for package selection or
-PostgreSQL password injection; operators supply `JAUNDER_DB_PASSWORD[_FILE]`
-through the service manager when needed. There is no site symlink; the module
-comment names #237 as the reason. Two `nixosConfigurations` test VMs
-(interactive, PostgreSQL) exist for development only.
+The `services.jaunder` module (`nix/nixos.nix`) declares instances as
+`services.jaunder.instances.<host>`, keyed by public host name, each with its
+own `enable` and the ADR-0142 operator options `package`, `bind`, `db` and
+`prod`, the empty-by-default `trustedProxies` string list from the
+[trusted proxy client-IP derivation](adr/0205-trusted-proxy-client-ip.md), and
+`name` and `socketGroup`
+([multiple isolated instances per NixOS host](adr/drafts/multi-instance-nixos-deployment.md)).
+`name` defaults to `jaunder-` plus the lowercased host with dots as hyphens; its
+type admits only system user names of at most 31 characters, and enabled
+instances must not share one. For each enabled instance the module creates a
+`<name>` user/group (home `/var/lib/<name>`) and `<name>.service`, running from
+`StateDirectory=<name>` (mode `0700`) with `WorkingDirectory=%S/<name>` and
+`UMask=0007`. It passes `bind` and `db` through unconditionally,
+`JAUNDER_ENV=prod` only when `prod` is set, and `JAUNDER_TRUSTED_PROXIES` only
+when `trustedProxies` is nonempty (comma-joined), runs
+`jaunder init --db "$JAUNDER_DB" --skip-if-exists` in `preStart`, and starts
+`jaunder serve`. `bind` defaults to `unix:/run/jaunder/<name>/jaunder.sock`; for
+that default bind a tmpfiles rule creates the directory as
+`<name>:<socketGroup>` with mode `2750`, so the socket inherits `socketGroup`
+(default: the instance's own group) with mode `0770`. A TCP or custom `unix:`
+bind gets no managed directory. The old single-instance options fail evaluation
+through `mkRemovedOptionModule`. There is no option for PostgreSQL password
+injection; operators supply `JAUNDER_DB_PASSWORD[_FILE]` through the instance's
+unit when needed. There is no site symlink; the module comment names #237 as the
+reason. Two `nixosConfigurations` test VMs (interactive, PostgreSQL) exist for
+development only.
 
 `nixosModules.jaunder-stack` imports the minimal module and exposes
 `services.jaunder.stack` as a complete single-host composition
-([single-host NixOS deployment stack](adr/0196-single-host-nixos-deployment-stack.md)).
-Its required application `hostName` puts Caddy alone on public ports 80 and 443
-for automatic HTTPS. Application and optional observability host names are DNS
-hostnames of at most 253 ASCII characters: dot-separated, nonempty labels of at
-most 63 ASCII letters, digits, or hyphens, each beginning and ending with a
-letter or digit. Production-mode Jaunder and the OpenTelemetry Collector remain
-on loopback; Jaunder exports native OTLP metrics, logs and traces, and the
-collector routes them into persistent single-node VictoriaMetrics, VictoriaLogs,
-and VictoriaTraces stores. Jaunder application log ingress to the Collector
-remains OTLP-only, without Jaunder journal collection or JSON parsing
+([single-host NixOS deployment stack](adr/0196-single-host-nixos-deployment-stack.md))
+for any number of instances
+([multiple isolated instances per NixOS host](adr/drafts/multi-instance-nixos-deployment.md)).
+Each enabled `services.jaunder.stack.instances.<host>` enables the minimal
+instance of the same key in production mode with its default socket bind
+(asserted), `socketGroup` set to Caddy's group, and
+`OTEL_RESOURCE_ATTRIBUTES=service.instance.id=<name>`, and gives its host a
+Caddy vhost proxying to `unix//run/jaunder/<name>/jaunder.sock`. The shared
+services run while at least one stack instance is enabled, with Caddy alone on
+public ports 80 and 443 for automatic HTTPS. Application and optional
+observability host names are DNS hostnames of at most 253 ASCII characters:
+dot-separated, nonempty labels of at most 63 ASCII letters, digits, or hyphens,
+each beginning and ending with a letter or digit; application hosts are distinct
+after lowercasing. Instances listen only on their sockets and the OpenTelemetry
+Collector remains on loopback; Jaunder exports native OTLP metrics, logs and
+traces, and the collector routes them into persistent single-node
+VictoriaMetrics, VictoriaLogs, and VictoriaTraces stores shared by every
+instance. Jaunder application log ingress to the Collector remains OTLP-only,
+without Jaunder journal collection or JSON parsing
 ([native OTLP process logs proposal](adr/0224-native-otlp-process-logs.md)).
 Caddy is a separate source. Each enabled managed vhost has exactly one JSON
 access logger, its NixOS `logFormat`, writing `access-<host>.log` under
@@ -3676,20 +3699,20 @@ the default journal and is not stored. Local diagnostics use the log files and
 `journalctl -u caddy.service`
 ([Caddy structured log files](adr/0290-caddy-structured-log-files.md)). Each
 store and its built-in web UI remains loopback-only. The stack sets
-`trustedProxies = [ "127.0.0.1/32" ]` for its immediate Caddy Transport Peer;
-its application route removes caller-supplied `Forwarded` while Caddy owns the
-trusted `X-Forwarded-For` chain. CDN ranges and vendor-header normalization stay
-in Caddy configuration rather than becoming Jaunder defaults.
+`trustedProxies = [ "unix" ]` for its immediate Caddy Transport Peer on each
+socket; each application route removes caller-supplied `Forwarded` while Caddy
+owns the trusted `X-Forwarded-For` chain. CDN ranges and vendor-header
+normalization stay in Caddy configuration rather than becoming Jaunder defaults.
 
 The services use native `/metrics`, `/logs`, and `/traces` HTTP path prefixes;
 Collector exporters use the corresponding prefixed ingestion endpoints directly
 over loopback. An optional distinct
 `services.jaunder.stack.observability.hostName` adds a second Caddy HTTPS host
-for those prefixes. It must differ from the application host after lowercasing:
-same-host Caddy definitions collide and could authenticate or replace the
-application route. Its Basic Auth requires exactly one complete source: the
-compatible inline `username`/`passwordHash` pair or an absolute runtime filename
-string `credentialsFile` with both inline fields empty
+for those prefixes. It must differ from every application host after
+lowercasing: same-host Caddy definitions collide and could authenticate or
+replace an application route. Its Basic Auth requires exactly one complete
+source: the compatible inline `username`/`passwordHash` pair or an absolute
+runtime filename string `credentialsFile` with both inline fields empty
 ([runtime observability credentials](adr/0232-runtime-observability-credentials.md)).
 Inline usernames match `[A-Za-z0-9._-]+`; complete `$2a$`/`$2b$` bcrypt and
 `$argon2id$` hashes select their algorithm, while plaintext/unrecognized hashes
@@ -3724,23 +3747,23 @@ authenticates every external request before proxying; ingestion never traverses
 Caddy or Basic Auth. Operator provisioning/rotation procedures live in
 [the deployment runbook](DESIGN.md#optional-https-observability-host-and-basic-auth).
 
-The closed stack database choice defaults to SQLite. PostgreSQL mode additively
-enables the host's ordinary shared PostgreSQL instance, ensures a Jaunder
-database owned by a matching login role with initialization and migration
-privileges, and connects as the `jaunder` system user through the
-peer-authenticated `/run/postgresql` Unix socket. It creates no separate
-cluster, chooses no PostgreSQL package, and assigns no PostgreSQL listener,
-authentication, or global policy. On the pinned NixOS module,
-`enableTCPIP = false` still retains a localhost TCP listener; the stack adds no
-non-loopback listener, host HBA rule, firewall opening, or other network
-exposure. Other modules retain ownership of unrelated databases, roles,
-listeners, authentication, and global PostgreSQL policy. Native service options
-retain tuning and retention ownership. Grafana, unauthenticated observability
-exposure, per-user observability accounts, whole-host telemetry, external
-databases, Victoria-data backup, and VictoriaTraces cross-version compatibility
-remain outside the stack contract. VictoriaTraces supports fresh deployment and
-same-version restart, not compatible on-disk upgrades or stable third-party
-query APIs.
+The closed per-instance stack database choice defaults to SQLite at
+`/var/lib/<name>/data/jaunder.db`. PostgreSQL mode additively enables the host's
+ordinary shared PostgreSQL instance, ensures a `<name>` database owned by a
+matching `<name>` login role with initialization and migration privileges, and
+connects as the `<name>` system user through the peer-authenticated
+`/run/postgresql` Unix socket. It creates no separate cluster, chooses no
+PostgreSQL package, and assigns no PostgreSQL listener, authentication, or
+global policy. On the pinned NixOS module, `enableTCPIP = false` still retains a
+localhost TCP listener; the stack adds no non-loopback listener, host HBA rule,
+firewall opening, or other network exposure. Other modules retain ownership of
+unrelated databases, roles, listeners, authentication, and global PostgreSQL
+policy. Native service options retain tuning and retention ownership. Grafana,
+unauthenticated observability exposure, per-user observability accounts,
+whole-host telemetry, external databases, Victoria-data backup, and
+VictoriaTraces cross-version compatibility remain outside the stack contract.
+VictoriaTraces supports fresh deployment and same-version restart, not
+compatible on-disk upgrades or stable third-party query APIs.
 
 **Upgrade test.** One NixOS VM test per backend asks whether a site an earlier
 Jaunder wrote still works after an in-place upgrade
@@ -3748,7 +3771,7 @@ Jaunder wrote still works after an in-place upgrade
 `jaunder`, `test-support` and e2e package create the production-baseline records
 and verify them, as the service user and with only earlier binaries touching the
 database. `switch-to-configuration test` then moves the node to a specialisation
-that differs only in `services.jaunder.package`. The lane's single server
+that differs only in its module instance's `package`. The lane's single server
 instance, `jaunder-0`, inherits that package from the module's unit, so it is
 the service that stops gracefully, and the current `preStart` migrates the
 database in place, because restore requires an exact schema match
