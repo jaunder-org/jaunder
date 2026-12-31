@@ -1104,9 +1104,10 @@ mkE2eCheck =
 
         # The launcher creates this per-machine host exchange before QEMU starts.
         # virtiofsd runs unprivileged in the build sandbox, so the guest sees
-        # every file on it owned by the sandbox's build user (UID 1000) and
-        # cannot chown. The application user takes that UID so it owns its
-        # private capture; the group stays the host's.
+        # every file on it owned by the sandbox's build user and group
+        # (1000:100, `users`), cannot chown, and fails to create a file for a
+        # caller in any other group. The application user and its units take
+        # those IDs so they own and can write their private capture.
         virtualisation.sharedDirectories.e2e-capture = {
           source = ''"$TMPDIR"/xchg'';
           target = "/var/lib/jaunder/capture";
@@ -1119,7 +1120,11 @@ mkE2eCheck =
           name = "jaunder";
           bind = "127.0.0.1:3000";
         };
-        users.users.jaunder.uid = 1000;
+        users.users.jaunder = {
+          uid = 1000;
+          group = lib.mkForce "users";
+        };
+        systemd.services.jaunder.serviceConfig.Group = lib.mkForce "users";
         systemd.services.jaunder.enable = false;
         systemd.tmpfiles.rules = [ "d /var/lib/jaunder/capture 0700 jaunder - -" ]
           ++ map (instance: "d ${instance.captureDir} 0700 jaunder - -") instances;
