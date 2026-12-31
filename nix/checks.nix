@@ -255,9 +255,9 @@ e2eOtelTestHelpers = identity: instances: ''
 
   def wait_for_otel_receivers():
     # Complete capture belongs on the driver's disk-backed exchange, not the DB root.
-    machine.succeed("test $(findmnt -n -o FSTYPE -T /var/lib/jaunder/capture) = 9p")
+    machine.succeed("test $(findmnt -n -o FSTYPE -T /var/lib/jaunder/capture) = virtiofs")
     machine.succeed("test $(stat -c %d /var/lib/jaunder/capture) != $(stat -c %d /)")
-    machine.succeed("test $(stat -c %U:%G:%a /var/lib/jaunder/capture) = jaunder:jaunder:700")
+    machine.succeed("test $(stat -c %U:%a /var/lib/jaunder/capture) = jaunder:700")
     machine.succeed("runuser -u jaunder -- test -w /var/lib/jaunder/capture")
     machine.wait_for_open_port(4317, timeout=30)
     machine.wait_for_open_port(4318, timeout=30)
@@ -1103,12 +1103,14 @@ mkE2eCheck =
         environment.etc."jaunder-otel-processors.yaml".source = ./otel-processors.yaml;
 
         # The launcher creates this per-machine host exchange before QEMU starts.
-        # Mapped metadata lets the guest's application user own private capture
-        # without requiring the unprivileged host driver to chown to a guest UID.
+        # virtiofsd runs unprivileged in the build sandbox, so the guest sees
+        # every file on it owned by the sandbox's build user (UID 1000) and
+        # cannot chown. The application user takes that UID so it owns its
+        # private capture; the group stays the host's.
         virtualisation.sharedDirectories.e2e-capture = {
           source = ''"$TMPDIR"/xchg'';
           target = "/var/lib/jaunder/capture";
-          securityModel = "mapped-file";
+          writable = true;
         };
         # The module supplies the jaunder user and the unit each instance runs;
         # its own single-server unit is masked in favour of the instances.
@@ -1117,9 +1119,10 @@ mkE2eCheck =
           name = "jaunder";
           bind = "127.0.0.1:3000";
         };
+        users.users.jaunder.uid = 1000;
         systemd.services.jaunder.enable = false;
-        systemd.tmpfiles.rules = [ "d /var/lib/jaunder/capture 0700 jaunder jaunder -" ]
-          ++ map (instance: "d ${instance.captureDir} 0700 jaunder jaunder -") instances;
+        systemd.tmpfiles.rules = [ "d /var/lib/jaunder/capture 0700 jaunder - -" ]
+          ++ map (instance: "d ${instance.captureDir} 0700 jaunder - -") instances;
         systemd.services.otel-collector = {
           unitConfig.RequiresMountsFor = [ "/var/lib/jaunder/capture" ];
           description = "Jaunder e2e OTel Collector";
