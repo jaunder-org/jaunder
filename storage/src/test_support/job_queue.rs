@@ -25,11 +25,17 @@ impl<T: JobQueue + RunnerQueue + DeadLetterQueue + ?Sized> WholeJobQueue for T {
 /// Selects one job at a time of type `J`, each of which gets three attempts.
 #[must_use]
 pub fn job_selection<J: Job>() -> Selection {
+    job_selection_of::<J>(1)
+}
+
+/// Selects up to `limit` jobs of type `J`, each of which gets three attempts.
+#[must_use]
+pub fn job_selection_of<J: Job>(limit: usize) -> Selection {
     Selection {
         kind: JobKind::of::<J>(),
         version: JobVersion::of::<J>(),
         attempt_budget: JobAttempts::saturating(3),
-        limit: 1,
+        limit,
     }
 }
 
@@ -48,10 +54,7 @@ pub async fn bury<J: Job>(
 ) -> Vec<JobId> {
     run_confirmed(write_scope, "bury jobs", move |transaction| {
         Box::pin(async move {
-            let selection = [Selection {
-                limit: jobs.len(),
-                ..job_selection::<J>()
-            }];
+            let selection = [job_selection_of::<J>(jobs.len())];
             queue.enqueue_many(transaction, jobs, now).await?;
             let lease = Duration::from_mins(5);
             let claimed = queue.claim(transaction, &selection, lease, now).await?.jobs;

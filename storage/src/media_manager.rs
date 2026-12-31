@@ -1278,14 +1278,14 @@ mod tests {
     use async_trait::async_trait;
     use futures_util::StreamExt;
 
-    use crate::job_queue::{MockJobQueue, Selection};
+    use crate::job_queue::MockJobQueue;
     use crate::posts::media::{
         MediaReferenceEvidence, MediaReferenceSnapshot, PersistedMediaReference,
     };
     use crate::test_support::{
         Backend, SeedUser, TestEnv, backends, backends_matrix, compiled_theme_fixture, confirmed,
-        create_post_via_service, create_site_theme, job_selection, media_ref_for, media_row_exists,
-        media_url_for, run_confirmed, seed_media,
+        create_post_via_service, create_site_theme, job_selection_of, media_ref_for,
+        media_row_exists, media_url_for, run_confirmed, seed_media,
     };
     use crate::{
         ForeignEvidenceSink, LocalMediaSink, MediaReferenceOwnershipResolver, MockPostStorage,
@@ -1450,10 +1450,7 @@ mod tests {
         let queue = env.job_queue();
         let claimed = run_confirmed(&env.write_scope(), "claim reclaims", move |transaction| {
             Box::pin(async move {
-                let selection = [Selection {
-                    limit: 10,
-                    ..job_selection::<MediaReclaim>()
-                }];
+                let selection = [job_selection_of::<MediaReclaim>(10)];
                 let lease = Duration::from_mins(5);
                 queue
                     .claim(transaction, &selection, lease, UtcInstant::now())

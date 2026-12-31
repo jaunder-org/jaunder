@@ -16,8 +16,8 @@ use host::feed::FeedPath;
 use storage::{
     PostStorage, WriteScope,
     feed_jobs::{FeedPublication, FeedRegeneration},
-    job_queue::{Failure, FailureClass, Job, JobAttempts, JobDiagnostic, Selection},
-    test_support::{Backend, SeedFeedCache, TestEnv, fp, job_selection, run_confirmed},
+    job_queue::{Failure, FailureClass, Job, JobAttempts, JobDiagnostic},
+    test_support::{Backend, SeedFeedCache, TestEnv, fp, job_selection_of, run_confirmed},
 };
 use tokio::sync::Semaphore;
 
@@ -200,10 +200,7 @@ impl Feeds {
         let queue = self.env.job_queue();
         let claimed = run_confirmed(&self.env.write_scope(), "claim", move |transaction| {
             Box::pin(async move {
-                let selection = [Selection {
-                    limit: 10,
-                    ..job_selection::<J>()
-                }];
+                let selection = [job_selection_of::<J>(10)];
                 let lease = Duration::from_mins(5);
                 queue
                     .claim(transaction, &selection, lease, UtcInstant::now())

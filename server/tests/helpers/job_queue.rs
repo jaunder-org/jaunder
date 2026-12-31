@@ -6,8 +6,8 @@ use common::{tag::Tag, time::UtcInstant, username::Username};
 use host::feed::affected_feed_urls;
 use storage::{
     feed_jobs::FeedRegeneration,
-    job_queue::{Job, Selection},
-    test_support::{TestEnv, job_selection, pending_keys, run_confirmed},
+    job_queue::Job,
+    test_support::{TestEnv, job_selection_of, pending_keys, run_confirmed},
 };
 
 /// Takes every job of type `J` that is due.
@@ -18,10 +18,7 @@ pub async fn enqueued<J: Job>(env: &TestEnv) -> Vec<J> {
             queue
                 .claim(
                     transaction,
-                    &[Selection {
-                        limit: 100,
-                        ..job_selection::<J>()
-                    }],
+                    &[job_selection_of::<J>(100)],
                     Duration::from_hours(1),
                     UtcInstant::now(),
                 )

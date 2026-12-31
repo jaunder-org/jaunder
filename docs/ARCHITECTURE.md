@@ -664,12 +664,12 @@ so a backlog of one kind, such as feed Jobs waiting on the publisher gate, does
 not hold up another. A Job holds its kind's slot for its whole attempt. A poll
 selects only the kinds with a free slot; its one claim sweeps them, then takes
 up to each kind's free slots in a statement of its own, the longest due first
-within the kind. A kind's longest-due Job is therefore claimed at the first poll
-at which its kind has a free slot. The ceiling is four Jobs of every kind at
-once, with up to that many settlement writes competing for SQLite's writer.
-Every kind shares one deadline and one lease, and has its own backoff schedule,
-which also sets its attempt budget. Handlers are constructor-injected and
-registered at the serve composition root; only the runner holds them
+within the kind. A kind's longest-due claimable Job is therefore claimed at the
+first poll at which its kind has a free slot. The ceiling is four Jobs of every
+kind at once, with up to that many settlement writes competing for SQLite's
+writer. Every kind shares one deadline and one lease, and has its own backoff
+schedule, which also sets its attempt budget. Handlers are constructor-injected
+and registered at the serve composition root; only the runner holds them
 ([ADR-0016](adr/0016-dependency-injection-and-appstate.md)).
 
 **Handler contract** (`server/src/job_queue/handler.rs`). A handler names its

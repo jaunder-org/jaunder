@@ -312,9 +312,10 @@ where
         query.push(")");
     }
 
-    /// Starts a statement over at most `limit` rows that meet `condition`, the
-    /// longest due first, and that no other transaction holds, named by
-    /// `id IN (SELECT id FROM chosen)`.
+    /// Starts a statement over at most `limit` rows of the selected kinds that
+    /// meet `condition`, the longest due first, and that no other transaction
+    /// holds, named by `id IN (SELECT id FROM chosen)`. A claim passes one kind
+    /// at a time, so that each takes only its own limit.
     fn choose(
         condition: Condition,
         selections: &[Selection],
@@ -1038,7 +1039,7 @@ mod tests {
                 DIAGNOSTIC, Fixture, LEASE, Letter, Parcel, Spent, assert_lost, assert_refused, at,
                 dead_recipient, lapsed, letter, recipient, rejected, transient,
             },
-            job_selection,
+            job_selection, job_selection_of,
         },
     };
 
@@ -1814,20 +1815,11 @@ mod tests {
         jobs.enqueue(vec![letter("newest")], at(1)).await;
         jobs.enqueue(vec![NewJob::new(&Parcel {}).unwrap()], at(2))
             .await;
-        let limited = |letters, parcels| {
-            vec![
-                Selection {
-                    limit: letters,
-                    ..job_selection::<Letter>()
-                },
-                Selection {
-                    limit: parcels,
-                    ..job_selection::<Parcel>()
-                },
-            ]
-        };
         let claiming = |letters, parcels| {
-            let selections = limited(letters, parcels);
+            let selections = vec![
+                job_selection_of::<Letter>(letters),
+                job_selection_of::<Parcel>(parcels),
+            ];
             jobs.run(jobs.claiming_exactly(selections, at(2)))
         };
 

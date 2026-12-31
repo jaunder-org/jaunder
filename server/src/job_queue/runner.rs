@@ -145,11 +145,8 @@ impl JobRunner {
             return;
         };
         for job in claimed {
-            let Some(kind) = self.kinds.get(job.kind()) else {
-                unreachable!("only registered kinds are claimed")
-            };
             // Only this poll takes slots, and it claimed no more than were free.
-            let Ok(slot) = Arc::clone(&kind.slots).try_acquire_owned() else {
+            let Ok(slot) = Arc::clone(&self.kind_of(&job).slots).try_acquire_owned() else {
                 unreachable!("a claim takes no more of a kind than its free slots")
             };
             let runner = Arc::clone(self);
@@ -245,11 +242,17 @@ impl JobRunner {
         }
     }
 
-    /// Runs one claimed job to the end of its attempt.
-    async fn run(&self, job: ClaimedJob) {
+    /// The registered kind of a claimed job.
+    fn kind_of(&self, job: &ClaimedJob) -> &Kind {
         let Some(kind) = self.kinds.get(job.kind()) else {
             unreachable!("only registered kinds are claimed")
         };
+        kind
+    }
+
+    /// Runs one claimed job to the end of its attempt.
+    async fn run(&self, job: ClaimedJob) {
+        let kind = self.kind_of(&job);
         let job = Arc::new(job);
         let failure = match self.perform(kind, &job).await {
             Ok(()) => match self.complete(&job).await {
@@ -436,6 +439,7 @@ mod tests {
             job_selection, mock_write_scope, write_scope_with_commit_acknowledgement_loss,
         },
     };
+    use tokio::task::yield_now;
     use tracing::subscriber::DefaultGuard;
 
     use super::*;
@@ -686,6 +690,14 @@ mod tests {
                 trace,
                 _traced: traced,
             }
+        }
+
+        /// Replaces every claim, as a newer claim of each job would.
+        async fn replace_claims(&self) {
+            let pool = self.jobs.env.base.pool();
+            pool.execute("UPDATE job_queue SET claims = claims + 1")
+                .await
+                .expect("replace the claim");
         }
 
         /// How many of `J`'s kind's slots are free.
@@ -1013,10 +1025,7 @@ mod tests {
         let harness = Harness::scripted(backend, step).await;
         harness.enqueue(keyed_greeting()).await;
         let job = harness.claim_one().await;
-        let pool = harness.jobs.env.base.pool();
-        pool.execute("UPDATE job_queue SET claims = claims + 1")
-            .await
-            .expect("replace the claim");
+        harness.replace_claims().await;
         harness.runner.run(job).await;
 
         let noted: &[&str] = if fails { &[] } else { &[PERFORMED] };
@@ -1184,7 +1193,7 @@ mod tests {
         harness.enqueue(parcel()).await;
         runner.tick().await;
         while runner.in_flight.len() > SLOTS_PER_KIND {
-            tokio::task::yield_now().await;
+            yield_now().await;
         }
         assert_eq!(state().await, full);
         let parcel_ended = "test.parcel 1 retried transient".to_owned();
@@ -1194,7 +1203,7 @@ mod tests {
         // poll fills while the others still run.
         harness.open(1);
         while harness.free_slots::<Greeting>() == 0 {
-            tokio::task::yield_now().await;
+            yield_now().await;
         }
         runner.tick().await;
         harness.started(1).await;
@@ -1246,12 +1255,7 @@ mod tests {
         harness.started(1).await;
         assert_eq!(harness.free_slots::<Greeting>(), SLOTS_PER_KIND - 1);
         match ending {
-            Ending::LosesItsClaim => {
-                let pool = harness.jobs.env.base.pool();
-                pool.execute("UPDATE job_queue SET claims = claims + 1")
-                    .await
-                    .expect("replace the claim");
-            }
+            Ending::LosesItsClaim => harness.replace_claims().await,
             Ending::CannotBeSettled => fail_job_writes(&harness.jobs.env, JobWrite::Delete).await,
             Ending::Completes | Ending::Retries | Ending::DeadLetters | Ending::Panics => {}
         }

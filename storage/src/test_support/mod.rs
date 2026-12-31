@@ -42,7 +42,8 @@ pub use crate::media_manager::{TestMediaManagerParts, media_manager_for_test};
 pub use feed_cache::SeedFeedCache;
 pub use feeds::fp;
 pub use job_queue::{
-    JobWrite, WholeJobQueue, bury, fail_job_writes, job_selection, mend_job_writes, pending_keys,
+    JobWrite, WholeJobQueue, bury, fail_job_writes, job_selection, job_selection_of,
+    mend_job_writes, pending_keys,
 };
 pub(crate) use media::RawMediaFilename;
 #[cfg(any(test, feature = "test-utils"))]
