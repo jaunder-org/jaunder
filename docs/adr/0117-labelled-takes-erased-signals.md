@@ -18,7 +18,7 @@ exactly one place and the component non-generic.
 
 An earlier, second half of the rationale is spent: leptosfmt once wrote generic
 tags with a trailing comma, so a fix-mode pass could unbalance a hand-matched
-open/close pair. leptosfmt is pinned past the upstream fix (#420) and the
+open/close pair. leptosfmt has shipped the upstream fix (#420, 0.1.34) and the
 trailing commas are gone tree-wide, so the formatter hazard no longer argues for
 anything. The token-for-token matching burden is real and remains; whether it
 alone still justifies the erased-signal shape is an **open question** this draft

@@ -6675,7 +6675,7 @@ nix run --accept-flake-config --no-update-lock-file --no-write-lock-file .#adr-p
 
 The single standard `buildPythonApplication` under `tools/adr-promoter/` owns
 controller policy, promotion and README synchronization. It uses locked Python
-3.14.7, Marko 2.2.4 and PyGithub 2.8.1, with pinned Git/Prettier on its wrapped
+3.14.11, Marko 2.2.5 and PyGithub 2.8.1, with pinned Git/Prettier on its wrapped
 entry point's PATH. PyGithub supplies transport, App-token authentication and
 errors (`Auth.Token`, `retry=None`); auto-merge supplies `expected_head_oid`.
 Only consumed queue/check observations absent from SDK methods use GraphQL, with

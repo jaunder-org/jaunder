@@ -43,7 +43,8 @@ call `gh` work again. Every gate stays green on the new pins.
   Pinning a single package back is not an option.
 - Prose that describes the second input changes with it: the
   `flake.nix`/`nix/dev-shells.nix` wiring and any docs mentioning it. ADR-0256's
-  consequence stays as written, because it already predicts this.
+  consequence stays as written, because it already predicts this. ADR-0256,
+  ADR-0242 and ADR-0278 each get a dated note on what moved.
 - **Breakages the bump caused, each fixed at its cause:**
   - nixpkgs now ships leptosfmt 0.1.34, and the version check in our 0.1.33-era
     source override fails. 0.1.34 contains the pinned fix commit (only CI and

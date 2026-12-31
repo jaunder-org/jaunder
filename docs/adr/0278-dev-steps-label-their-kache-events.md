@@ -4,6 +4,11 @@
 - Date: 2026-11-27
 - Issue: [#2146](https://github.com/jaunder-org/jaunder/issues/2146)
 
+2026-12-31 (#2329): rechecked on kache 2.6.1. The fields this decision reads
+remain, and compiling steps still record all three counts. `prefetch_hits` now
+also counts local hits attributed to a prefetch import, and `misses` now
+includes compiles whose output kache declined to store.
+
 ## Context
 
 [ADR-0254](0254-dev-trace-step-accounting.md) made each `dev` step span time one
