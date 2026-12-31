@@ -95,12 +95,18 @@ async fn set_instance_header(
     response
 }
 
+/// The hashed WASM URL this binary serves, or `None` when built without a CSR
+/// bundle: the build a web client must name to call server functions.
+pub const SERVED_BUILD: Option<&str> = bundle::WASM_URL;
+
 /// Adds every application route that needs an HTTP router. The caller supplies
-/// the independently composed telemetry route and the request-context behavior.
+/// the independently composed telemetry route, the request-context behavior, and
+/// the build server-function callers must match (normally [`SERVED_BUILD`]).
 pub fn application_routes<F>(
     client_telemetry: Router,
     provide_server_function_contexts: F,
     public_projector: PublicProjector,
+    served_build: Option<&'static str>,
 ) -> Router
 where
     F: Fn() + Clone + Send + Sync + 'static,
@@ -123,7 +129,11 @@ where
             "/api/{*fn_name}",
             routing::post(move |req: axum::extract::Request| {
                 let provide_server_function_contexts = provide_server_function_contexts.clone();
-                server_fn_response::handle_with_context(provide_server_function_contexts, req)
+                server_fn_response::handle_with_context(
+                    served_build,
+                    provide_server_function_contexts,
+                    req,
+                )
             }),
         )
         .route("/feed.{ext}", routing::get(handlers::feed_site))

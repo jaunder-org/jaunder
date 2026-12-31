@@ -1,4 +1,9 @@
-//! Owns the HTTP policy for Leptos server-function responses.
+//! Owns the HTTP policy for Leptos server-function requests and responses.
+//!
+//! Before any server function runs, a request naming a different WASM build than
+//! this server serves is answered with HTTP 412 and `WebError::ClientOutdated`, so a
+//! stale tab never applies a mutation whose response it cannot read
+//! (`docs/adr/drafts/stale-web-client-build-handshake.md`).
 //!
 //! `server_fn` encodes every application error as HTTP 500. This adapter consumes
 //! `WebError`'s classifications at the single `/api` seam: an error the caller caused,
@@ -10,16 +15,47 @@
 use axum::{
     body::{self, Body, HttpBody},
     extract::Request,
-    http::header,
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use leptos::server_fn::error;
-use web::error::WebError;
+use leptos::server_fn::error::{self, FromServerFnError};
+use web::{
+    client_outdated::{BUILD_HEADER, OUTDATED_STATUS},
+    error::WebError,
+};
+
+/// `served_build` is the hashed WASM URL this server serves, or `None` when it
+/// was built without a CSR bundle and so has no build to compare.
 pub(crate) async fn handle_with_context(
+    served_build: Option<&'static str>,
     additional_context: impl Fn() + 'static + Clone + Send,
     request: Request,
 ) -> Response {
+    if !admits(served_build, request.headers().get(BUILD_HEADER)) {
+        return outdated();
+    }
     normalize(leptos_axum::handle_server_fns_with_context(additional_context, request).await).await
+}
+
+/// Only a present header naming another build is rejected: callers that send
+/// none (non-browser clients, tabs predating the handshake) keep today's behavior.
+fn admits(served_build: Option<&str>, sent_build: Option<&HeaderValue>) -> bool {
+    match (served_build, sent_build) {
+        (Some(served), Some(sent)) => sent.as_bytes() == served.as_bytes(),
+        _ => true,
+    }
+}
+
+fn outdated() -> Response {
+    let Ok(status) = StatusCode::from_u16(OUTDATED_STATUS) else {
+        unreachable!("412 is a valid status code");
+    };
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json")],
+        WebError::ClientOutdated.ser(),
+    )
+        .into_response()
 }
 
 pub(crate) async fn normalize(response: impl IntoResponse) -> Response {
@@ -53,14 +89,36 @@ pub(crate) async fn normalize(response: impl IntoResponse) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize;
+    use super::{admits, normalize, outdated};
     use std::convert::Infallible;
 
     use axum::{
         body::{Body, Bytes, to_bytes},
-        http::{StatusCode, header::LOCATION},
+        http::{HeaderValue, StatusCode, header::LOCATION},
         response::Response,
     };
+
+    #[test]
+    fn only_a_present_mismatched_build_is_rejected() {
+        let served = "/assets/csr_bg-new.wasm";
+        let same = HeaderValue::from_static(served);
+        let other = HeaderValue::from_static("/assets/csr_bg-old.wasm");
+
+        assert!(admits(Some(served), Some(&same)));
+        assert!(admits(Some(served), None));
+        assert!(admits(None, Some(&other)));
+        assert!(admits(None, None));
+        assert!(!admits(Some(served), Some(&other)));
+    }
+
+    #[tokio::test]
+    async fn outdated_response_is_412_with_the_client_outdated_body() {
+        let response = outdated();
+
+        assert_eq!(response.status(), StatusCode::PRECONDITION_FAILED);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(WebError::de(body), WebError::ClientOutdated);
+    }
     use leptos::server_fn::error::{FromServerFnError, SERVER_FN_ERROR_HEADER, ServerFnErrorErr};
     use web::error::WebError;
 

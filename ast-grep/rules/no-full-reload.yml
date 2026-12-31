@@ -2,6 +2,10 @@ id: no-full-reload
 language: Rust
 severity: error
 message: "Do not navigate with window.location; use leptos_router's use_navigate() instead (see #592)."
+# The stale-build Reload is the one in-app document load ADR-0076 admits
+# (docs/adr/drafts/stale-web-client-build-handshake.md).
+ignores:
+  - web/src/client_outdated/component.rs
 rule:
   any:
     - pattern: $LOCATION.location().replace($$$ARGS)
