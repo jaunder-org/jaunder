@@ -38,10 +38,11 @@ that this delays mail by about a minute.
   - The runner passes `has_work` and `claim` only the kinds with a free slot, so
     the two still answer for the same arguments.
   - A poll still makes one read, then at most one write transaction. In it, the
-    three settling sweeps run once over the selections passed in, as they do
-    now. Then one claim statement per selection takes up to its limit, the
-    longest due first within the kind.
-  - A claim with no selections does nothing.
+    settling sweeps (with #2303's kill of expired Jobs) run once over the
+    selections passed in, as they do now. Then one claim statement per selection
+    takes up to its limit, the longest due first within the kind.
+  - A claim with no selections does nothing, and a selection with a limit of 0
+    claims nothing (`RowLimit` would otherwise round 0 up to 1).
 - **Why per-statement claims stay safe.** Per-key exclusion, fencing, leases and
   `SKIP LOCKED` are per row, and a key never spans two kinds. So no statement
   meets a row that an earlier statement in the same transaction has locked, and
@@ -114,6 +115,6 @@ addendum and the ARCHITECTURE.md projection.
 - No change to the poll interval, lease, deadline, backoff or admission.
 - No change to the queue tables or migrations.
 - Test fixtures that claim keep their `claim(selections, n, now)` shape by
-  setting `n` as each selection's limit; `job_selection` gets no default limit
-  of its own.
+  setting `n` as each selection's limit. `job_selection` selects one Job at a
+  time (`limit: 1`); direct claim calls that need more set their own.
 - #2272 and #2273 also touch the runner; they are not folded in.

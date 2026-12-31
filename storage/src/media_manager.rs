@@ -1278,7 +1278,7 @@ mod tests {
     use async_trait::async_trait;
     use futures_util::StreamExt;
 
-    use crate::job_queue::MockJobQueue;
+    use crate::job_queue::{MockJobQueue, Selection};
     use crate::posts::media::{
         MediaReferenceEvidence, MediaReferenceSnapshot, PersistedMediaReference,
     };
@@ -1450,10 +1450,13 @@ mod tests {
         let queue = env.job_queue();
         let claimed = run_confirmed(&env.write_scope(), "claim reclaims", move |transaction| {
             Box::pin(async move {
-                let selection = [job_selection::<MediaReclaim>()];
+                let selection = [Selection {
+                    limit: 10,
+                    ..job_selection::<MediaReclaim>()
+                }];
                 let lease = Duration::from_mins(5);
                 queue
-                    .claim(transaction, &selection, 10, lease, UtcInstant::now())
+                    .claim(transaction, &selection, lease, UtcInstant::now())
                     .await
             })
         })

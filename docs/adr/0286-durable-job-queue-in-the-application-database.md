@@ -185,6 +185,19 @@ The rest of this decision, the no-deadlock order included, was unchanged.
 
 Current state: [Background jobs](../ARCHITECTURE.md#background-jobs).
 
+## Addendum (2026-12-31): each kind got its own runner slots (#2302)
+
+As of [#2302](https://github.com/jaunder-org/jaunder/issues/2302), a claim no
+longer took the longest-due Jobs first whatever their kind, and the runner's
+concurrency was no longer shared by every kind
+([each Job kind has its own runner slots](drafts/job-kinds-have-their-own-runner-slots.md)).
+Each kind had four slots of its own. A poll's one claim took up to each kind's
+free slots, the longest due first within the kind, and left out a kind with no
+free slot. The deadline, lease and poll interval stayed shared, and the
+no-deadlock order was unchanged.
+
+Current state: [Background jobs](../ARCHITECTURE.md#background-jobs).
+
 <!--
 Shipping an ADR includes updating docs/ARCHITECTURE.md (and CONTEXT.md when
 the ubiquitous language changes) in the same change — the view is the home

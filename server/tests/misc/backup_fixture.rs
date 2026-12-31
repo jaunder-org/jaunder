@@ -468,7 +468,6 @@ async fn seed_backup_jobs(queue: Arc<dyn WholeJobQueue>, write_scope: storage::W
                 .claim(
                     transaction,
                     &[job_selection::<BackupParcel>()],
-                    1,
                     BACKUP_JOB_LEASE,
                     now,
                 )

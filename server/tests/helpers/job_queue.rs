@@ -6,7 +6,7 @@ use common::{tag::Tag, time::UtcInstant, username::Username};
 use host::feed::affected_feed_urls;
 use storage::{
     feed_jobs::FeedRegeneration,
-    job_queue::Job,
+    job_queue::{Job, Selection},
     test_support::{TestEnv, job_selection, pending_keys, run_confirmed},
 };
 
@@ -18,8 +18,10 @@ pub async fn enqueued<J: Job>(env: &TestEnv) -> Vec<J> {
             queue
                 .claim(
                     transaction,
-                    &[job_selection::<J>()],
-                    100,
+                    &[Selection {
+                        limit: 100,
+                        ..job_selection::<J>()
+                    }],
                     Duration::from_hours(1),
                     UtcInstant::now(),
                 )
