@@ -22,13 +22,20 @@ pub trait WholeJobQueue: JobQueue + RunnerQueue + DeadLetterQueue {}
 
 impl<T: JobQueue + RunnerQueue + DeadLetterQueue + ?Sized> WholeJobQueue for T {}
 
-/// Selects jobs of type `J`, each of which gets three attempts.
+/// Selects one job at a time of type `J`, each of which gets three attempts.
 #[must_use]
 pub fn job_selection<J: Job>() -> Selection {
+    job_selection_of::<J>(1)
+}
+
+/// Selects up to `limit` jobs of type `J`, each of which gets three attempts.
+#[must_use]
+pub fn job_selection_of<J: Job>(limit: usize) -> Selection {
     Selection {
         kind: JobKind::of::<J>(),
         version: JobVersion::of::<J>(),
         attempt_budget: JobAttempts::saturating(3),
+        limit,
     }
 }
 
@@ -47,13 +54,10 @@ pub async fn bury<J: Job>(
 ) -> Vec<JobId> {
     run_confirmed(write_scope, "bury jobs", move |transaction| {
         Box::pin(async move {
-            let (selection, free) = ([job_selection::<J>()], jobs.len());
+            let selection = [job_selection_of::<J>(jobs.len())];
             queue.enqueue_many(transaction, jobs, now).await?;
             let lease = Duration::from_mins(5);
-            let claimed = queue
-                .claim(transaction, &selection, free, lease, now)
-                .await?
-                .jobs;
+            let claimed = queue.claim(transaction, &selection, lease, now).await?.jobs;
             for job in &claimed {
                 let settled = queue
                     .fail(transaction, job, failure.clone(), now, now)
@@ -223,19 +227,29 @@ pub mod queue {
             })
         }
 
+        /// Claims up to `limit` of each kind that `selections` select.
         pub(crate) fn claiming(
             &self,
             selections: Vec<Selection>,
-            free: usize,
+            limit: usize,
+            now: UtcInstant,
+        ) -> Operation<Claimed, JobError> {
+            let selections = selections
+                .into_iter()
+                .map(|selection| Selection { limit, ..selection })
+                .collect();
+            self.claiming_exactly(selections, now)
+        }
+
+        /// Claims up to each selection's own limit.
+        pub(crate) fn claiming_exactly(
+            &self,
+            selections: Vec<Selection>,
             now: UtcInstant,
         ) -> Operation<Claimed, JobError> {
             let queue = Arc::clone(&self.queue);
             Box::new(move |transaction| {
-                Box::pin(async move {
-                    queue
-                        .claim(transaction, &selections, free, LEASE, now)
-                        .await
-                })
+                Box::pin(async move { queue.claim(transaction, &selections, LEASE, now).await })
             })
         }
 
@@ -246,8 +260,8 @@ pub mod queue {
             self.run(self.enqueuing(jobs, now)).await.unwrap();
         }
 
-        /// Claims up to `free` of what `selections` select at `now`, under a
-        /// five-minute lease.
+        /// Claims up to `limit` of each kind that `selections` select at `now`,
+        /// under a five-minute lease.
         ///
         /// # Panics
         ///
@@ -255,10 +269,10 @@ pub mod queue {
         pub async fn claim(
             &self,
             selections: Vec<Selection>,
-            free: usize,
+            limit: usize,
             now: UtcInstant,
         ) -> Claimed {
-            self.run(self.claiming(selections, free, now))
+            self.run(self.claiming(selections, limit, now))
                 .await
                 .unwrap()
         }

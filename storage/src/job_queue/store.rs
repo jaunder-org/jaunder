@@ -312,9 +312,11 @@ where
         query.push(")");
     }
 
-    /// Starts a statement over at most `limit` rows that meet `condition`, the
-    /// longest due first, and that no other transaction holds, named by
-    /// `id IN (SELECT id FROM chosen)`.
+    /// Starts a statement over at most `limit` rows of the selected kinds that
+    /// meet `condition`, the longest due first, and that no other transaction
+    /// holds, named by `id IN (SELECT id FROM chosen)`. A claim's sweeps pass
+    /// every selected kind; its claiming statements pass one kind at a time,
+    /// so that each takes only its own limit.
     fn choose(
         condition: Condition,
         selections: &[Selection],
@@ -589,11 +591,10 @@ where
         &self,
         transaction: &mut WriteTransaction,
         selections: &[Selection],
-        free: usize,
         lease: Duration,
         now: UtcInstant,
     ) -> Result<Claimed, JobError> {
-        if free == 0 {
+        if selections.is_empty() {
             return Ok(Claimed::default());
         }
         let connection = DB::write_connection(transaction)?;
@@ -619,39 +620,35 @@ where
         // claim holds are taken only once nothing that follows can wait.
         dead.extend(Self::kill_chosen(connection, Condition::DeadExpired, selections, time).await?);
 
-        let limit = RowLimit::at_most(i64::try_from(free).unwrap_or(i64::MAX));
-        let mut query = Self::choose(Condition::Claimable, selections, time, limit);
-        query
-            .push("UPDATE job_queue SET status = 'claimed', claims = claims + 1, ")
-            .push("attempts = attempts + 1, claimed_at = ")
-            .push_storage_bind(time.now)
-            .push(
-                " WHERE id IN (SELECT id FROM chosen) RETURNING id, claims, kind, \
-                 payload_version, payload, job_key, expires_at, created_at, ",
-            )
-            .push(ATTEMPTS);
-        let rows: Vec<ClaimedRow> = query.build_query_as().fetch_all(&mut *connection).await?;
-        let jobs = rows
-            .into_iter()
-            .map(|row| {
-                let Some(selection) = selections.iter().find(|chosen| chosen.kind == row.kind)
-                else {
-                    unreachable!("a claim takes only the kinds it selects")
-                };
-                ClaimedJob {
-                    id: row.id,
-                    claims: row.claims,
-                    kind: row.kind,
-                    version: row.payload_version,
-                    payload: row.payload,
-                    key: row.job_key,
-                    attempt: row.attempts,
-                    attempt_budget: selection.attempt_budget,
-                    expires_at: row.expires_at,
-                    created_at: row.created_at,
-                }
-            })
-            .collect();
+        // One statement per kind, so that each takes only its own limit. The
+        // kinds share no row or key, so none waits for another's.
+        let mut jobs = Vec::new();
+        for selection in selections.iter().filter(|selection| selection.limit > 0) {
+            let limit = RowLimit::at_most(i64::try_from(selection.limit).unwrap_or(i64::MAX));
+            let mut query = Self::choose(Condition::Claimable, from_ref(selection), time, limit);
+            query
+                .push("UPDATE job_queue SET status = 'claimed', claims = claims + 1, ")
+                .push("attempts = attempts + 1, claimed_at = ")
+                .push_storage_bind(time.now)
+                .push(
+                    " WHERE id IN (SELECT id FROM chosen) RETURNING id, claims, kind, \
+                     payload_version, payload, job_key, expires_at, created_at, ",
+                )
+                .push(ATTEMPTS);
+            let rows: Vec<ClaimedRow> = query.build_query_as().fetch_all(&mut *connection).await?;
+            jobs.extend(rows.into_iter().map(|row| ClaimedJob {
+                id: row.id,
+                claims: row.claims,
+                kind: row.kind,
+                version: row.payload_version,
+                payload: row.payload,
+                key: row.job_key,
+                attempt: row.attempts,
+                attempt_budget: selection.attempt_budget,
+                expires_at: row.expires_at,
+                created_at: row.created_at,
+            }));
+        }
         Ok(Claimed { jobs, dead })
     }
 
@@ -1043,7 +1040,7 @@ mod tests {
                 DIAGNOSTIC, Fixture, LEASE, Letter, Parcel, Spent, assert_lost, assert_refused, at,
                 dead_recipient, lapsed, letter, recipient, rejected, transient,
             },
-            job_selection,
+            job_selection, job_selection_of,
         },
     };
 
@@ -1102,7 +1099,7 @@ mod tests {
             .run(Box::new(move |transaction| {
                 Box::pin(async move {
                     let claimed = runner
-                        .claim(transaction, &selection, 1, LEASE, at(0))
+                        .claim(transaction, &selection, LEASE, at(0))
                         .await?
                         .jobs;
                     let failure = Failure::from(FailureClass::Rejected);
@@ -1811,28 +1808,39 @@ mod tests {
 
     #[apply(backends)]
     #[tokio::test]
-    async fn claims_take_the_longest_due_jobs_whatever_their_kind(#[case] backend: Backend) {
+    async fn each_kind_claims_up_to_its_own_limit_the_longest_due_first(#[case] backend: Backend) {
         let jobs = Fixture::new(backend).await;
-        // A backlog of the kind named first does not starve the other.
-        jobs.enqueue(vec![NewJob::new(&Parcel {}).unwrap()], at(0))
-            .await;
-        let backlog = (1..=3).map(|n| letter(&n.to_string())).collect();
-        jobs.enqueue(backlog, at(1)).await;
+        // A backlog of letters, older than the one parcel, does not hold it up.
+        let backlog = (1..=4).map(|n| letter(&n.to_string())).collect();
+        jobs.enqueue(backlog, at(0)).await;
+        jobs.enqueue(vec![letter("newest")], at(1)).await;
         jobs.enqueue(vec![NewJob::new(&Parcel {}).unwrap()], at(2))
             .await;
-        let both = || vec![job_selection::<Letter>(), job_selection::<Parcel>()];
-        let kinds = |claimed: Claimed| -> Vec<String> {
-            let jobs = claimed.jobs.iter();
-            let mut kinds: Vec<_> = jobs.map(|job| job.kind().to_string()).collect();
-            kinds.sort();
-            kinds
+        let claiming = |letters, parcels| {
+            let selections = vec![
+                job_selection_of::<Letter>(letters),
+                job_selection_of::<Parcel>(parcels),
+            ];
+            jobs.run(jobs.claiming_exactly(selections, at(2)))
         };
 
-        assert!(jobs.claim(both(), 0, at(2)).await.jobs.is_empty());
-        assert_eq!(kinds(jobs.claim(both(), 1, at(2)).await), ["test.parcel"]);
-        let next = kinds(jobs.claim(both(), 3, at(2)).await);
-        assert_eq!(next, ["test.letter", "test.letter", "test.letter"]);
-        assert_eq!(kinds(jobs.claim(both(), 3, at(2)).await), ["test.parcel"]);
+        let claimed = claiming(2, 1).await.unwrap().jobs;
+        let parcels = claimed
+            .iter()
+            .filter(|job| *job.kind() == JobKind::of::<Parcel>());
+        assert_eq!(parcels.count(), 1);
+        let letters: Vec<_> = claimed
+            .iter()
+            .filter(|job| *job.kind() == JobKind::of::<Letter>())
+            .map(recipient)
+            .collect();
+        assert_eq!(letters.len(), 2);
+        assert!(!letters.contains(&"newest".to_owned()), "{letters:?}");
+
+        // A kind with no room claims none of its backlog.
+        assert!(claiming(0, 1).await.unwrap().jobs.is_empty());
+        assert_eq!(claiming(9, 0).await.unwrap().jobs.len(), 3);
+        assert!(jobs.claim(Vec::new(), 9, at(2)).await.jobs.is_empty());
     }
 
     #[apply(backends)]

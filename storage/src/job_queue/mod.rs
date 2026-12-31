@@ -436,6 +436,8 @@ pub struct Selection {
     pub version: JobVersion,
     /// How many attempts a job of this kind gets.
     pub attempt_budget: JobAttempts,
+    /// How many jobs of this kind a claim may take: the kind's free slots.
+    pub limit: usize,
 }
 
 /// One claimed job, with the claim that fences it. It carries the whole row,
@@ -587,8 +589,8 @@ pub trait JobQueue: Send + Sync {
 /// caller must roll back its transaction on any error.
 #[async_trait]
 pub trait RunnerQueue: Send + Sync {
-    /// Whether [`claim`](Self::claim) with the same arguments, and room for a
-    /// job, has anything to do.
+    /// Whether [`claim`](Self::claim) with the same arguments has anything to
+    /// do. A caller passes only the kinds it has room for.
     async fn has_work(
         &self,
         selections: &[Selection],
@@ -596,19 +598,20 @@ pub trait RunnerQueue: Send + Sync {
         now: UtcInstant,
     ) -> Result<bool, JobError>;
 
-    /// Claims up to `free` jobs, due or with a claim older than `lease`, the
-    /// longest due first whatever their kind. Pending and lapsed jobs, and
+    /// Claims up to each selection's limit of its kind's jobs, due or with a
+    /// claim older than `lease`, the longest due first within the kind, so that
+    /// no kind's backlog takes another's room. Pending and lapsed jobs, and
     /// retriable jobs, whose expiry has passed are dead: they are deleted and
     /// returned in [`Claimed::dead`]. Pending and lapsed jobs that have used
     /// their attempts become retriable. A lapsed job, of whatever payload
     /// version, is deleted when a newer one with its key is pending. A pending
     /// job waits, neither claimed nor judged, while one with its key is
-    /// claimed. With no room, it does nothing.
+    /// claimed. A selection with a limit of 0 claims nothing; with no
+    /// selections, it does nothing.
     async fn claim(
         &self,
         transaction: &mut WriteTransaction,
         selections: &[Selection],
-        free: usize,
         lease: Duration,
         now: UtcInstant,
     ) -> Result<Claimed, JobError>;

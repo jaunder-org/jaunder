@@ -17,7 +17,10 @@ use storage::{
         Requeued, RunnerQueue, Selection,
     },
 };
-use tokio::time::{self, Instant};
+use tokio::{
+    sync::Semaphore,
+    time::{self, Instant},
+};
 use tokio_util::task::TaskTracker;
 
 use super::handler::{Backoffs, ErasedHandler, Handler, LogForm};
@@ -34,8 +37,9 @@ pub(crate) const LEASE: Duration = Duration::from_mins(5);
 /// not claimed again while it is still being performed.
 const DEADLINE: Duration = Duration::from_mins(2);
 
-/// How many jobs may run at once.
-const CONCURRENCY: usize = 4;
+/// How many jobs of one kind may run at once. Each kind has slots of its own, so
+/// that a backlog of one kind cannot hold up another.
+const SLOTS_PER_KIND: usize = 4;
 
 /// The handler of one kind.
 pub struct Registration {
@@ -52,6 +56,7 @@ impl Registration {
                 version: JobVersion::of::<H::Job>(),
                 schedule: H::SCHEDULE,
                 handler,
+                slots: Arc::new(Semaphore::new(SLOTS_PER_KIND)),
             },
         }
     }
@@ -61,6 +66,9 @@ struct Kind {
     version: JobVersion,
     schedule: Backoffs,
     handler: Arc<dyn ErasedHandler>,
+    /// One permit per free slot. A job's task holds one for its whole attempt,
+    /// so the slot frees however the attempt ends.
+    slots: Arc<Semaphore>,
 }
 
 /// Claims jobs of the registered kinds and runs them.
@@ -137,8 +145,15 @@ impl JobRunner {
             return;
         };
         for job in claimed {
+            // Only this poll takes slots, and it claimed no more than were free.
+            let Ok(slot) = Arc::clone(&self.kind_of(&job).slots).try_acquire_owned() else {
+                unreachable!("a claim takes no more of a kind than its free slots")
+            };
             let runner = Arc::clone(self);
-            self.in_flight.spawn(async move { runner.run(job).await });
+            self.in_flight.spawn(async move {
+                let _slot = slot;
+                runner.run(job).await;
+            });
         }
     }
 
@@ -148,27 +163,31 @@ impl JobRunner {
         self.in_flight.wait().await;
     }
 
-    /// Claims what is due, up to what is left of the concurrency, and signals
-    /// each job the claim killed.
+    /// Claims what is due of each kind with a free slot, up to its free slots,
+    /// and signals each job the claim killed. A kind with no free slot is left
+    /// out altogether, its sweeps included, until one frees.
     ///
     /// A claim whose commit was not acknowledged is left to its lease, because
     /// its jobs may not be held. The jobs it killed may be dead, so they are
     /// signalled as not known to be committed.
     async fn claim(&self) -> Result<Vec<ClaimedJob>, WriteScopeError<JobError>> {
-        let free = CONCURRENCY.saturating_sub(self.in_flight.len());
-        if free == 0 {
-            return Ok(Vec::new());
-        }
-        let now = (self.clock)();
         let selections: Vec<Selection> = self
             .kinds
             .iter()
-            .map(|(kind, registered)| Selection {
-                kind: kind.clone(),
-                version: registered.version,
-                attempt_budget: registered.schedule.attempt_budget(),
+            .filter_map(|(kind, registered)| {
+                let limit = registered.slots.available_permits();
+                (limit > 0).then(|| Selection {
+                    kind: kind.clone(),
+                    version: registered.version,
+                    attempt_budget: registered.schedule.attempt_budget(),
+                    limit,
+                })
             })
             .collect();
+        if selections.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now = (self.clock)();
         // Reading first keeps an idle runner off SQLite's one writer lock.
         if !self
             .queue
@@ -182,11 +201,7 @@ impl JobRunner {
         let claimed = self
             .write_scope
             .run(move |transaction| {
-                Box::pin(async move {
-                    queue
-                        .claim(transaction, &selections, free, LEASE, now)
-                        .await
-                })
+                Box::pin(async move { queue.claim(transaction, &selections, LEASE, now).await })
             })
             .await?;
         let (Claimed { jobs, dead }, committed) = match claimed {
@@ -227,11 +242,17 @@ impl JobRunner {
         }
     }
 
-    /// Runs one claimed job to the end of its attempt.
-    async fn run(&self, job: ClaimedJob) {
+    /// The registered kind of a claimed job.
+    fn kind_of(&self, job: &ClaimedJob) -> &Kind {
         let Some(kind) = self.kinds.get(job.kind()) else {
             unreachable!("only registered kinds are claimed")
         };
+        kind
+    }
+
+    /// Runs one claimed job to the end of its attempt.
+    async fn run(&self, job: ClaimedJob) {
+        let kind = self.kind_of(&job);
         let job = Arc::new(job);
         let failure = match self.perform(kind, &job).await {
             Ok(()) => match self.complete(&job).await {
@@ -414,11 +435,11 @@ mod tests {
         job_queue::{Job, JobAttempts, JobDiagnostic, NewJob, no_secrets},
         mail_jobs::InvitationMail,
         test_support::{
-            Backend, backends, job_queue::Fixture, job_selection, mock_write_scope,
-            write_scope_with_commit_acknowledgement_loss,
+            Backend, JobWrite, backends, backends_matrix, fail_job_writes, job_queue::Fixture,
+            job_selection, mock_write_scope, write_scope_with_commit_acknowledgement_loss,
         },
     };
-    use tokio::sync::Semaphore;
+    use tokio::task::yield_now;
     use tracing::subscriber::DefaultGuard;
 
     use super::*;
@@ -669,6 +690,21 @@ mod tests {
                 trace,
                 _traced: traced,
             }
+        }
+
+        /// Replaces every claim, as a newer claim of each job would.
+        async fn replace_claims(&self) {
+            let pool = self.jobs.env.base.pool();
+            pool.execute("UPDATE job_queue SET claims = claims + 1")
+                .await
+                .expect("replace the claim");
+        }
+
+        /// How many of `J`'s kind's slots are free.
+        fn free_slots<J: Job>(&self) -> usize {
+            self.runner.kinds[&JobKind::of::<J>()]
+                .slots
+                .available_permits()
         }
 
         fn runner_mut(&mut self) -> &mut JobRunner {
@@ -989,10 +1025,7 @@ mod tests {
         let harness = Harness::scripted(backend, step).await;
         harness.enqueue(keyed_greeting()).await;
         let job = harness.claim_one().await;
-        let pool = harness.jobs.env.base.pool();
-        pool.execute("UPDATE job_queue SET claims = claims + 1")
-            .await
-            .expect("replace the claim");
+        harness.replace_claims().await;
         harness.runner.run(job).await;
 
         let noted: &[&str] = if fails { &[] } else { &[PERFORMED] };
@@ -1132,35 +1165,108 @@ mod tests {
 
     #[apply(backends)]
     #[tokio::test]
-    async fn no_more_jobs_run_at_once_than_the_concurrency(#[case] backend: Backend) {
-        let harness = Harness::new(backend).await;
-        let runner = &harness.runner;
-        let pending = "SELECT COUNT(*) FROM job_queue WHERE status = 'pending'";
+    async fn a_full_kind_waits_for_its_own_slots_while_another_kind_runs(#[case] backend: Backend) {
+        let mut harness = Harness::new(backend).await;
+        harness.also_carry_parcels();
+        let runner = Arc::clone(&harness.runner);
+        let pending =
+            "SELECT COUNT(*) FROM job_queue WHERE status = 'pending' AND kind = 'test.greeting'";
         harness.close();
-        for _ in 0..=CONCURRENCY {
+        for _ in 0..=SLOTS_PER_KIND {
             harness.enqueue_greeting().await;
         }
         runner.tick().await;
-        harness.started(CONCURRENCY).await;
-        let full = (CONCURRENCY, 1);
-        assert_eq!((runner.in_flight.len(), harness.count(pending).await), full);
+        harness.started(SLOTS_PER_KIND).await;
+        let full = (0, SLOTS_PER_KIND, 1);
+        let state = async || {
+            let greetings = harness.free_slots::<Greeting>();
+            (
+                greetings,
+                runner.in_flight.len(),
+                harness.count(pending).await,
+            )
+        };
+        assert_eq!(state().await, full);
 
-        // A full runner claims nothing.
+        // A full kind claims nothing, even its longest-due job, but a parcel
+        // that came due after the whole backlog is claimed and runs.
+        harness.enqueue(parcel()).await;
         runner.tick().await;
-        assert_eq!((runner.in_flight.len(), harness.count(pending).await), full);
+        while runner.in_flight.len() > SLOTS_PER_KIND {
+            yield_now().await;
+        }
+        assert_eq!(state().await, full);
+        let parcel_ended = "test.parcel 1 retried transient".to_owned();
+        assert_eq!(harness.signals(), [parcel_ended]);
 
-        // A finished job makes room, while the others still run.
+        // A finished greeting frees one of its kind's slots, which the next
+        // poll fills while the others still run.
         harness.open(1);
-        while runner.in_flight.len() == CONCURRENCY {
-            tokio::task::yield_now().await;
+        while harness.free_slots::<Greeting>() == 0 {
+            yield_now().await;
         }
         runner.tick().await;
         harness.started(1).await;
-        assert_eq!(runner.in_flight.len(), CONCURRENCY);
+        assert_eq!(state().await, (0, SLOTS_PER_KIND, 0));
 
         harness.open(OPEN);
         runner.drain().await;
+        assert_eq!(harness.free_slots::<Greeting>(), SLOTS_PER_KIND);
         assert!(!harness.is_due::<Greeting>(after(LEASE * 2)).await);
+    }
+
+    /// How an attempt that holds a slot ends.
+    #[derive(Clone, Copy, Debug)]
+    enum Ending {
+        Completes,
+        Retries,
+        DeadLetters,
+        Panics,
+        LosesItsClaim,
+        CannotBeSettled,
+    }
+
+    #[apply(backends_matrix)]
+    #[tokio::test]
+    async fn an_attempt_frees_its_slot_however_it_ends(
+        backend: Backend,
+        #[values(
+            Ending::Completes,
+            Ending::Retries,
+            Ending::DeadLetters,
+            Ending::Panics,
+            Ending::LosesItsClaim,
+            Ending::CannotBeSettled
+        )]
+        ending: Ending,
+    ) {
+        let step = match ending {
+            Ending::Retries => failing(FailureClass::Transient),
+            Ending::DeadLetters => failing(FailureClass::Rejected),
+            Ending::Panics => Step::Panics,
+            Ending::Completes | Ending::LosesItsClaim | Ending::CannotBeSettled => {
+                Step::Ends(Ok(()))
+            }
+        };
+        let harness = Harness::scripted(backend, step).await;
+        harness.close();
+        harness.enqueue_greeting().await;
+        harness.runner.tick().await;
+        harness.started(1).await;
+        assert_eq!(harness.free_slots::<Greeting>(), SLOTS_PER_KIND - 1);
+        match ending {
+            Ending::LosesItsClaim => harness.replace_claims().await,
+            Ending::CannotBeSettled => fail_job_writes(&harness.jobs.env, JobWrite::Delete).await,
+            Ending::Completes | Ending::Retries | Ending::DeadLetters | Ending::Panics => {}
+        }
+        harness.open(OPEN);
+        harness.runner.drain().await;
+
+        assert_eq!(
+            harness.free_slots::<Greeting>(),
+            SLOTS_PER_KIND,
+            "{ending:?}"
+        );
     }
 
     #[apply(backends)]
@@ -1184,13 +1290,24 @@ mod tests {
         assert_eq!(*harness.events(), [PERFORMED, "shut down"]);
     }
 
-    #[apply(backends)]
+    #[apply(backends_matrix)]
     #[tokio::test]
-    async fn a_poll_that_finds_no_work_opens_no_write_scope(#[case] backend: Backend) {
+    async fn a_poll_that_finds_no_work_or_no_free_slot_opens_no_write_scope(
+        backend: Backend,
+        #[values(true, false)] full: bool,
+    ) {
         let jobs = Fixture::new(backend).await;
         let greets = vec![Registration::new(Greeter::new(Step::Ends(Ok(()))))];
         let queue = Arc::clone(&jobs.queue);
         let runner = JobRunner::new(queue, mock_write_scope(), now, greets).expect("runner");
+        let greetings = &runner.kinds[&JobKind::of::<Greeting>()].slots;
+        let slots = u32::try_from(SLOTS_PER_KIND).expect("few slots");
+        let _taken = if full {
+            jobs.enqueue(vec![greeting()], now()).await;
+            Some(greetings.try_acquire_many(slots).expect("free slots"))
+        } else {
+            None
+        };
         // A claim in the mock scope's transaction would fail.
         assert!(runner.claim().await.expect("claim").is_empty());
     }
@@ -1386,9 +1503,9 @@ mod tests {
     }
 
     #[test]
-    fn jobs_run_four_at_once_within_a_deadline_shorter_than_the_lease() {
+    fn each_kind_runs_four_at_once_within_a_deadline_shorter_than_the_lease() {
         let seconds = |wait: Duration| wait.as_secs();
-        assert_eq!(CONCURRENCY, 4);
+        assert_eq!(SLOTS_PER_KIND, 4);
         assert_eq!(seconds(DEADLINE), 120);
         assert!(DEADLINE < LEASE);
     }

@@ -289,18 +289,20 @@ impl FeedJobPhase {
         }
     }
 
-    /// Selects this phase's jobs with a budget that buries none of them.
-    fn selection(self) -> Selection {
-        fn of<J: Job>() -> Selection {
+    /// Selects up to `limit` of this phase's jobs with a budget that buries none
+    /// of them.
+    fn selection(self, limit: usize) -> Selection {
+        fn of<J: Job>(limit: usize) -> Selection {
             Selection {
                 kind: JobKind::of::<J>(),
                 version: JobVersion::of::<J>(),
                 attempt_budget: JobAttempts::saturating(usize::MAX),
+                limit,
             }
         }
         match self {
-            Self::Regeneration => of::<FeedRegeneration>(),
-            Self::Publication => of::<FeedPublication>(),
+            Self::Regeneration => of::<FeedRegeneration>(limit),
+            Self::Publication => of::<FeedPublication>(limit),
         }
     }
 }
@@ -335,9 +337,9 @@ pub async fn seed_dead_letters(
                 jobs.enqueue_many(transaction, letters, due).await?;
                 let now = UtcInstant::now();
                 let lease = Duration::from_mins(5);
-                let selection = [phase.selection()];
+                let selection = [phase.selection(count)];
                 let claimed = runner
-                    .claim(transaction, &selection, count, lease, now)
+                    .claim(transaction, &selection, lease, now)
                     .await?
                     .jobs;
                 for (index, job) in claimed.iter().enumerate() {
@@ -393,9 +395,10 @@ pub async fn seed_expired_invitation_mail(
                     kind: JobKind::of::<InvitationMail>(),
                     version: JobVersion::of::<InvitationMail>(),
                     attempt_budget: JobAttempts::saturating(usize::MAX),
+                    limit: 1,
                 }];
                 let lease = Duration::from_mins(5);
-                let claimed = runner.claim(transaction, &selection, 1, lease, now).await?;
+                let claimed = runner.claim(transaction, &selection, lease, now).await?;
                 for job in &claimed.jobs {
                     // An unmarked rejection before the expiry keeps the Job retriable.
                     let failure = FailureClass::Rejected.diagnosed(&diagnostic);
@@ -2008,6 +2011,7 @@ mod dead_letter_tests {
             kind: JobKind::of::<InvitationMail>(),
             version: JobVersion::of::<InvitationMail>(),
             attempt_budget: JobAttempts::saturating(usize::MAX),
+            limit: 1,
         }];
         let claim = Arc::clone(&runner);
         let claimed =
@@ -2017,7 +2021,6 @@ mod dead_letter_tests {
                         .claim(
                             transaction,
                             &selection,
-                            1,
                             Duration::from_mins(5),
                             UtcInstant::now(),
                         )
