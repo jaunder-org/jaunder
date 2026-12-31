@@ -62,6 +62,24 @@ matching `JAUNDER_*` variables, which override the defaults. Upgrades, restarts
 and stop timeouts are yours to manage (see [Backup](#backup) for why stopping
 can take minutes).
 
+### Listening on a Unix socket
+
+Instead of a loopback port, `JAUNDER_BIND=unix:/run/jaunder/jaunder.sock` (or
+`--bind unix:…`) serves on a Unix domain socket, so several instances behind one
+proxy need no port bookkeeping. The path must be absolute and at most 107 bytes.
+Jaunder clears a stale socket left by a crash. It refuses to start if a live
+server answers on that path, or if the path is not a socket. On a graceful stop
+it removes the socket it created.
+
+Jaunder never changes the socket's mode or owner. Who may connect is decided by
+your service manager: the socket is created with the process umask and group (or
+the group of a setgid parent directory), and connecting needs write permission.
+For a proxy running as another user, put Jaunder and the proxy in a shared group
+and set `UMask=0007`, or keep the socket in a directory only that group can
+enter. Forwarding headers from a socket peer are ignored unless
+`JAUNDER_TRUSTED_PROXIES` includes `unix`
+([trusted reverse proxies](DESIGN.md#trusted-reverse-proxies)).
+
 ### PostgreSQL outside the stack
 
 To provision a database once, `jaunder create-pg-db` connects with a superuser,

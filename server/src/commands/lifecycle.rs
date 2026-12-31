@@ -1,7 +1,6 @@
 use std::{
     env::current_exe,
     fs, io,
-    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
     time::Duration,
@@ -22,7 +21,7 @@ use host::{
     theme_operations::ThemeOperationCoordinator,
 };
 use jiff::Timestamp;
-use tokio::{net::TcpListener, sync::oneshot::Receiver, task::JoinHandle};
+use tokio::{sync::oneshot::Receiver, task::JoinHandle};
 
 use super::support;
 use crate::backup::BackupRunner;
@@ -36,6 +35,7 @@ use crate::job_queue::{
     mail::{Courier, InvitationHandler, ResetRequestHandler, TokenMailHandler},
     media::MediaReclaimHandler,
 };
+use crate::listener::{self, BindAddress, ServeListener, SocketFile};
 use crate::maintenance::{self, DatabaseMaintenance};
 use crate::metrics::{self, SaturationSources};
 use crate::publisher::PublisherService;
@@ -287,12 +287,15 @@ async fn open_server_database(
 /// A bound listener and router ready to serve, plus the live background workers
 /// that must outlive the serve loop. Produced by [`prepare_server`].
 pub struct PreparedServer {
-    /// The bound TCP listener.
-    pub listener: TcpListener,
+    /// The bound listener.
+    pub listener: ServeListener,
     /// The fully wired application router.
     pub router: Router,
     workers: BackgroundWorkers,
     upload_manager: Arc<MediaManager>,
+    /// Removes a Unix socket file on drop, after admitted work drains and
+    /// before the runtime identity is withdrawn.
+    socket_file: Option<SocketFile>,
     /// Owns the OS-backed startup lock and removes the runtime-info file on drop.
     runtime_guard: RuntimeGuard,
     pub saturation_metrics: Option<PreparedSaturationMetrics>,
@@ -481,7 +484,7 @@ where
 
 fn prepare_runtime_identity(
     storage_path: &Path,
-    bind: SocketAddr,
+    bind: &BindAddress,
 ) -> anyhow::Result<(RuntimeGuard, u64)> {
     // Establish our own start-time up front (before opening the DB): if the
     // platform process table is unusable we cannot preserve live runtime-file
@@ -497,10 +500,7 @@ fn prepare_runtime_identity(
         ),
         StartupCheck::Stale | StartupCheck::Proceed => {}
     }
-    Ok((
-        startup_lock.reserve(SocketAddr::new(bind.ip(), 0), start_time)?,
-        start_time,
-    ))
+    Ok((startup_lock.reserve(bind, start_time)?, start_time))
 }
 
 fn publisher_service(
@@ -882,7 +882,7 @@ fn prepare_background_worker_setup_from_dependencies(
 /// worker fails to start, or the listener cannot bind.
 pub async fn prepare_server(
     storage: &StorageArgs,
-    bind: SocketAddr,
+    bind: &BindAddress,
     prod: bool,
     telemetry: &TelemetryConfig,
     otel_tracing_enabled: bool,
@@ -903,7 +903,7 @@ pub async fn prepare_server(
 
 async fn prepare_server_with_trusted_proxies(
     storage: &StorageArgs,
-    bind: SocketAddr,
+    bind: &BindAddress,
     prod: bool,
     telemetry: &TelemetryConfig,
     otel_tracing_enabled: bool,
@@ -991,21 +991,19 @@ async fn prepare_server_with_trusted_proxies(
         media,
     );
 
-    let listener = tokio::net::TcpListener::bind(bind).await?;
+    let bound = listener::bind(bind).await?;
     let workers = BackgroundWorkers::start(worker_setup).await?;
     let saturation_metrics = saturation_metrics.map(SaturationMetricsSetup::start);
 
-    // `local_addr` cannot fail on a just-bound listener; fall back to the
-    // requested `bind` rather than add a never-taken error branch.
-    let addr = listener.local_addr().unwrap_or(bind);
     // Update the live identity after binding, while the OS lock is held.
-    runtime_guard.update_address(addr, start_time);
+    runtime_guard.update_address(&bound.address, start_time);
 
     Ok(PreparedServer {
-        listener,
+        listener: bound.listener,
         router,
         workers,
         upload_manager,
+        socket_file: bound.socket_file,
         runtime_guard,
         saturation_metrics,
         backup,
@@ -1058,27 +1056,6 @@ async fn wait_for_ready_or_abort<T>(
     if tokio::time::timeout(timeout, ready).await.is_err() {
         abort_after_ready_timeout(command).await;
     }
-}
-
-/// Serves `router` on `listener`, draining in-flight requests when `shutdown`
-/// resolves, then returns. Runtime ownership remains with the caller so it can
-/// stop every background worker before releasing the storage-directory lock.
-///
-/// # Errors
-///
-/// Returns an error if the server exits with an error.
-async fn serve_with_shutdown(
-    listener: TcpListener,
-    router: axum::Router,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-) -> anyhow::Result<()> {
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await?;
-    Ok(())
 }
 
 /// Models the shutdown supervisor's signal policy without process-global handler
@@ -1237,7 +1214,7 @@ impl Drop for ShutdownSupervisor {
 /// with an error.
 pub async fn cmd_serve(
     storage: &StorageArgs,
-    bind: SocketAddr,
+    bind: &BindAddress,
     prod: bool,
     telemetry: &TelemetryConfig,
     otel_tracing_enabled: bool,
@@ -1258,7 +1235,7 @@ pub async fn cmd_serve(
 
 pub(crate) async fn cmd_serve_with_trusted_proxies(
     storage: &StorageArgs,
-    bind: SocketAddr,
+    bind: &BindAddress,
     prod: bool,
     telemetry: &TelemetryConfig,
     otel_tracing_enabled: bool,
@@ -1279,6 +1256,7 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
         router,
         workers,
         upload_manager,
+        socket_file,
         runtime_guard,
         saturation_metrics,
         backup,
@@ -1297,16 +1275,17 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
     #[cfg(unix)]
     let stop_uploads = Arc::clone(&upload_manager);
     #[cfg(unix)]
-    let mut serve_result = serve_with_shutdown(listener, router, async move {
-        let _ = shutdown_rx.await;
-        stop_uploads.stop_uploads();
-    })
-    .await;
+    let mut serve_result = listener
+        .serve(router, async move {
+            let _ = shutdown_rx.await;
+            stop_uploads.stop_uploads();
+        })
+        .await;
     #[cfg(not(unix))]
     let mut serve_result = {
         // No signal handling off unix (jaunder targets Linux/NixOS): serve until
         // the process is otherwise terminated.
-        serve_with_shutdown(listener, router, std::future::pending::<()>()).await
+        listener.serve(router, std::future::pending::<()>()).await
     };
     drain(
         workers,
@@ -1318,6 +1297,9 @@ pub(crate) async fn cmd_serve_with_trusted_proxies(
     .await;
     #[cfg(unix)]
     shutdown_supervisor.abort_and_join().await;
+    // The socket file goes first: discovery still names a live instance until
+    // the runtime identity is withdrawn and the storage lock released.
+    drop(socket_file);
     drop(runtime_guard);
     serve_result
 }
@@ -1330,8 +1312,10 @@ mod tests {
     use super::super::test_support::{assert_command_source, sqlite_storage_args};
     use super::*;
     use crate::media_ownership::LiveMediaReferenceOwnershipResolver;
+    use crate::test_support::{short_socket_dir, unix_client};
     use crate::websub::NoopWebSubClient;
     use common::mailer::test_utils::CapturingMailSender;
+    use reqwest::StatusCode;
     use rstest::*;
     use rstest_reuse::*;
     use storage::{
@@ -2190,8 +2174,8 @@ mod tests {
                 .expect("configure backup destination"),
         );
         let telemetry = test_telemetry(None);
-        let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
-        let prepared = prepare_server(&storage, bind, false, &telemetry, false, None)
+        let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind addr"));
+        let prepared = prepare_server(&storage, &bind, false, &telemetry, false, None)
             .await
             .expect("prepare server");
 
@@ -2220,8 +2204,8 @@ mod tests {
             .await
             .expect("invalid checkpoint fixture");
         let telemetry = test_telemetry(None);
-        let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
-        let error = prepare_server(&storage, bind, false, &telemetry, false, None)
+        let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind addr"));
+        let error = prepare_server(&storage, &bind, false, &telemetry, false, None)
             .await
             .err()
             .expect("unsupported refresh version must abort startup");
@@ -2272,8 +2256,8 @@ mod tests {
         .await
         .expect("stale Post fixture");
         let telemetry = test_telemetry(None);
-        let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
-        let prepared = prepare_server(&storage, bind, false, &telemetry, false, None)
+        let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind addr"));
+        let prepared = prepare_server(&storage, &bind, false, &telemetry, false, None)
             .await
             .expect("startup refresh");
         let rendered: String =
@@ -2307,9 +2291,9 @@ mod tests {
             "database must not exist before prepare_server"
         );
 
-        let bind: std::net::SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
+        let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind addr"));
         let telemetry = test_telemetry(None);
-        let prepared = prepare_server(&storage, bind, false, &telemetry, false, None)
+        let prepared = prepare_server(&storage, &bind, false, &telemetry, false, None)
             .await
             .expect("dev-mode prepare_server must auto-initialize");
 
@@ -2324,10 +2308,10 @@ mod tests {
         storage::open_database(&storage.db, &StorageRuntimeConfig::default())
             .await
             .expect("open db");
-        let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
+        let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind addr"));
 
         let telemetry = test_telemetry(Some("http://127.0.0.1:4318"));
-        let prepared = prepare_server(&storage, bind, false, &telemetry, false, None)
+        let prepared = prepare_server(&storage, &bind, false, &telemetry, false, None)
             .await
             .expect("prepare server");
 
@@ -2342,10 +2326,10 @@ mod tests {
         storage::open_database(&storage.db, &StorageRuntimeConfig::default())
             .await
             .expect("open db");
-        let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
+        let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind addr"));
 
         let telemetry = test_telemetry(None);
-        let prepared = prepare_server(&storage, bind, false, &telemetry, false, None)
+        let prepared = prepare_server(&storage, &bind, false, &telemetry, false, None)
             .await
             .expect("prepare server");
 
@@ -2369,10 +2353,10 @@ mod tests {
         )
         .expect("write stale temporary upload");
 
-        let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
+        let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind addr"));
         let runtime_path = temp.path().join("runtime.json");
         let telemetry = test_telemetry(None);
-        let prepared = prepare_server(&storage, bind, false, &telemetry, false, None)
+        let prepared = prepare_server(&storage, &bind, false, &telemetry, false, None)
             .await
             .expect("prepare server after temporary cleanup");
 
@@ -2386,10 +2370,10 @@ mod tests {
         let runtime: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&runtime_path).expect("runtime file"))
                 .expect("valid runtime file");
-        let addr = prepared
-            .listener
-            .local_addr()
-            .expect("bound listener address");
+        let ServeListener::Tcp(listener) = &prepared.listener else {
+            unreachable!("a TCP bind yields a TCP listener")
+        };
+        let addr = listener.local_addr().expect("bound listener address");
         assert_eq!(runtime["pid"], std::process::id());
         assert!(runtime["start_time"].as_u64().is_some());
         assert_eq!(runtime["port"], addr.port());
@@ -2412,9 +2396,9 @@ mod tests {
             .expect("create media directory");
         fs::write(&tmp_dir, b"not a directory").expect("block temporary cleanup");
 
-        let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
+        let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind addr"));
         let telemetry = test_telemetry(None);
-        let error = prepare_server(&storage, bind, false, &telemetry, false, None)
+        let error = prepare_server(&storage, &bind, false, &telemetry, false, None)
             .await
             .err()
             .expect("temporary cleanup failure must stop startup");
@@ -2452,9 +2436,9 @@ mod tests {
         .to_string();
         fs::write(&runtime_path, &live_identity).expect("write live canonical runtime file");
 
-        let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
+        let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind addr"));
         let telemetry = test_telemetry(None);
-        let error = prepare_server(&storage, bind, false, &telemetry, false, None)
+        let error = prepare_server(&storage, &bind, false, &telemetry, false, None)
             .await
             .err()
             .expect("a live canonical runtime identity must refuse startup");
@@ -2492,9 +2476,9 @@ mod tests {
         let runtime_path = temp.path().join("runtime.json");
         fs::create_dir(&runtime_path).expect("block canonical runtime reservation");
 
-        let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
+        let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind addr"));
         let telemetry = test_telemetry(None);
-        let error = prepare_server(&storage, bind, false, &telemetry, false, None)
+        let error = prepare_server(&storage, &bind, false, &telemetry, false, None)
             .await
             .err()
             .expect("a canonical reservation failure must stop startup");
@@ -2534,9 +2518,9 @@ mod tests {
         let stale_upload = tmp_dir.join("stale-upload");
         fs::write(&stale_upload, b"stale").expect("write stale upload");
         let _lock = StartupLockGuard::acquire(temp.path()).expect("hold startup lock");
-        let bind: SocketAddr = "127.0.0.1:0".parse().expect("bind addr");
+        let bind = BindAddress::Tcp("127.0.0.1:0".parse().expect("bind addr"));
         let telemetry = test_telemetry(None);
-        let err = prepare_server(&storage, bind, false, &telemetry, false, None)
+        let err = prepare_server(&storage, &bind, false, &telemetry, false, None)
             .await
             .err();
         assert!(
@@ -2626,69 +2610,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn live_axum_server_preserves_connect_info_for_trusted_proxy_context() {
-        async fn context(request: axum::extract::Request) -> String {
-            let peer = request
-                .extensions()
-                .get::<axum::extract::ConnectInfo<SocketAddr>>();
-            let address = request
-                .extensions()
-                .get::<crate::trusted_proxy::RequestAddress>();
-            matches!(
-                (peer, address),
-                (
-                    Some(axum::extract::ConnectInfo(peer)),
-                    Some(address),
-                ) if peer.ip().is_loopback()
-                    && peer.port() != 0
-                    && address.transport_peer == Some(*peer)
-                    && address.effective_client_ip == Some("203.0.113.10".parse().expect("IP"))
-                    && address.outcome == crate::trusted_proxy::ResolutionOutcome::Forwarded
-            )
-            .to_string()
-        }
-
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind listener");
-        let address = listener.local_addr().expect("listener address");
-        let trusted_proxies = crate::trusted_proxy::TrustedProxyConfig::new(["127.0.0.1"
-            .parse()
-            .expect("loopback CIDR")])
-        .expect("trusted proxy configuration");
-        let instance_id = "123e4567-e89b-12d3-a456-426614174000"
-            .parse()
-            .expect("instance ID");
-        let router = crate::create_router_with_trusted_proxies(
-            axum::Router::new().route("/", axum::routing::get(context)),
-            &instance_id,
-            false,
-            false,
-            trusted_proxies,
-        );
-        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(serve_with_shutdown(listener, router, async move {
-            let _ = shutdown_rx.await;
-        }));
-
-        let response = reqwest::Client::new()
-            .get(format!("http://{address}/"))
-            .header("x-forwarded-for", "203.0.113.10")
-            .send()
-            .await
-            .expect("request live server");
-        assert_eq!(response.status(), reqwest::StatusCode::OK);
-        assert_eq!(response.text().await.expect("context response"), "true");
-        shutdown_tx
-            .send(())
-            .expect("server must still wait for shutdown");
-        server
-            .await
-            .expect("server task")
-            .expect("graceful server completion");
-    }
-
     // The shutdown tests below raise a REAL signal to their own process. This is
     // safe only under `cargo nextest` (one process per test): installation is
     // synchronous, so the signal is delivered to this command's handler rather
@@ -2698,11 +2619,12 @@ mod tests {
     async fn assert_signal_removes_runtime_file(signal: nix::sys::signal::Signal) {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("runtime.json");
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let bound = listener::bind(&BindAddress::Tcp("127.0.0.1:0".parse().unwrap()))
+            .await
+            .unwrap();
         let guard = StartupLockGuard::acquire(dir.path())
             .expect("startup lock")
-            .reserve(addr, 0)
+            .reserve(&bound.address, 0)
             .expect("runtime reservation");
         assert!(path.exists(), "guard wrote the runtime file");
 
@@ -2710,20 +2632,16 @@ mod tests {
         // cannot beat handler installation.
         let (shutdown_rx, supervisor) = ShutdownSupervisor::install(guard.path().to_path_buf())
             .expect("install shutdown supervisor");
-        let handle = tokio::spawn(serve_with_shutdown(
-            listener,
-            axum::Router::new(),
-            async move {
-                let _ = shutdown_rx.await;
-            },
-        ));
+        let handle = tokio::spawn(bound.listener.serve(axum::Router::new(), async move {
+            let _ = shutdown_rx.await;
+        }));
 
         nix::sys::signal::raise(signal).unwrap();
 
         handle
             .await
             .unwrap()
-            .expect("serve_with_shutdown returns Ok on graceful shutdown");
+            .expect("serve returns Ok on graceful shutdown");
         supervisor.abort_and_join().await;
         assert!(
             path.exists(),
@@ -2733,17 +2651,19 @@ mod tests {
         assert!(!path.exists(), "runtime.json removed after {signal:?}");
     }
 
-    /// Runs `cmd_serve` on `storage` until it publishes a ready runtime identity,
-    /// sends it SIGTERM, and returns its completed result.
+    /// Runs `cmd_serve` on `storage` and `bind` until it publishes a ready
+    /// runtime identity, returning the running command.
     #[cfg(unix)]
-    async fn serve_until_sigterm(storage: StorageArgs) -> anyhow::Result<()> {
+    async fn serve_until_ready(
+        storage: StorageArgs,
+        bind: BindAddress,
+    ) -> JoinHandle<anyhow::Result<()>> {
         let runtime_path = runtime_file::canonical_runtime_path(&storage.storage_path);
         let telemetry = test_telemetry(Some("http://127.0.0.1:4317"));
-        let bind = "127.0.0.1:0".parse().expect("bind address");
         let mut command = tokio::spawn(async move {
             cmd_serve_with_trusted_proxies(
                 &storage,
-                bind,
+                &bind,
                 false,
                 &telemetry,
                 false,
@@ -2757,13 +2677,10 @@ mod tests {
             Duration::from_secs(5),
             async {
                 loop {
-                    let ready = fs::read(&runtime_path)
-                        .ok()
-                        .and_then(|contents| {
-                            serde_json::from_slice::<serde_json::Value>(&contents).ok()
-                        })
-                        .and_then(|runtime| runtime["port"].as_u64())
-                        .is_some_and(|port| port != 0);
+                    let ready = fs::read(&runtime_path).ok().is_some_and(|contents| {
+                        runtime_file::decode_runtime_record(&contents)
+                            .is_ok_and(|record| record.ready)
+                    });
                     if ready {
                         break;
                     }
@@ -2773,7 +2690,28 @@ mod tests {
             &mut command,
         )
         .await;
+        command
+    }
 
+    /// Runs `cmd_serve` on `storage` until it publishes a ready runtime identity,
+    /// sends it SIGTERM, and returns its completed result.
+    #[cfg(unix)]
+    async fn serve_until_sigterm(storage: StorageArgs) -> anyhow::Result<()> {
+        let runtime_path = runtime_file::canonical_runtime_path(&storage.storage_path);
+        let command = serve_until_ready(
+            storage,
+            BindAddress::Tcp("127.0.0.1:0".parse().expect("bind address")),
+        )
+        .await;
+        stop_with_sigterm(command, &runtime_path).await
+    }
+
+    /// Sends SIGTERM to a ready `cmd_serve` and returns its completed result.
+    #[cfg(unix)]
+    async fn stop_with_sigterm(
+        command: JoinHandle<anyhow::Result<()>>,
+        runtime_path: &Path,
+    ) -> anyhow::Result<()> {
         nix::sys::signal::raise(nix::sys::signal::Signal::SIGTERM).expect("send SIGTERM");
 
         // On timeout the panic drops the test runtime, which cancels the task.
@@ -2826,6 +2764,40 @@ mod tests {
         serve_until_sigterm(storage)
             .await
             .expect("cmd_serve must gracefully shut down");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cmd_serve_serves_on_a_unix_socket_and_removes_it_on_graceful_stop() {
+        let temp = TempDir::new().expect("temp dir");
+        let storage = sqlite_storage_args(&temp);
+        storage::open_database(&storage.db, &StorageRuntimeConfig::default())
+            .await
+            .expect("initialize test database");
+        let socket_dir = short_socket_dir().expect("short socket directory");
+        let socket = socket_dir.path().join("j.sock");
+        let runtime_path = runtime_file::canonical_runtime_path(&storage.storage_path);
+
+        let command = serve_until_ready(storage, BindAddress::Unix(socket.clone())).await;
+        let runtime: serde_json::Value =
+            serde_json::from_slice(&fs::read(&runtime_path).expect("runtime identity"))
+                .expect("runtime JSON");
+        assert_eq!(runtime["socket"], socket.to_str().expect("UTF-8 socket"));
+        let response = unix_client(&socket)
+            .expect("Unix socket client")
+            .get("http://localhost/")
+            .send()
+            .await
+            .expect("request over the Unix socket");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        stop_with_sigterm(command, &runtime_path)
+            .await
+            .expect("cmd_serve must gracefully shut down");
+        assert!(
+            fs::symlink_metadata(&socket).is_err(),
+            "graceful stop removes the socket it bound"
+        );
     }
 
     #[cfg(unix)]

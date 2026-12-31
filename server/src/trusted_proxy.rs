@@ -1,29 +1,81 @@
 //! Trusted-proxy client-IP policy.
 //!
-//! `axum-client-addr` owns CIDR matching and trusted right-to-left resolution.
-//! This module projects only enough of each supported header into canonical IP
-//! chains to reject disagreement and bound work before delegating resolution.
+//! `axum-client-addr` owns CIDR parsing and membership. This module projects
+//! each supported header into a canonical IP chain, rejects disagreement,
+//! bounds work, and walks the agreed chain from the Transport Peer toward the
+//! first untrusted hop. Jaunder owns that walk because a Unix-socket peer has no
+//! IP to start the dependency's resolver from
+//! (`docs/adr/drafts/unix-socket-listener-and-transport-peer-trust.md`).
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    str::FromStr,
+};
 
 use axum::{
     Router,
-    extract::{ConnectInfo, Request, State},
+    extract::{ConnectInfo, Request, State, connect_info::Connected},
     http::{HeaderMap, HeaderName},
     middleware::Next,
     response::Response,
+    serve::IncomingStream,
 };
-use axum_client_addr::{ChainHeader, ClientIpConfig, ClientIpSource, IpCidr};
+use axum_client_addr::{ClientIpConfig, IpCidr};
+use tokio::net::{TcpListener, UnixListener};
 
 const MAX_CHAIN_HOPS: usize = 32;
 const FORWARDED: HeaderName = HeaderName::from_static("forwarded");
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
-/// An immutable set of proxy networks trusted to supply forwarding evidence.
+/// The direct socket endpoint of a request: the root of forwarding trust.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransportPeer {
+    /// A TCP peer and its address.
+    Tcp(SocketAddr),
+    /// A process connected through the Unix-domain listener. It has no IP, so
+    /// it is never itself an Effective Client IP.
+    Unix,
+}
+
+impl Connected<IncomingStream<'_, TcpListener>> for TransportPeer {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        Self::Tcp(*stream.remote_addr())
+    }
+}
+
+impl Connected<IncomingStream<'_, UnixListener>> for TransportPeer {
+    fn connect_info(_stream: IncomingStream<'_, UnixListener>) -> Self {
+        Self::Unix
+    }
+}
+
+/// One configured trust member.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrustedProxy {
+    /// A proxy address or network, trusted as a TCP peer or as a chain hop.
+    Network(IpCidr),
+    /// Every peer of the Unix-domain listener.
+    UnixPeers,
+}
+
+impl FromStr for TrustedProxy {
+    type Err = <IpCidr as FromStr>::Err;
+
+    /// Parses the literal `unix` as [`TrustedProxy::UnixPeers`], and anything
+    /// else as an IP address or CIDR.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value == "unix" {
+            return Ok(Self::UnixPeers);
+        }
+        value.parse().map(Self::Network)
+    }
+}
+
+/// An immutable trust set for peers allowed to supply forwarding evidence.
 #[derive(Clone, Debug)]
 pub struct TrustedProxyConfig {
-    forwarded_resolver: ClientIpConfig,
-    x_forwarded_for_resolver: ClientIpConfig,
+    networks: ClientIpConfig,
+    unix_peers: bool,
 }
 
 impl TrustedProxyConfig {
@@ -31,12 +83,12 @@ impl TrustedProxyConfig {
     #[must_use]
     pub fn empty() -> Self {
         Self {
-            forwarded_resolver: ClientIpConfig::builder().trust_no_proxy(),
-            x_forwarded_for_resolver: ClientIpConfig::builder().trust_no_proxy(),
+            networks: ClientIpConfig::builder().trust_no_proxy(),
+            unix_peers: false,
         }
     }
 
-    /// Construct a configuration from the trusted proxy network set.
+    /// Construct a configuration from the trusted members.
     ///
     /// An empty set trusts no peer, so forwarding headers remain inert.
     ///
@@ -44,11 +96,20 @@ impl TrustedProxyConfig {
     ///
     /// Returns an error when the dependency cannot construct an unambiguous
     /// trusted-proxy rule set from the supplied networks.
-    pub fn new(proxies: impl IntoIterator<Item = IpCidr>) -> Result<Self, TrustedProxyConfigError> {
-        let proxies = proxies.into_iter().collect::<Vec<_>>();
+    pub fn new(
+        members: impl IntoIterator<Item = TrustedProxy>,
+    ) -> Result<Self, TrustedProxyConfigError> {
+        let mut unix_peers = false;
+        let mut networks = ClientIpConfig::builder().trusted_proxies();
+        for member in members {
+            match member {
+                TrustedProxy::Network(cidr) => networks = networks.proxy(cidr),
+                TrustedProxy::UnixPeers => unix_peers = true,
+            }
+        }
         Ok(Self {
-            forwarded_resolver: resolver_for(&proxies, FORWARDED)?,
-            x_forwarded_for_resolver: resolver_for(&proxies, X_FORWARDED_FOR)?,
+            networks: networks.build()?,
+            unix_peers,
         })
     }
 
@@ -57,7 +118,7 @@ impl TrustedProxyConfig {
     pub fn resolve(
         &self,
         headers: &HeaderMap,
-        transport_peer: Option<SocketAddr>,
+        transport_peer: Option<TransportPeer>,
     ) -> RequestAddress {
         let Some(transport_peer) = transport_peer else {
             return RequestAddress {
@@ -66,48 +127,58 @@ impl TrustedProxyConfig {
                 outcome: ResolutionOutcome::TransportUnavailable,
             };
         };
-        let peer_ip = canonical_ip(transport_peer.ip());
-        if !self.x_forwarded_for_resolver.is_trusted_proxy(peer_ip) {
-            return RequestAddress::socket(transport_peer, peer_ip);
-        }
-
-        let forwarded = canonical_chain(headers, &FORWARDED, HeaderFamily::Forwarded);
-        let x_forwarded_for =
-            canonical_chain(headers, &X_FORWARDED_FOR, HeaderFamily::XForwardedFor);
-        // Matching `Forwarded` first is safe after agreement: both chains then
-        // name the same hops, and the dependency still performs trust traversal.
-        let selected_resolver = if matches!(&forwarded, Ok(Some(_))) {
-            &self.forwarded_resolver
-        } else {
-            &self.x_forwarded_for_resolver
+        let peer_ip = match transport_peer {
+            TransportPeer::Tcp(address) => Some(canonical_ip(address.ip())),
+            TransportPeer::Unix => None,
         };
-        let outcome = match (forwarded, x_forwarded_for) {
-            (Err(ChainError::OverLimit), _) | (_, Err(ChainError::OverLimit)) => {
-                ResolutionOutcome::OverLimit
-            }
-            (Err(ChainError::Malformed), _) | (_, Err(ChainError::Malformed)) => {
-                ResolutionOutcome::Malformed
-            }
-            (Ok(Some(left)), Ok(Some(right))) if left != right => ResolutionOutcome::Conflict,
-            (Ok(Some(_) | None), Ok(Some(_))) | (Ok(Some(_)), Ok(None)) => {
-                let client_ip = selected_resolver.resolve_client_ip(headers, peer_ip);
-                if matches!(client_ip.source(), ClientIpSource::ChainHeader(_)) {
+        let trusted = peer_ip.map_or(self.unix_peers, |ip| self.networks.is_trusted_proxy(ip));
+        let outcome = if trusted {
+            match self.forwarded_outcome(headers) {
+                Ok(client_ip) => {
                     return RequestAddress {
                         transport_peer: Some(transport_peer),
-                        effective_client_ip: Some(client_ip.ip()),
+                        effective_client_ip: Some(client_ip),
                         outcome: ResolutionOutcome::Forwarded,
                     };
                 }
-                ResolutionOutcome::Socket
+                Err(outcome) => outcome,
             }
-            (Ok(None), Ok(None)) => ResolutionOutcome::Socket,
+        } else {
+            ResolutionOutcome::Socket
         };
-
         RequestAddress {
             transport_peer: Some(transport_peer),
-            effective_client_ip: Some(peer_ip),
+            effective_client_ip: peer_ip,
             outcome,
         }
+    }
+
+    /// The forwarded client of a request from a trusted peer, or why the
+    /// peer's own address stays effective.
+    fn forwarded_outcome(&self, headers: &HeaderMap) -> Result<IpAddr, ResolutionOutcome> {
+        let forwarded = canonical_chain(headers, &FORWARDED, HeaderFamily::Forwarded);
+        let x_forwarded_for =
+            canonical_chain(headers, &X_FORWARDED_FOR, HeaderFamily::XForwardedFor);
+        let chain = match (forwarded, x_forwarded_for) {
+            (Err(ChainError::OverLimit), _) | (_, Err(ChainError::OverLimit)) => {
+                return Err(ResolutionOutcome::OverLimit);
+            }
+            (Err(ChainError::Malformed), _) | (_, Err(ChainError::Malformed)) => {
+                return Err(ResolutionOutcome::Malformed);
+            }
+            (Ok(Some(left)), Ok(Some(right))) if left != right => {
+                return Err(ResolutionOutcome::Conflict);
+            }
+            (Ok(Some(chain)), _) | (Ok(None), Ok(Some(chain))) => chain,
+            (Ok(None), Ok(None)) => return Err(ResolutionOutcome::Socket),
+        };
+        // The rightmost hop is the one the trusted peer itself observed; keep
+        // walking left only while each reporting hop is trusted too.
+        chain
+            .into_iter()
+            .rev()
+            .find(|hop| !self.networks.is_trusted_proxy(*hop))
+            .ok_or(ResolutionOutcome::Socket)
     }
 }
 
@@ -115,21 +186,6 @@ impl Default for TrustedProxyConfig {
     fn default() -> Self {
         Self::empty()
     }
-}
-
-fn resolver_for(
-    proxies: &[IpCidr],
-    header: HeaderName,
-) -> Result<ClientIpConfig, axum_client_addr::ClientIpConfigBuildError> {
-    proxies
-        .iter()
-        .copied()
-        .fold(
-            ClientIpConfig::builder().trusted_proxies(),
-            axum_client_addr::TrustedProxiesBuilder::proxy,
-        )
-        .chain_header_order([ChainHeader::new(header)])
-        .build()
 }
 
 /// Why a trusted-proxy configuration could not be constructed.
@@ -144,21 +200,12 @@ pub enum TrustedProxyConfigError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RequestAddress {
     /// The unchanged direct socket endpoint.
-    pub transport_peer: Option<SocketAddr>,
-    /// The derived IP-only client attribution, if a Transport Peer was available.
+    pub transport_peer: Option<TransportPeer>,
+    /// The derived IP-only client attribution: a trusted forwarded hop, else
+    /// the TCP peer's IP. A Unix peer without forwarded evidence has none.
     pub effective_client_ip: Option<IpAddr>,
     /// The bounded reason that selected the effective address.
     pub outcome: ResolutionOutcome,
-}
-
-impl RequestAddress {
-    const fn socket(transport_peer: SocketAddr, effective_client_ip: IpAddr) -> Self {
-        Self {
-            transport_peer: Some(transport_peer),
-            effective_client_ip: Some(effective_client_ip),
-            outcome: ResolutionOutcome::Socket,
-        }
-    }
 }
 
 /// A bounded trusted-proxy resolution result suitable for telemetry.
@@ -202,7 +249,7 @@ async fn resolve_request_address(
 ) -> Response {
     let transport_peer = request
         .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
+        .get::<ConnectInfo<TransportPeer>>()
         .map(|ConnectInfo(peer)| *peer);
     let address = config.resolve(request.headers(), transport_peer);
     request.extensions_mut().insert(address);
@@ -398,19 +445,17 @@ mod tests {
         http::{HeaderMap, StatusCode},
         routing::get,
     };
-    use axum_client_addr::IpCidr;
     use rstest::rstest;
     use tower::ServiceExt;
 
-    use super::{RequestAddress, ResolutionOutcome, TrustedProxyConfig};
+    use super::{RequestAddress, ResolutionOutcome, TransportPeer, TrustedProxyConfig};
 
     fn config(proxies: &[&str]) -> TrustedProxyConfig {
-        TrustedProxyConfig::new(proxies.iter().map(|proxy| proxy.parse::<IpCidr>().unwrap()))
-            .unwrap()
+        TrustedProxyConfig::new(proxies.iter().map(|proxy| proxy.parse().unwrap())).unwrap()
     }
 
-    fn peer(value: &str) -> SocketAddr {
-        value.parse().unwrap()
+    fn peer(value: &str) -> TransportPeer {
+        TransportPeer::Tcp(value.parse::<SocketAddr>().unwrap())
     }
 
     fn headers(values: &[(&str, &str)]) -> HeaderMap {
@@ -753,11 +798,11 @@ mod tests {
     #[tokio::test]
     async fn middleware_preserves_transport_peer_and_inserts_request_address() {
         async fn context(request: Request) -> String {
-            let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+            let transport = request.extensions().get::<ConnectInfo<TransportPeer>>();
             let address = request.extensions().get::<RequestAddress>();
-            (peer.is_some_and(|ConnectInfo(peer)| *peer == "10.0.0.2:443".parse().unwrap())
+            (transport.is_some_and(|ConnectInfo(transport)| *transport == peer("10.0.0.2:443"))
                 && address.is_some_and(|address| {
-                    address.transport_peer == Some("10.0.0.2:443".parse().unwrap())
+                    address.transport_peer == Some(peer("10.0.0.2:443"))
                         && address.effective_client_ip == Some("203.0.113.10".parse().unwrap())
                 }))
             .to_string()
@@ -784,6 +829,66 @@ mod tests {
                 .expect("context response"),
             "true"
         );
+    }
+
+    fn unix_address(config: &TrustedProxyConfig, values: &[(&str, &str)]) -> RequestAddress {
+        config.resolve(&headers(values), Some(TransportPeer::Unix))
+    }
+
+    #[test]
+    fn untrusted_unix_peer_ignores_forwarding_headers_and_has_no_client_ip() {
+        let resolved = unix_address(
+            &config(&["10.0.0.0/24"]),
+            &[("x-forwarded-for", "203.0.113.10")],
+        );
+        assert_eq!(resolved.transport_peer, Some(TransportPeer::Unix));
+        assert_eq!(resolved.effective_client_ip, None);
+        assert_eq!(resolved.outcome, ResolutionOutcome::Socket);
+    }
+
+    #[test]
+    fn trusted_unix_peer_walks_the_chain_past_trusted_hops() {
+        let resolved = unix_address(
+            &config(&["unix", "198.51.100.0/24"]),
+            &[("x-forwarded-for", "203.0.113.10, 198.51.100.7")],
+        );
+        assert_eq!(resolved.transport_peer, Some(TransportPeer::Unix));
+        assert_eq!(
+            resolved.effective_client_ip,
+            Some("203.0.113.10".parse().unwrap())
+        );
+        assert_eq!(resolved.outcome, ResolutionOutcome::Forwarded);
+    }
+
+    #[rstest]
+    #[case(&[], ResolutionOutcome::Socket)]
+    #[case(&[("x-forwarded-for", "198.51.100.7")], ResolutionOutcome::Socket)]
+    #[case(&[("x-forwarded-for", "unknown")], ResolutionOutcome::Malformed)]
+    #[case(
+        &[("forwarded", "for=203.0.113.10"), ("x-forwarded-for", "203.0.113.11")],
+        ResolutionOutcome::Conflict
+    )]
+    fn trusted_unix_peer_without_usable_chain_has_no_client_ip(
+        #[case] values: &[(&str, &str)],
+        #[case] outcome: ResolutionOutcome,
+    ) {
+        let resolved = unix_address(&config(&["unix", "198.51.100.0/24"]), values);
+        assert_eq!(resolved.effective_client_ip, None);
+        assert_eq!(resolved.outcome, outcome);
+    }
+
+    #[test]
+    fn unix_trust_alone_leaves_tcp_peers_untrusted() {
+        let resolved = address(
+            &config(&["unix"]),
+            &[("x-forwarded-for", "203.0.113.10")],
+            Some("127.0.0.1:443"),
+        );
+        assert_eq!(
+            resolved.effective_client_ip,
+            Some("127.0.0.1".parse().unwrap())
+        );
+        assert_eq!(resolved.outcome, ResolutionOutcome::Socket);
     }
 
     #[test]

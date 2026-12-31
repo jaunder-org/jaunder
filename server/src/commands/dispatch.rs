@@ -35,7 +35,7 @@ pub(crate) fn resolve_trusted_proxies(
         .iter()
         .any(|entry| matches!(entry, TrustedProxyEntry::Empty));
     if empty && entries.len() != 1 {
-        anyhow::bail!("trusted proxy addresses and CIDRs must not contain empty members");
+        anyhow::bail!("trusted proxy members must not be empty");
     }
     let proxies = entries.into_iter().filter_map(|entry| match entry {
         TrustedProxyEntry::Empty => None,
@@ -272,7 +272,7 @@ impl Commands {
                 trusted_proxies,
             } => lifecycle::cmd_serve_with_trusted_proxies(
                 &storage,
-                bind,
+                &bind,
                 environment.is_prod(),
                 telemetry,
                 otel_tracing_enabled,

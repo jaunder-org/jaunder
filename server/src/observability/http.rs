@@ -138,6 +138,8 @@ mod tests {
     use tracing_subscriber::layer::{Context as LayerContext, Layer};
     use tracing_subscriber::prelude::*;
 
+    use crate::trusted_proxy::{RequestAddress, ResolutionOutcome, TransportPeer};
+
     #[test]
     fn header_extractor_reads_known_headers() {
         let mut headers = HeaderMap::new();
@@ -258,13 +260,11 @@ mod tests {
             .header("x-forwarded-for", "203.0.113.10")
             .body(Body::empty())
             .expect("failed to build request");
-        request
-            .extensions_mut()
-            .insert(crate::trusted_proxy::RequestAddress {
-                transport_peer: Some("10.0.0.2:443".parse().expect("peer")),
-                effective_client_ip: Some("203.0.113.10".parse().expect("client IP")),
-                outcome: crate::trusted_proxy::ResolutionOutcome::Forwarded,
-            });
+        request.extensions_mut().insert(RequestAddress {
+            transport_peer: Some(TransportPeer::Tcp("10.0.0.2:443".parse().expect("peer"))),
+            effective_client_ip: Some("203.0.113.10".parse().expect("client IP")),
+            outcome: ResolutionOutcome::Forwarded,
+        });
 
         tracing::subscriber::with_default(subscriber, || {
             drop(make_request_span(&request));

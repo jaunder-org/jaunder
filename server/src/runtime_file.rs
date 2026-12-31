@@ -2,7 +2,11 @@
 //! the bound address so an ephemeral (`--bind …:0`) server is discoverable by an
 //! out-of-process caller (the elisp test harness). See ADR-0035.
 //!
-//! Contents: `{ "ip": <ip>, "port": <port>, "pid": <pid>, "start_time": <platform token> }`.
+//! Contents: `{ "ip": <ip>, "port": <port>, "pid": <pid>, "start_time": <platform token> }`
+//! for TCP, whose pre-bind reservation has port zero. A Unix-socket serve writes
+//! `{ "socket": <absolute path>, "pid", "start_time" }` once bound, with a null
+//! `socket` before; either way the listener field is the readiness signal
+//! (`docs/adr/drafts/unix-socket-listener-and-transport-peer-trust.md`).
 //! The JSON file is the out-of-process discovery contract. The adjacent OS-backed
 //! `.lock` file is the startup mutex: its kernel lock, not its on-disk existence,
 //! determines whether another live instance owns the storage directory. We still
@@ -11,22 +15,39 @@
 
 use anyhow::{Context, Result};
 use host::error;
+use serde_json::json;
 use std::fs::{self, File, OpenOptions};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-/// Serializes `{ "ip", "port", "pid", "start_time" }` and writes it to `path`
-/// atomically: write a sibling `.tmp`, then rename (atomic on the same filesystem)
-/// so a reader never observes a half-written file. `start_time` is the writer's
-/// platform-specific process creation token, read by the caller so a failure
-/// hard-fails startup.
-fn write_atomic(path: &Path, addr: SocketAddr, start_time: u64) -> std::io::Result<()> {
-    let body = serde_json::json!({
-        "ip": addr.ip().to_string(),
-        "port": addr.port(),
-        "pid": std::process::id(),
-        "start_time": start_time,
-    })
+use crate::listener::BindAddress;
+
+/// Serializes the listener fields plus `pid` and `start_time` and writes them to
+/// `path` atomically: write a sibling `.tmp`, then rename (atomic on the same
+/// filesystem) so a reader never observes a half-written file. Until `bound`,
+/// the listener fields say "not ready": TCP port zero, or a null Unix `socket`.
+/// `start_time` is the writer's platform-specific process creation token, read
+/// by the caller so a failure hard-fails startup.
+fn write_atomic(
+    path: &Path,
+    address: &BindAddress,
+    bound: bool,
+    start_time: u64,
+) -> std::io::Result<()> {
+    let pid = std::process::id();
+    let body = match address {
+        BindAddress::Tcp(addr) => json!({
+            "ip": addr.ip().to_string(),
+            "port": if bound { addr.port() } else { 0 },
+            "pid": pid,
+            "start_time": start_time,
+        }),
+        // The path came from a UTF-8 bind setting, so the lossy form is exact.
+        BindAddress::Unix(socket) => json!({
+            "socket": bound.then(|| socket.to_string_lossy()),
+            "pid": pid,
+            "start_time": start_time,
+        }),
+    }
     .to_string();
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, body)?;
@@ -73,7 +94,8 @@ pub(crate) struct RuntimeProcessIdentity {
 #[cfg(any(target_os = "linux", test))]
 pub(crate) struct RuntimeRecord {
     pub(crate) process: RuntimeProcessIdentity,
-    pub(crate) port: u16,
+    /// The listener is bound: a nonzero TCP port, or a Unix `socket` path.
+    pub(crate) ready: bool,
 }
 
 fn decode_process_identity(value: &serde_json::Value) -> Result<RuntimeProcessIdentity> {
@@ -97,6 +119,17 @@ fn decode_runtime_process_identity(contents: &[u8]) -> Result<RuntimeProcessIden
 pub(crate) fn decode_runtime_record(contents: &[u8]) -> Result<RuntimeRecord> {
     let value: serde_json::Value = serde_json::from_slice(contents)?;
     let process = decode_process_identity(&value)?;
+    // A Unix-socket record has no TCP fields; its `socket` is null until bound.
+    if let Some(socket) = value.get("socket") {
+        let ready = !socket.is_null();
+        if ready {
+            socket
+                .as_str()
+                .filter(|socket| socket.starts_with('/'))
+                .ok_or_else(|| anyhow::anyhow!("invalid socket"))?;
+        }
+        return Ok(RuntimeRecord { process, ready });
+    }
     let port = value["port"]
         .as_u64()
         .and_then(|port| u16::try_from(port).ok())
@@ -105,7 +138,10 @@ pub(crate) fn decode_runtime_record(contents: &[u8]) -> Result<RuntimeRecord> {
         .as_str()
         .and_then(|ip| ip.parse::<std::net::IpAddr>().ok())
         .ok_or_else(|| anyhow::anyhow!("invalid ip"))?;
-    Ok(RuntimeRecord { process, port })
+    Ok(RuntimeRecord {
+        process,
+        ready: port != 0,
+    })
 }
 
 /// Outcome of the start-up mutex check.
@@ -240,7 +276,7 @@ impl StartupLockGuard {
     /// # Errors
     ///
     /// Returns an error if the runtime file cannot be reserved.
-    pub fn reserve(self, addr: SocketAddr, start_time: u64) -> Result<RuntimeGuard> {
+    pub fn reserve(self, addr: &BindAddress, start_time: u64) -> Result<RuntimeGuard> {
         let Self { runtime_path, file } = self;
         let runtime_file = RuntimeFileGuard::reserve(runtime_path, addr, start_time)?;
         Ok(RuntimeGuard {
@@ -261,7 +297,7 @@ pub struct RuntimeGuard {
 impl RuntimeGuard {
     /// Updates the canonical reservation with the bound listener address.
     /// Address publication is best-effort after the live identity exists.
-    pub fn update_address(&self, addr: SocketAddr, start_time: u64) {
+    pub fn update_address(&self, addr: &BindAddress, start_time: u64) {
         self.runtime_file.update(addr, start_time);
     }
 
@@ -288,8 +324,8 @@ impl RuntimeFileGuard {
     /// Writes the initial canonical runtime reservation. Failure is fatal because
     /// startup cleanup must not run unless another process can observe this live
     /// identity.
-    fn reserve(path: PathBuf, addr: SocketAddr, start_time: u64) -> Result<Self> {
-        write_atomic(&path, addr, start_time).with_context(|| {
+    fn reserve(path: PathBuf, addr: &BindAddress, start_time: u64) -> Result<Self> {
+        write_atomic(&path, addr, false, start_time).with_context(|| {
             format!("cannot publish live runtime reservation {}", path.display())
         })?;
         Ok(Self { path })
@@ -298,8 +334,8 @@ impl RuntimeFileGuard {
     /// Replaces the reservation's provisional address after listener binding.
     /// The existing live reservation remains valid if the atomic replacement
     /// fails, so preserve best-effort address publication.
-    fn update(&self, addr: SocketAddr, start_time: u64) {
-        if let Err(error) = write_atomic(&self.path, addr, start_time) {
+    fn update(&self, addr: &BindAddress, start_time: u64) {
+        if let Err(error) = write_atomic(&self.path, addr, true, start_time) {
             error::report_swallowed(
                 host::error::ErrorKind::Internal,
                 host::error::ErrorClass::Transient,
@@ -333,6 +369,7 @@ mod tests {
     fn addr() -> SocketAddr {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 34567)
     }
+
     #[test]
     fn runtime_record_decoder_validates_the_complete_schema() {
         let record =
@@ -345,7 +382,7 @@ mod tests {
                 start_time: 101
             }
         );
-        assert_eq!(record.port, 3000);
+        assert!(record.ready);
 
         for (contents, category) in [
             (
@@ -364,6 +401,7 @@ mod tests {
                 r#"{"ip":"not-an-address","port":3000,"pid":41,"start_time":101}"#,
                 "invalid ip",
             ),
+            (r#"{"pid":41,"start_time":101}"#, "invalid port"),
         ] {
             let error = decode_runtime_record(contents.as_bytes())
                 .err()
@@ -462,7 +500,7 @@ mod tests {
         let lock = StartupLockGuard::acquire(dir.path()).expect("startup lock");
 
         let error = lock
-            .reserve(addr(), own_start_time())
+            .reserve(&BindAddress::Tcp(addr()), own_start_time())
             .err()
             .expect("a directory cannot receive a runtime reservation");
 
@@ -493,7 +531,7 @@ mod tests {
         let runtime_path = canonical_runtime_path(dir.path());
         let lock = StartupLockGuard::acquire(dir.path()).expect("startup lock");
         let guard = lock
-            .reserve(SocketAddr::new(addr().ip(), 0), own_start_time())
+            .reserve(&BindAddress::Tcp(addr()), own_start_time())
             .expect("reservation");
         let reservation: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&runtime_path).expect("reservation file"))
@@ -563,11 +601,11 @@ mod tests {
         let start_time = own_start_time();
         let guard = StartupLockGuard::acquire(dir.path())
             .expect("startup lock")
-            .reserve(SocketAddr::new(addr().ip(), 0), start_time)
+            .reserve(&BindAddress::Tcp(addr()), start_time)
             .expect("initial reservation");
         let bound = SocketAddr::new(addr().ip(), 45678);
 
-        guard.update_address(bound, start_time);
+        guard.update_address(&BindAddress::Tcp(bound), start_time);
 
         let runtime: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(runtime_path).expect("runtime file"))
@@ -580,14 +618,14 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("runtime.json");
         let start_time = own_start_time();
-        let guard = RuntimeFileGuard::reserve(path.clone(), addr(), start_time)
+        let guard = RuntimeFileGuard::reserve(path.clone(), &BindAddress::Tcp(addr()), start_time)
             .expect("initial live reservation");
         let original = fs::read(&path).expect("read initial live reservation");
         let tmp_path = path.with_extension("tmp");
         fs::create_dir(&tmp_path).expect("block atomic replacement write");
         let replacement_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 45678);
 
-        let ((), trace) = capture(|| guard.update(replacement_addr, start_time));
+        let ((), trace) = capture(|| guard.update(&BindAddress::Tcp(replacement_addr), start_time));
 
         assert_one_report(&trace, "server.runtime_file.write");
         assert_eq!(
@@ -653,13 +691,62 @@ mod tests {
     fn writes_pid_and_start_time_json() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("runtime.json");
-        let _guard = RuntimeFileGuard::reserve(path.clone(), addr(), 4242).unwrap();
-        let v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let guard =
+            RuntimeFileGuard::reserve(path.clone(), &BindAddress::Tcp(addr()), 4242).unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+        };
+        let v = read();
         assert_eq!(v["ip"], "127.0.0.1");
-        assert_eq!(v["port"], 34567);
+        assert_eq!(v["port"], 0, "the reservation is not ready");
         assert_eq!(v["pid"], std::process::id());
         assert_eq!(v["start_time"], 4242);
+        guard.update(&BindAddress::Tcp(addr()), 4242);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!(
+                r#"{{"ip":"127.0.0.1","pid":{},"port":34567,"start_time":4242}}"#,
+                std::process::id()
+            ),
+            "the TCP record keeps its established bytes"
+        );
+    }
+
+    #[test]
+    fn unix_runtime_identity_publishes_the_socket_once_bound() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("runtime.json");
+        let socket = BindAddress::Unix("/run/jaunder/jaunder.sock".into());
+        let guard = RuntimeFileGuard::reserve(path.clone(), &socket, 4242).unwrap();
+        let read = || fs::read(&path).unwrap();
+
+        let reserved = decode_runtime_record(&read()).expect("unix reservation");
+        assert!(!reserved.ready, "a reservation names no socket");
+        let v: serde_json::Value = serde_json::from_slice(&read()).unwrap();
+        assert_eq!(
+            v,
+            json!({"socket": null, "pid": std::process::id(), "start_time": 4242})
+        );
+
+        guard.update(&socket, 4242);
+        let v: serde_json::Value = serde_json::from_slice(&read()).unwrap();
+        assert_eq!(v["socket"], "/run/jaunder/jaunder.sock");
+        assert!(
+            decode_runtime_record(&read())
+                .expect("bound unix identity")
+                .ready
+        );
+    }
+
+    #[test]
+    fn unix_runtime_record_rejects_an_unusable_socket() {
+        for socket in ["7", r#""relative.sock""#] {
+            let contents = format!(r#"{{"socket":{socket},"pid":41,"start_time":101}}"#);
+            let error = decode_runtime_record(contents.as_bytes())
+                .err()
+                .expect("invalid socket");
+            assert!(error.to_string().contains("invalid socket"), "{error:#}");
+        }
     }
 
     fn own_start_time() -> u64 {

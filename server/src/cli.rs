@@ -1,10 +1,9 @@
 use std::fmt;
 use std::num::{NonZeroU64, ParseIntError};
 
+use std::path::PathBuf;
 use std::str::FromStr;
-use std::{net::SocketAddr, path::PathBuf};
 
-use axum_client_addr::IpCidr;
 use clap::{
     Args, CommandFactory, FromArgMatches, Parser, Subcommand,
     error::ErrorKind,
@@ -25,6 +24,9 @@ use common::username::Username;
 use host::config_key::SiteConfigKey;
 use host::password::Password;
 use storage::{DbConnectOptions, job_queue::JobKind};
+
+use crate::listener::BindAddress;
+use crate::trusted_proxy::TrustedProxy;
 
 #[derive(Parser, Clone)]
 #[command(name = "jaunder", version, about = "A self-hosted social reader")]
@@ -247,8 +249,8 @@ impl DeploymentEnv {
 pub enum TrustedProxyEntry {
     /// A trim-empty whole value, which alone means the default empty trust set.
     Empty,
-    /// One configured proxy address or CIDR.
-    Proxy(IpCidr),
+    /// One configured proxy address, CIDR, or the `unix` member.
+    Proxy(TrustedProxy),
 }
 
 fn parse_trusted_proxy(value: &str) -> Result<TrustedProxyEntry, String> {
@@ -257,7 +259,7 @@ fn parse_trusted_proxy(value: &str) -> Result<TrustedProxyEntry, String> {
         return Ok(TrustedProxyEntry::Empty);
     }
     value
-        .parse()
+        .parse::<TrustedProxy>()
         .map(TrustedProxyEntry::Proxy)
         .map_err(|error| format!("invalid trusted proxy {value:?}: {error}"))
 }
@@ -294,7 +296,7 @@ fn reject_blank_trusted_proxy_flag(matches: &ArgMatches) -> Result<(), clap::Err
     {
         return Err(clap::Error::raw(
             ErrorKind::InvalidValue,
-            "--trusted-proxy must be a nonempty IP address or CIDR",
+            "--trusted-proxy must be a nonempty IP address, CIDR, or `unix`",
         ));
     }
     Ok(())
@@ -343,15 +345,16 @@ pub enum Commands {
         #[command(flatten)]
         storage: StorageArgs,
 
-        /// Address and port to bind to.
+        /// TCP address and port, or `unix:/absolute/path` for a Unix domain socket.
         #[arg(long, env = "JAUNDER_BIND", default_value = "127.0.0.1:3000")]
-        bind: SocketAddr,
+        bind: BindAddress,
 
         /// Deployment environment.
         #[arg(long, env = "JAUNDER_ENV", default_value_t = DeploymentEnv::Dev)]
         environment: DeploymentEnv,
 
-        /// Proxy address or CIDR trusted to supply client-address forwarding headers.
+        /// Proxy address or CIDR trusted to supply client-address forwarding
+        /// headers, or `unix` to trust every Unix-socket peer.
         #[arg(
             long = "trusted-proxy",
             env = "JAUNDER_TRUSTED_PROXIES",
@@ -684,6 +687,8 @@ impl FromStr for DeadLetterCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::resolve_trusted_proxies;
+    use crate::trusted_proxy::TransportPeer;
     use axum::http::{HeaderMap, HeaderName, HeaderValue};
     use common::session_label::MAX_SESSION_LABEL_CHARS;
     use common::test_support::{parse_display_name, parse_email, parse_invite_ttl_hours};
@@ -843,27 +848,37 @@ mod tests {
                 };
                 format!("environment={environment}")
             }
-            "trusted-proxies-env" | "trusted-proxies-flag" | "trusted-proxies-blank-flag" => {
-                let args = match scenario.as_str() {
-                    "trusted-proxies-flag" => vec!["serve", "--trusted-proxy", "10.0.0.2"],
-                    "trusted-proxies-blank-flag" => vec!["serve", "--trusted-proxy", ""],
-                    _ => vec!["serve"],
+            "trusted-proxies-env"
+            | "trusted-proxies-flag"
+            | "trusted-proxies-unix-flag"
+            | "trusted-proxies-blank-flag" => {
+                let member = match scenario.as_str() {
+                    "trusted-proxies-flag" => Some("10.0.0.2"),
+                    "trusted-proxies-unix-flag" => Some("unix"),
+                    "trusted-proxies-blank-flag" => Some(""),
+                    _ => None,
                 };
+                let mut args = vec!["serve"];
+                args.extend(
+                    member
+                        .map(|member| ["--trusted-proxy", member])
+                        .into_iter()
+                        .flatten(),
+                );
                 let trusted_proxies =
                     serve_trusted_proxies(parse(&args)).expect("trusted-proxy scenarios serve");
-                let config = crate::commands::resolve_trusted_proxies(trusted_proxies)
-                    .expect("trusted proxy configuration");
-                config
-                    .resolve(
-                        &HeaderMap::from_iter([(
-                            HeaderName::from_static("x-forwarded-for"),
-                            HeaderValue::from_static("203.0.113.10"),
-                        )]),
-                        Some("10.0.0.2:443".parse().expect("peer")),
-                    )
-                    .outcome
-                    .as_str()
-                    .to_owned()
+                let config =
+                    resolve_trusted_proxies(trusted_proxies).expect("trusted proxy configuration");
+                let headers = HeaderMap::from_iter([(
+                    HeaderName::from_static("x-forwarded-for"),
+                    HeaderValue::from_static("203.0.113.10"),
+                )]);
+                let outcome = |peer| config.resolve(&headers, Some(peer)).outcome.as_str();
+                format!(
+                    "unix={} tcp={}",
+                    outcome(TransportPeer::Unix),
+                    outcome(TransportPeer::Tcp("10.0.0.2:443".parse().expect("peer")))
+                )
             }
             "db-flag" => {
                 let Commands::Init { storage, .. } =
@@ -1065,7 +1080,7 @@ mod tests {
         let Commands::Serve { bind, .. } = cli.command.expect("subcommand") else {
             unreachable!("parse yields Commands::Serve")
         };
-        assert_eq!(bind, "0.0.0.0:8080".parse::<SocketAddr>().unwrap());
+        assert_eq!(bind, BindAddress::Tcp("0.0.0.0:8080".parse().unwrap()));
     }
 
     #[test]
@@ -1073,6 +1088,62 @@ mod tests {
         assert_eq!(
             parse_in_child("bind-env", &[("JAUNDER_BIND", "0.0.0.0:9000")]),
             "bind=0.0.0.0:9000"
+        );
+    }
+
+    #[test]
+    fn unix_bind_from_flag_and_env() {
+        let cli = parse(&["serve", "--bind", "unix:/run/jaunder/jaunder.sock"]);
+        let Commands::Serve { bind, .. } = cli.command.expect("subcommand") else {
+            unreachable!("parse yields Commands::Serve")
+        };
+        assert_eq!(bind, BindAddress::Unix("/run/jaunder/jaunder.sock".into()));
+        assert_eq!(
+            parse_in_child("bind-env", &[("JAUNDER_BIND", "unix:/run/j.sock")]),
+            "bind=unix:/run/j.sock"
+        );
+    }
+
+    #[test]
+    fn unix_bind_rejects_relative_empty_and_overlong_paths() {
+        let overlong = format!("unix:/{}", "s".repeat(107));
+        for value in ["unix:", "unix:relative/j.sock", overlong.as_str()] {
+            assert!(
+                Cli::try_parse_inherited_from(["jaunder", "serve", "--bind", value]).is_err(),
+                "{value:?} must be rejected"
+            );
+        }
+        let longest = format!("unix:/{}", "s".repeat(106));
+        assert!(Cli::try_parse_inherited_from(["jaunder", "serve", "--bind", &longest]).is_ok());
+    }
+
+    #[test]
+    fn unix_trusted_proxy_member_trusts_unix_peers_only() {
+        let Commands::Serve {
+            trusted_proxies, ..
+        } = parse(&[
+            "serve",
+            "--trusted-proxy",
+            "unix",
+            "--trusted-proxy",
+            "10.0.0.2",
+        ])
+        .command
+        .expect("subcommand")
+        else {
+            unreachable!("parse yields Commands::Serve")
+        };
+        let config = resolve_trusted_proxies(trusted_proxies).expect("trusted proxy configuration");
+        let headers = HeaderMap::from_iter([(
+            HeaderName::from_static("x-forwarded-for"),
+            HeaderValue::from_static("203.0.113.10"),
+        )]);
+        assert_eq!(
+            config
+                .resolve(&headers, Some(TransportPeer::Unix))
+                .outcome
+                .as_str(),
+            "forwarded"
         );
     }
 
@@ -1100,20 +1171,40 @@ mod tests {
                 "trusted-proxies-env",
                 &[("JAUNDER_TRUSTED_PROXIES", " 10.0.0.2 , 2001:db8::/32 ")],
             ),
-            "forwarded"
+            "unix=socket tcp=forwarded"
         );
     }
 
     #[test]
+    fn unix_alone_trusts_unix_peers_and_no_tcp_peer() {
+        for (scenario, env) in [
+            (
+                "trusted-proxies-env",
+                &[("JAUNDER_TRUSTED_PROXIES", "unix")][..],
+            ),
+            ("trusted-proxies-unix-flag", &[]),
+        ] {
+            assert_eq!(
+                parse_in_child(scenario, env),
+                "unix=forwarded tcp=socket",
+                "{scenario}"
+            );
+        }
+    }
+
+    #[test]
     fn absent_trusted_proxies_environment_means_empty_trust_set() {
-        assert_eq!(parse_in_child("trusted-proxies-env", &[]), "socket");
+        assert_eq!(
+            parse_in_child("trusted-proxies-env", &[]),
+            "unix=socket tcp=socket"
+        );
     }
 
     #[test]
     fn empty_trusted_proxies_environment_means_empty_trust_set() {
         assert_eq!(
             parse_in_child("trusted-proxies-env", &[("JAUNDER_TRUSTED_PROXIES", "")]),
-            "socket"
+            "unix=socket tcp=socket"
         );
     }
 
@@ -1124,7 +1215,7 @@ mod tests {
                 "trusted-proxies-env",
                 &[("JAUNDER_TRUSTED_PROXIES", "  \t ")]
             ),
-            "socket"
+            "unix=socket tcp=socket"
         );
     }
 
@@ -1132,7 +1223,7 @@ mod tests {
     fn blank_trusted_proxy_flag_is_invalid_configuration() {
         let stderr = parse_in_child_failure("trusted-proxies-blank-flag", &[]);
         assert!(
-            stderr.contains("--trusted-proxy must be a nonempty IP address or CIDR"),
+            stderr.contains("--trusted-proxy must be a nonempty IP address, CIDR, or `unix`"),
             "unexpected failure: {stderr}"
         );
     }
@@ -1234,7 +1325,7 @@ mod tests {
                 "trusted-proxies-flag",
                 &[("JAUNDER_TRUSTED_PROXIES", "192.0.2.0/24")],
             ),
-            "forwarded"
+            "unix=socket tcp=forwarded"
         );
     }
 
