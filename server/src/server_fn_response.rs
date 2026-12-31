@@ -19,10 +19,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use leptos::server_fn::error::{self, FromServerFnError};
-use web::{
-    client_outdated::{BUILD_HEADER, OUTDATED_STATUS},
-    error::WebError,
-};
+use web::{client_outdated::BUILD_HEADER, error::WebError};
 
 /// `served_build` is the hashed WASM URL this server serves, or `None` when it
 /// was built without a CSR bundle and so has no build to compare.
@@ -47,11 +44,8 @@ fn admits(served_build: Option<&str>, sent_build: Option<&HeaderValue>) -> bool 
 }
 
 fn outdated() -> Response {
-    let Ok(status) = StatusCode::from_u16(OUTDATED_STATUS) else {
-        unreachable!("412 is a valid status code");
-    };
     (
-        status,
+        StatusCode::PRECONDITION_FAILED,
         [(header::CONTENT_TYPE, "application/json")],
         WebError::ClientOutdated.ser(),
     )
@@ -97,6 +91,9 @@ mod tests {
         http::{HeaderValue, StatusCode, header::LOCATION},
         response::Response,
     };
+    use leptos::server_fn::error::{FromServerFnError, SERVER_FN_ERROR_HEADER, ServerFnErrorErr};
+    use web::client_outdated::OUTDATED_STATUS;
+    use web::error::WebError;
 
     #[test]
     fn only_a_present_mismatched_build_is_rejected() {
@@ -112,15 +109,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn outdated_response_is_412_with_the_client_outdated_body() {
+    async fn outdated_response_is_the_status_and_body_clients_recognize() {
         let response = outdated();
 
-        assert_eq!(response.status(), StatusCode::PRECONDITION_FAILED);
+        assert_eq!(response.status().as_u16(), OUTDATED_STATUS);
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert_eq!(WebError::de(body), WebError::ClientOutdated);
     }
-    use leptos::server_fn::error::{FromServerFnError, SERVER_FN_ERROR_HEADER, ServerFnErrorErr};
-    use web::error::WebError;
 
     fn error_response(error: ServerFnErrorErr) -> Response {
         application_response(&WebError::from_server_fn_error(error))

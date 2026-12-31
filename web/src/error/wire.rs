@@ -135,6 +135,8 @@ impl FromServerFnError for WebError {
 #[cfg(test)]
 mod tests {
     use super::WebError;
+    #[cfg(feature = "server")]
+    use crate::client_outdated::OUTDATED_STATUS;
     use leptos::prelude::FromServerFnError;
     use leptos::server_fn::{Decodes, Encodes, codec::JsonEncoding, error::ServerFnErrorErr};
 
@@ -229,9 +231,6 @@ mod tests {
     #[test]
     fn client_outdated_projects_the_status_clients_recognize() {
         let status = WebError::server_fn_error_status(&WebError::ClientOutdated.ser());
-        assert_eq!(
-            status.map(|status| status.as_u16()),
-            Some(crate::client_outdated::OUTDATED_STATUS)
-        );
+        assert_eq!(status.map(|status| status.as_u16()), Some(OUTDATED_STATUS));
     }
 }

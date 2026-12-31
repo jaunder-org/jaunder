@@ -14,7 +14,7 @@ use leptos::server_fn::{
 };
 use wasm_bindgen::JsValue;
 
-use super::{BUILD_HEADER, is_outdated};
+use super::{build_header, is_outdated};
 
 std::thread_local! {
     // Process-wide rather than Leptos context: the framework invokes `Client::send`
@@ -27,12 +27,20 @@ pub(super) fn outdated() -> ArcRwSignal<bool> {
     OUTDATED.with(Clone::clone)
 }
 
-/// The hashed WASM URL `csr/entry.js` booted this tab from. A page without it
-/// (a browser test harness) sends no build header, which the server admits.
-fn booted_build() -> Option<String> {
-    Reflect::get(&window(), &JsValue::from_str("__jaunderWasmUrl"))
-        .ok()?
-        .as_string()
+/// Names on `req` the hashed WASM URL `csr/entry.js` booted this tab from. A
+/// browser refusal fails the call with its source as text: `JsValue` is not
+/// `Send`, and the framework requires the request future to be.
+fn tag_build(req: &BrowserRequest) -> Result<(), String> {
+    let booted = Reflect::get(&window(), &JsValue::from_str("__jaunderWasmUrl"))
+        .map_err(|source| format!("could not read the booted build: {source:?}"))?
+        .as_string();
+    let Some((name, value)) = build_header(booted.as_deref()) else {
+        return Ok(());
+    };
+    req.headers()
+        .into_raw()
+        .set(name, value)
+        .map_err(|source| format!("could not name the client build: {source:?}"))
 }
 
 /// [`BrowserClient`] plus the build handshake.
@@ -48,21 +56,12 @@ where
     type Response = BrowserResponse;
 
     fn send(req: Self::Request) -> impl Future<Output = Result<Self::Response, E>> + Send {
-        // The error stays a `()` until inside the future: `E` itself need not be
-        // `Send`, and the framework requires the returned future to be.
-        let tagged = booted_build().map_or(Ok(()), |build| {
-            req.headers()
-                .into_raw()
-                .set(BUILD_HEADER, &build)
-                .map_err(|_| ())
-        });
-        let sent = tagged.map(|()| <BrowserClient as Client<E, I, O>>::send(req));
+        // `E` becomes the error only inside the future: it need not be `Send`.
+        let sent = tag_build(&req).map(|()| <BrowserClient as Client<E, I, O>>::send(req));
         async move {
-            let Ok(sending) = sent else {
-                return Err(ServerFnErrorErr::Request(
-                    "could not name the client build".to_owned(),
-                )
-                .into_app_error());
+            let sending = match sent {
+                Ok(sending) => sending,
+                Err(message) => return Err(ServerFnErrorErr::Request(message).into_app_error()),
             };
             let response = sending.await?;
             if is_outdated(<BrowserResponse as ClientRes<E>>::status(&response)) {

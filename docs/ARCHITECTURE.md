@@ -2464,6 +2464,9 @@ by ADR-0056 before either):
 - `server.rs` — `#[cfg(feature = "server")]` host-only helpers;
 - `component.rs` — the `#[component]` UI, declared
   `#[cfg(target_arch = "wasm32")]`;
+- wasm-gated browser-glue leaves beside it where a vertical binds a browser
+  primitive outside its UI (`auth/marker_storage.rs`,
+  `client_outdated/client.rs`);
 - plus ungated, host-tested, coverage-measured state/model/logic files
   (`compose_state.rs`, `input_state.rs`, `model.rs`, `state.rs`, `render.rs`,
   …).
@@ -2513,8 +2516,8 @@ another build gets HTTP 412 and `WebError::ClientOutdated` before any input is
 decoded or body runs; a missing header, or a server built without a CSR bundle,
 passes through. On a 412 the client raises a process-wide signal that the
 shell's `ClientOutdatedBanner` shows outside the route `<Outlet/>`, so unsaved
-editor text stays on screen. The 412 status and the `client_outdated` wire name
-are permanent.
+editor text stays on screen. The header name, the 412 status and the
+`client_outdated` wire name are permanent.
 
 Server fns get their dependencies via per-trait Leptos context, never a bundle —
 `expect_context::<Arc<dyn FooStorage>>()`
@@ -5685,7 +5688,7 @@ speedup, fresh execution from output availability or a cache attestation.
 | `traced-context`                           | context propagation                                                                                                                                              |
 | `proffered-secret`                         | inbound-secret directional boundary                                                                                                                              |
 | `ast-grep-tests`                           | committed native ast-grep rule fixtures                                                                                                                          |
-| `no-full-reload`                           | no-allowlist ast-grep repository scan: Rust in `web/src` and `client/src` must not chain `replace`, `assign`, `reload`, or `set_href` from `.location()`         |
+| `no-full-reload`                           | one-exemption ast-grep repository scan: Rust in `web/src` and `client/src` must not chain `replace`, `assign`, `reload`, or `set_href` from `.location()`        |
 | `e2e-goto-wrapper`, `e2e-scaffold`         | e2e harness shape; no committed `e2eSalt`                                                                                                                        |
 | `target-arch-placement`                    | host/wasm split at module wiring only                                                                                                                            |
 | `lint-suppression`                         | reviewed Rust lint expectation markers; no `#[allow]`                                                                                                            |

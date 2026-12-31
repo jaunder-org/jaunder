@@ -9,7 +9,7 @@
 //! client is never invoked, so `BuildClient` is the framework's default type,
 //! which `#[macros::server]` needs to name on every target.
 mod handshake;
-pub use handshake::{BUILD_HEADER, OUTDATED_STATUS, is_outdated};
+pub use handshake::{BUILD_HEADER, OUTDATED_STATUS, build_header, is_outdated};
 
 #[cfg(target_arch = "wasm32")]
 mod client;

@@ -36,10 +36,12 @@ knows the URL it booted from.
    runs. Strict equality, not a minimum floor: client and server ship from one
    build. An absent header, or a server built without a CSR bundle, passes
    through unchanged — non-browser callers keep today's behavior.
-4. **The 412 status and the unit `client_outdated` body are permanent.** Only an
-   outdated client receives them, so every past client that sends the header
-   must recognize the status (which drives its prompt) and decode the body
-   (which drives per-operation error text).
+4. **The `x-jaunder-build` header name, the 412 status and the unit
+   `client_outdated` body are permanent.** A renamed header would silently
+   return every deployed tab to pass-through. Only an outdated client receives
+   the 412, so every past client that sends the header must recognize the status
+   (which drives its prompt) and decode the body (which drives per-operation
+   error text).
 5. **The client prompts; the author reloads.** On a 412 the client shows an
    application-shell banner without remounting the current route, so unsaved
    editor text stays visible. Its Reload button performs a user-initiated
