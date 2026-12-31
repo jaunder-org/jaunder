@@ -2032,7 +2032,13 @@ mkWasmCoverageMeasurementProducer =
   });
   unsupportedRuntimeAuthStack = mkJaunderConfiguration [
     self.nixosModules.jaunder-stack
-    { systemd.package = pkgs.systemd.overrideAttrs (_: { version = "259"; }); }
+    {
+      # Only the version the module reads changes, so no new source is needed.
+      systemd.package = pkgs.systemd.overrideAttrs (_: {
+        version = "259";
+        __intentionallyOverridingVersion = true;
+      });
+    }
   ] { stack = runtimeAuthStackOptions; };
   nativeRetentionOverrideStack = nixpkgs.lib.nixosSystem {
     inherit system;
