@@ -127,11 +127,22 @@ mod publication_timezone_tests {
 /// instead of a bare RFC 3339 `String` (ADR-0063; see
 /// `docs/adr/0072-timestamps-cross-boundary-as-utcinstant.md`).
 ///
-/// It wraps [`jiff::Timestamp`] within the application's positive-year range.
-/// Parsing retains Jiff's Temporal input compatibility, while Display, serde
-/// and `SQLite` all emit the same lossless, fixed-nine UTC representation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct UtcInstant(Timestamp);
+/// It holds a [`jiff::Timestamp`] within the application's positive-year range.
+/// Parsing retains Jiff's Temporal input compatibility, while Display,
+/// human-readable serde and `SQLite` all emit the same lossless, fixed-nine UTC
+/// representation.
+///
+/// It stores Jiff's own canonical pair — whole seconds since the Unix epoch and
+/// the subsecond nanoseconds, which carry the sign of the seconds — rather than
+/// the `Timestamp` itself, because binary serde must encode that structure and
+/// `facet` cannot describe a `Timestamp`
+/// (docs/adr/drafts/binary-serde-encodes-structure.md). Under that sign
+/// convention the derived field order is instant order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UtcInstant {
+    seconds: i64,
+    nanos: i32,
+}
 
 /// Error returned when a string cannot be parsed as a [`UtcInstant`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -140,9 +151,15 @@ pub struct InvalidInstant;
 
 impl UtcInstant {
     /// The earliest sortable application instant, not Jiff's BCE minimum.
-    pub const MIN: Self = Self(Timestamp::constant(-62_135_596_800, 0));
+    pub const MIN: Self = Self {
+        seconds: -62_135_596_800,
+        nanos: 0,
+    };
     /// Jiff's real maximum; the rest of calendar year 9999 is not representable.
-    pub const MAX: Self = Self(Timestamp::MAX);
+    pub const MAX: Self = Self {
+        seconds: 253_402_207_200,
+        nanos: 999_999_999,
+    };
 
     /// Check after UTC normalization, so offset crossings cannot evade bounds.
     ///
@@ -150,10 +167,13 @@ impl UtcInstant {
     /// Returns [`InvalidInstant`] when `timestamp` is outside [`Self::MIN`] through
     /// [`Self::MAX`], inclusive.
     pub fn from_timestamp(timestamp: Timestamp) -> Result<Self, InvalidInstant> {
-        if timestamp < Self::MIN.0 || timestamp > Self::MAX.0 {
+        if timestamp < Self::MIN.value() || timestamp > Self::MAX.value() {
             return Err(InvalidInstant);
         }
-        Ok(Self(timestamp))
+        Ok(Self {
+            seconds: timestamp.as_second(),
+            nanos: timestamp.subsec_nanosecond(),
+        })
     }
 
     /// Checked timestamp arithmetic never silently clamps a result.
@@ -165,7 +185,11 @@ impl UtcInstant {
         self,
         amount: A,
     ) -> Result<Self, InvalidInstant> {
-        Self::from_timestamp(self.0.checked_add(amount).map_err(|_| InvalidInstant)?)
+        Self::from_timestamp(
+            self.value()
+                .checked_add(amount)
+                .map_err(|_| InvalidInstant)?,
+        )
     }
 
     /// Checks both Jiff overflow and the application's narrower lower bound.
@@ -177,7 +201,11 @@ impl UtcInstant {
         self,
         amount: A,
     ) -> Result<Self, InvalidInstant> {
-        Self::from_timestamp(self.0.checked_sub(amount).map_err(|_| InvalidInstant)?)
+        Self::from_timestamp(
+            self.value()
+                .checked_sub(amount)
+                .map_err(|_| InvalidInstant)?,
+        )
     }
 
     /// The instant `wait` after this one, or [`Self::MAX`]. For an expiry or a wait
@@ -208,8 +236,9 @@ impl UtcInstant {
     /// The inner [`Timestamp`] by value. Use `Timestamp::from(x)` / `x.into()`
     /// where that reads better than `x.value()`.
     #[must_use]
-    pub fn value(self) -> Timestamp {
-        self.0
+    pub const fn value(self) -> Timestamp {
+        // Cannot panic: every constructor stores a pair taken from a valid `Timestamp`.
+        Timestamp::constant(self.seconds, self.nanos)
     }
 }
 
@@ -221,21 +250,53 @@ impl TryFrom<Timestamp> for UtcInstant {
     }
 }
 
+/// `UtcInstant`'s binary serde form: its structure, as a derive gives it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "UtcInstant")]
+struct UtcInstantWire {
+    seconds: i64,
+    nanos: i32,
+}
+
+/// RFC 3339 text in human-readable formats; the `{ seconds, nanos }` struct in binary
+/// ones (docs/adr/drafts/binary-serde-encodes-structure.md).
 impl Serialize for UtcInstant {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+        if serializer.is_human_readable() {
+            serializer.collect_str(self)
+        } else {
+            UtcInstantWire {
+                seconds: self.seconds,
+                nanos: self.nanos,
+            }
+            .serialize(serializer)
+        }
     }
 }
 
+/// A binary pair is checked as `Timestamp::new` checks it, so a pair whose signs differ
+/// is normalized, then against the application bounds.
 impl<'de> Deserialize<'de> for UtcInstant {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_timestamp(Timestamp::deserialize(deserializer)?).map_err(de::Error::custom)
+        let timestamp = if deserializer.is_human_readable() {
+            Timestamp::deserialize(deserializer)?
+        } else {
+            let UtcInstantWire { seconds, nanos } = UtcInstantWire::deserialize(deserializer)?;
+            Timestamp::new(seconds, nanos).map_err(de::Error::custom)?
+        };
+        Self::from_timestamp(timestamp).map_err(de::Error::custom)
+    }
+}
+
+impl fmt::Debug for UtcInstant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("UtcInstant").field(&self.value()).finish()
     }
 }
 
 impl From<UtcInstant> for Timestamp {
     fn from(instant: UtcInstant) -> Self {
-        instant.0
+        instant.value()
     }
 }
 
@@ -252,16 +313,52 @@ impl fmt::Display for UtcInstant {
         f.write_str(
             &jiff::fmt::temporal::DateTimePrinter::new()
                 .precision(Some(9))
-                .timestamp_to_string(&self.0),
+                .timestamp_to_string(&self.value()),
         )
     }
 }
 
-/// A validated permalink calendar date (`YYYY-MM-DD`), wrapping a Jiff civil
+/// A validated permalink calendar date (`YYYY-MM-DD`), holding a Jiff civil
 /// [`Date`](civil::Date) so an impossible date is unrepresentable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct PermalinkDate(civil::Date);
+///
+/// It stores the date's year, month and day rather than the `civil::Date` itself,
+/// because binary serde must encode that structure and `facet` cannot describe a
+/// `civil::Date` (docs/adr/drafts/binary-serde-encodes-structure.md).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PermalinkDate {
+    year: i16,
+    month: i8,
+    day: i8,
+}
 
+/// `PermalinkDate`'s binary serde form: its structure, as a derive gives it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "PermalinkDate")]
+struct PermalinkDateWire {
+    year: i16,
+    month: i8,
+    day: i8,
+}
+
+/// The ISO form in human-readable formats; the `{ year, month, day }` struct in
+/// binary ones.
+impl Serialize for PermalinkDate {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            self.value().serialize(serializer)
+        } else {
+            PermalinkDateWire {
+                year: self.year,
+                month: self.month,
+                day: self.day,
+            }
+            .serialize(serializer)
+        }
+    }
+}
+
+/// Human-readable formats accept only the canonical ISO string; binary ones accept only
+/// a possible date.
 impl<'de> Deserialize<'de> for PermalinkDate {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -285,7 +382,15 @@ impl<'de> Deserialize<'de> for PermalinkDate {
             }
         }
 
-        deserializer.deserialize_str(PermalinkDateVisitor)
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_str(PermalinkDateVisitor)
+        } else {
+            let PermalinkDateWire { year, month, day } =
+                PermalinkDateWire::deserialize(deserializer)?;
+            civil::Date::new(year, month, day)
+                .map(Self::from)
+                .map_err(de::Error::custom)
+        }
     }
 }
 
@@ -334,31 +439,42 @@ impl PermalinkDate {
             day.try_into().ok()?,
         )
         .ok()
-        .map(Self)
+        .map(Self::from)
     }
 
-    /// The inner civil date by value, for in-Rust date comparison.
+    /// The civil date by value, for in-Rust date comparison.
     #[must_use]
-    pub fn value(self) -> civil::Date {
-        self.0
+    pub const fn value(self) -> civil::Date {
+        // Cannot panic: every constructor stores the parts of a valid `civil::Date`.
+        civil::Date::constant(self.year, self.month, self.day)
     }
 }
 
 impl From<civil::Date> for PermalinkDate {
     fn from(date: civil::Date) -> Self {
-        Self(date)
+        Self {
+            year: date.year(),
+            month: date.month(),
+            day: date.day(),
+        }
     }
 }
 
 impl From<PermalinkDate> for civil::Date {
     fn from(date: PermalinkDate) -> Self {
-        date.0
+        date.value()
+    }
+}
+
+impl fmt::Debug for PermalinkDate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PermalinkDate").field(&self.value()).finish()
     }
 }
 
 impl fmt::Display for PermalinkDate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.value().fmt(f)
     }
 }
 
@@ -448,7 +564,7 @@ impl<'q> sqlx::Encode<'q, sqlx::Postgres> for UtcInstant {
         &self,
         buffer: &mut <sqlx::Postgres as sqlx::Database>::ArgumentBuffer,
     ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
-        let timestamp = jiff_sqlx::Timestamp::from(self.0);
+        let timestamp = jiff_sqlx::Timestamp::from(self.value());
         <jiff_sqlx::Timestamp as sqlx::Encode<'q, sqlx::Postgres>>::encode_by_ref(
             &timestamp, buffer,
         )
@@ -865,6 +981,155 @@ mod tests {
         assert_eq!(
             local_datetime_from_utc_in(instant, &timezone),
             "2024-07-01T16:24"
+        );
+    }
+
+    /// The structure a derive gives `UtcInstant`: what a `facet`-generated foreign type
+    /// expects in a binary format.
+    #[derive(Debug, PartialEq, Serialize)]
+    #[serde(rename = "UtcInstant")]
+    struct DerivedInstant {
+        seconds: i64,
+        nanos: i32,
+    }
+
+    #[test]
+    fn utc_instant_binary_form_is_its_seconds_and_nanos_struct() {
+        let cases: [(UtcInstant, i64, i32, &[u8]); 4] = [
+            (
+                "1970-01-01T00:00:01.5Z".parse().unwrap(),
+                1,
+                500_000_000,
+                &[0x02, 0x80, 0x94, 0xeb, 0xdc, 0x03],
+            ),
+            (
+                "1969-12-31T23:59:58.5Z".parse().unwrap(),
+                -1,
+                -500_000_000,
+                &[0x01, 0xff, 0x93, 0xeb, 0xdc, 0x03],
+            ),
+            (
+                UtcInstant::MIN,
+                -62_135_596_800,
+                0,
+                &[0xff, 0xdb, 0x8f, 0xf9, 0xce, 0x03, 0x00],
+            ),
+            (
+                UtcInstant::MAX,
+                253_402_207_200,
+                999_999_999,
+                &[
+                    0xc0, 0xcf, 0x96, 0xff, 0xdf, 0x0e, 0xfe, 0xa7, 0xd6, 0xb9, 0x07,
+                ],
+            ),
+        ];
+        for (instant, seconds, nanos, golden) in cases {
+            let bytes = postcard::to_allocvec(&instant).unwrap();
+            let derived = postcard::to_allocvec(&DerivedInstant { seconds, nanos }).unwrap();
+            assert_eq!(bytes, derived, "{instant}");
+            assert_eq!(bytes, golden, "{instant}");
+            assert_eq!(postcard::from_bytes::<UtcInstant>(&bytes).unwrap(), instant);
+        }
+    }
+
+    #[test]
+    fn utc_instant_binary_decode_normalizes_signs_and_enforces_bounds() {
+        let decode = |seconds, nanos| {
+            postcard::from_bytes::<UtcInstant>(
+                &postcard::to_allocvec(&DerivedInstant { seconds, nanos }).unwrap(),
+            )
+        };
+        // Jiff's rule: a pair whose signs differ is normalized, not rejected.
+        assert_eq!(
+            decode(2, -999_999_999).unwrap(),
+            UtcInstant::try_from(Timestamp::new(1, 1).unwrap()).unwrap()
+        );
+        assert!(decode(0, 1_000_000_000).is_err());
+        assert!(
+            decode(-62_135_596_801, 0).is_err(),
+            "before the application MIN"
+        );
+        assert!(decode(253_402_207_201, 0).is_err(), "after jiff's MAX");
+    }
+
+    #[test]
+    fn utc_instant_field_storage_keeps_bounds_order_and_debug() {
+        assert_eq!(
+            UtcInstant::MIN.value(),
+            Timestamp::constant(-62_135_596_800, 0)
+        );
+        assert_eq!(UtcInstant::MAX.value(), Timestamp::MAX);
+        let ordered: Vec<UtcInstant> = [
+            "0001-01-01T00:00:00Z",
+            "1969-12-31T23:59:58.5Z",
+            "1969-12-31T23:59:59Z",
+            "1969-12-31T23:59:59.5Z",
+            "1970-01-01T00:00:00Z",
+            "1970-01-01T00:00:00.5Z",
+            "1970-01-01T00:00:01Z",
+        ]
+        .iter()
+        .map(|text| text.parse().unwrap())
+        .collect();
+        for pair in ordered.windows(2) {
+            assert!(pair[0] < pair[1], "{} < {}", pair[0], pair[1]);
+            assert_eq!(pair[0].cmp(&pair[1]), pair[0].value().cmp(&pair[1].value()));
+        }
+        let instant: UtcInstant = "2024-07-01T16:24Z".parse().unwrap();
+        assert_eq!(
+            format!("{instant:?}"),
+            format!("UtcInstant({:?})", instant.value())
+        );
+    }
+
+    /// The structure a derive gives `PermalinkDate`.
+    #[derive(Debug, PartialEq, Serialize)]
+    #[serde(rename = "PermalinkDate")]
+    struct DerivedDate {
+        year: i16,
+        month: i8,
+        day: i8,
+    }
+
+    #[test]
+    fn permalink_date_binary_form_is_its_year_month_day_struct() {
+        let cases: [(i16, i8, i8, &[u8]); 3] = [
+            (2026, 1, 2, &[0xd4, 0x1f, 0x01, 0x02]),
+            (-9999, 1, 1, &[0x9d, 0x9c, 0x01, 0x01, 0x01]),
+            (9999, 12, 31, &[0x9e, 0x9c, 0x01, 0x0c, 0x1f]),
+        ];
+        for (year, month, day, golden) in cases {
+            let date = PermalinkDate::from_ymd(
+                year.into(),
+                month.unsigned_abs().into(),
+                day.unsigned_abs().into(),
+            )
+            .unwrap();
+            let bytes = postcard::to_allocvec(&date).unwrap();
+            let derived = postcard::to_allocvec(&DerivedDate { year, month, day }).unwrap();
+            assert_eq!(bytes, derived, "{date}");
+            assert_eq!(bytes, golden, "{date}");
+            assert_eq!(postcard::from_bytes::<PermalinkDate>(&bytes).unwrap(), date);
+        }
+    }
+
+    #[test]
+    fn permalink_date_binary_decode_rejects_impossible_dates() {
+        for (year, month, day) in [(2026, 2, 30), (2026, 13, 1), (2026, 1, 0), (10_000, 1, 1)] {
+            let bytes = postcard::to_allocvec(&DerivedDate { year, month, day }).unwrap();
+            assert!(
+                postcard::from_bytes::<PermalinkDate>(&bytes).is_err(),
+                "{year}-{month}-{day}"
+            );
+        }
+    }
+
+    #[test]
+    fn permalink_date_debug_is_unchanged() {
+        let date = PermalinkDate::from_ymd(2026, 1, 2).unwrap();
+        assert_eq!(
+            format!("{date:?}"),
+            format!("PermalinkDate({:?})", date.value())
         );
     }
 }

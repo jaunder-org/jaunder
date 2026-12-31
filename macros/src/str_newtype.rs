@@ -187,7 +187,7 @@ fn default_trailer(name: &syn::Ident, generics: &syn::Generics) -> proc_macro2::
 /// The validating string serde bridge shared by the default trailer and the
 /// `secret, serde` variant.
 fn serde_impls(name: &syn::Ident, generics: &syn::Generics) -> proc_macro2::TokenStream {
-    super::fallible_string_serde_impls(name, generics, &quote! { &self.0 })
+    super::fallible_string_serde_impls(name, generics, &quote! { &self.0 }, None)
 }
 
 /// The inner type every string newtype's sqlx bridge delegates to.

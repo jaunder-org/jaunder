@@ -74,6 +74,12 @@ only bridge codegen in the repo. Four callers use it: the three newtype derives,
 whose construction is deliberately not the derive's business), and
 `#[text_enum(sqlx)]`.
 
+> **Annotation (2026-12-31).** As of #2334, the generated serde bridge served
+> the string token to human-readable formats only; binary formats received the
+> enum's structure, serde's indexed unit variant, through a derived mirror enum
+> ([binary-serde-structure decision](drafts/binary-serde-encodes-structure.md)).
+> Current truth: [ARCHITECTURE.md](../ARCHITECTURE.md).
+
 ### Why this is not a return to `StrEnum`
 
 The line is **engine vs. periphery**, and the overlap must be stated rather than

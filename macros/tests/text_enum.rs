@@ -62,3 +62,53 @@ fn no_serde_preserves_an_adopters_ordinary_serde_representation() {
         WireColour::Blue
     );
 }
+
+/// The structure a plain derive gives `Colour`: what a `facet`-generated foreign type
+/// expects on the wire (docs/adr/drafts/binary-serde-encodes-structure.md).
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Colour")]
+enum DerivedColour {
+    Red,
+    Blue,
+}
+
+#[test]
+fn binary_formats_encode_the_variant_index_a_derive_would() {
+    for (colour, derived, golden) in [
+        (Colour::Red, DerivedColour::Red, [0u8]),
+        (Colour::Blue, DerivedColour::Blue, [1u8]),
+    ] {
+        let bytes = postcard::to_allocvec(&colour).unwrap();
+        assert_eq!(bytes, postcard::to_allocvec(&derived).unwrap());
+        assert_eq!(bytes, golden);
+        assert_eq!(postcard::from_bytes::<Colour>(&bytes).unwrap(), colour);
+    }
+}
+
+#[test]
+fn an_out_of_range_binary_variant_index_is_an_error() {
+    assert!(postcard::from_bytes::<Colour>(&[2]).is_err());
+}
+
+#[macros::text_enum(
+    error = InvalidGatedColour,
+    message = "gated colour must be \"red\" or \"blue\""
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[strum(serialize_all = "snake_case")]
+pub enum GatedColour {
+    Red,
+    #[cfg(any())]
+    Green,
+    Blue,
+}
+
+#[test]
+fn a_cfg_gated_out_variant_takes_no_binary_index() {
+    // As in a derive: `Green` is compiled out, so `Blue` is index 1.
+    assert_eq!(postcard::to_allocvec(&GatedColour::Blue).unwrap(), [1]);
+    assert_eq!(
+        postcard::from_bytes::<GatedColour>(&[1]).unwrap(),
+        GatedColour::Blue
+    );
+}

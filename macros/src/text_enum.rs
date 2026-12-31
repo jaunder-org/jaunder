@@ -15,7 +15,10 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
-use syn::{DeriveInput, Expr, ExprLit, Lit, Meta, Path, Token};
+use syn::token::Comma;
+use syn::{DeriveInput, Expr, ExprLit, Lit, Meta, Path, Token, Variant};
+
+use crate::StructuralForm;
 
 /// The strum derives this macro writes for the author. Every adopting enum needs exactly
 /// these, which is why they are injected rather than repeated eight times.
@@ -44,9 +47,10 @@ pub(crate) fn expand(attr: TokenStream, item: &TokenStream) -> TokenStream {
         Ok(i) => i,
         Err(e) => return with_item(&e.to_compile_error(), item),
     };
-    if let Err(e) = crate::require_enum_shape(&input, "text_enum", "enum X { A, B }") {
-        return with_item(&e.to_compile_error(), item);
-    }
+    let variants = match crate::require_enum_shape(&input, "text_enum", "enum X { A, B }") {
+        Ok(v) => v,
+        Err(e) => return with_item(&e.to_compile_error(), item),
+    };
     let opts = match parse_opts(attr) {
         Ok(o) => o,
         Err(e) => return with_item(&e.to_compile_error(), item),
@@ -62,7 +66,7 @@ pub(crate) fn expand(attr: TokenStream, item: &TokenStream) -> TokenStream {
     let serde = if opts.no_serde {
         quote! {}
     } else {
-        serde_impls(name)
+        serde_impls(name, variants)
     };
     let sqlx = if opts.sqlx {
         sqlx_bridge(name)
@@ -169,14 +173,56 @@ fn error_type(error: &syn::Ident, message: &syn::LitStr, enum_name: &syn::Ident)
     crate::public_unit_error_type(error, &doc, &message)
 }
 
-/// The validating string serde bridge, with text enums supplying their allocation-free
-/// static token as the serialized value.
-fn serde_impls(name: &syn::Ident) -> TokenStream {
-    super::fallible_string_serde_impls(
+/// The serde bridge. Human-readable formats take the validating string bridge, with the
+/// allocation-free static token as the serialized value. Binary formats take the enum's
+/// structure: serde's unit variant, indexed in declaration order
+/// (docs/adr/drafts/binary-serde-encodes-structure.md).
+///
+/// The binary form delegates to `#[derive]` on a hidden mirror enum with the same variant
+/// idents, so its bytes are a plain derive's by construction and a bad variant index is
+/// serde's own derived error. A variant's `#[cfg]`s are copied to the mirror and to both
+/// mapping arms, so a gated-out variant drops out of all three together. The `const _`
+/// block keeps the mirror out of the adopter's namespace.
+fn serde_impls(name: &syn::Ident, variants: &Punctuated<Variant, Comma>) -> TokenStream {
+    let idents: Vec<_> = variants.iter().map(|v| &v.ident).collect();
+    let cfgs: Vec<Vec<_>> = variants
+        .iter()
+        .map(|v| {
+            v.attrs
+                .iter()
+                .filter(|a| a.path().is_ident("cfg"))
+                .collect()
+        })
+        .collect();
+    let rename = name.to_string();
+    let structural = StructuralForm {
+        serialize: quote! {
+            let wire = match self { #( #(#cfgs)* Self::#idents => __Wire::#idents, )* };
+            ::serde::Serialize::serialize(&wire, serializer)
+        },
+        deserialize: quote! {
+            ::core::result::Result::Ok(
+                match <__Wire as ::serde::Deserialize>::deserialize(deserializer)? {
+                    #( #(#cfgs)* __Wire::#idents => Self::#idents, )*
+                },
+            )
+        },
+    };
+    let impls = super::fallible_string_serde_impls(
         name,
         &syn::Generics::default(),
         &quote! { <&#name as ::core::convert::Into<&'static str>>::into(self) },
-    )
+        Some(&structural),
+    );
+    quote! {
+        const _: () = {
+            #[derive(::serde::Serialize, ::serde::Deserialize)]
+            #[serde(rename = #rename)]
+            enum __Wire { #( #(#cfgs)* #idents, )* }
+
+            #impls
+        };
+    }
 }
 
 /// The sqlx bridge for a stored token.
@@ -556,6 +602,22 @@ mod tests {
         ));
         assert!(!out.contains("to_owned"));
         assert!(!out.contains("clone()"));
+    }
+
+    #[test]
+    fn the_string_bridge_serves_human_readable_formats_and_a_mirror_serves_binary() {
+        let out = norm(&expand_str(
+            r#"error = InvalidX, message = "b""#,
+            "pub enum X { A, #[cfg(feature = \"b\")] B }",
+        ));
+        assert!(out.contains("if::serde::Serializer::is_human_readable(&serializer)"));
+        assert!(out.contains("if::serde::Deserializer::is_human_readable(&deserializer)"));
+        assert!(out.contains(&norm_s(
+            "#[derive(::serde::Serialize, ::serde::Deserialize)] #[serde(rename = \"X\")] \
+             enum __Wire { A, #[cfg(feature = \"b\")] B, }"
+        )));
+        assert!(out.contains(&norm_s("#[cfg(feature = \"b\")] Self::B => __Wire::B,")));
+        assert!(out.contains(&norm_s("#[cfg(feature = \"b\")] __Wire::B => Self::B,")));
     }
 
     #[test]

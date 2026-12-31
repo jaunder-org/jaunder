@@ -56,19 +56,19 @@ evidence across workflows
 ([server application shape](adr/0292-server-application-shape.md);
 [Background jobs](#background-jobs)).
 
-| Crate          | Target      | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| -------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `common`       | host + wasm | Dual-target domain types and operations reached by CSR or another dual-target consumer: validated newtypes including `UtcInstant` over Jiff's `Timestamp`, `ProfferedPassword`, `RenderedHtml`, `PostFormat`, ETag, Org normalization, croner, `BackupSchedule`, and the Syndication Feed grammar (`FeedFormat`, `FeedSurface`, `canonicalize`); its optional host-only `sanitize` capability establishes the `RenderedHtml` invariant without entering the CSR closure. |
-| `storage`      | host        | Storage traits, record types, SQL migrations, and the SQLite/PostgreSQL backends ([ADR-0019](adr/0019-generic-storage-backend-via-dialect.md)).                                                                                                                                                                                                                                                                                                                          |
-| `server`       | host        | The `jaunder` binary: Axum router, CLI, background workers, integration tests.                                                                                                                                                                                                                                                                                                                                                                                           |
-| `web`          | host + wasm | Leptos components and `#[server]` functions — the UI and its server halves, split host/wasm at the file level ([ADR-0070](adr/0070-web-vertical-wasm-only-component-files.md)).                                                                                                                                                                                                                                                                                          |
-| `csr`          | wasm        | The client-side-rendering entry point: mounts `web` in the browser ([ADR-0041](adr/0041-public-projector-and-csr-client.md)).                                                                                                                                                                                                                                                                                                                                            |
-| `host`         | host        | Strictly-host-focused shared code: error carrier, capture dir, auth/token parsing, `Password`/`StoredPasswordHash` and hash operations, rendering/`RenderOutput`/media extraction/ETag construction, AtomPub wholesale, host-only Syndication Feed machinery, `SiteConfigKey`/`UserConfigKey`, invites, process telemetry, metrics, and SMTP relay configuration.                                                                                                        |
-| `image-strip`  | host        | Upload metadata removal: I/O-free per-format container walkers behind `strip` and its covered `Claim`, run by `host`'s preparation worker ([private preparation decision](adr/0223-native-image-upload-preparation.md)).                                                                                                                                                                                                                                                 |
-| `client`       | host + wasm | Browser infrastructure: `localStorage`, dialogs, DOM/file-upload glue, reactive revalidation, CSR performance marks, and bounded client telemetry ([ADR-0069](adr/0069-client-crate-wasm-only-home.md)).                                                                                                                                                                                                                                                                 |
-| `macros`       | build-time  | The workspace's proc-macro home: newtype, `text_enum`, sqlx-bridge and server-fn derives ([ADR-0062](adr/0062-macros-crate-proc-macro-home.md)).                                                                                                                                                                                                                                                                                                                         |
-| `test-support` | host        | A seed binary linking `storage` for out-of-process e2e seeding ([ADR-0046](adr/0046-test-support-seed-binary.md)).                                                                                                                                                                                                                                                                                                                                                       |
-| `ux-sandbox`   | host        | The foreground owner of disposable and named UX sandboxes ([ADR-0244](adr/0244-standalone-ux-sandbox-lifecycle.md)).                                                                                                                                                                                                                                                                                                                                                     |
+| Crate          | Target      | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `common`       | host + wasm | Dual-target domain types and operations reached by CSR or another dual-target consumer: validated newtypes including `UtcInstant` (Jiff's canonical seconds/nanoseconds pair), `ProfferedPassword`, `RenderedHtml`, `PostFormat`, ETag, Org normalization, croner, `BackupSchedule`, and the Syndication Feed grammar (`FeedFormat`, `FeedSurface`, `canonicalize`); its optional host-only `sanitize` capability establishes the `RenderedHtml` invariant without entering the CSR closure. |
+| `storage`      | host        | Storage traits, record types, SQL migrations, and the SQLite/PostgreSQL backends ([ADR-0019](adr/0019-generic-storage-backend-via-dialect.md)).                                                                                                                                                                                                                                                                                                                                              |
+| `server`       | host        | The `jaunder` binary: Axum router, CLI, background workers, integration tests.                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `web`          | host + wasm | Leptos components and `#[server]` functions — the UI and its server halves, split host/wasm at the file level ([ADR-0070](adr/0070-web-vertical-wasm-only-component-files.md)).                                                                                                                                                                                                                                                                                                              |
+| `csr`          | wasm        | The client-side-rendering entry point: mounts `web` in the browser ([ADR-0041](adr/0041-public-projector-and-csr-client.md)).                                                                                                                                                                                                                                                                                                                                                                |
+| `host`         | host        | Strictly-host-focused shared code: error carrier, capture dir, auth/token parsing, `Password`/`StoredPasswordHash` and hash operations, rendering/`RenderOutput`/media extraction/ETag construction, AtomPub wholesale, host-only Syndication Feed machinery, `SiteConfigKey`/`UserConfigKey`, invites, process telemetry, metrics, and SMTP relay configuration.                                                                                                                            |
+| `image-strip`  | host        | Upload metadata removal: I/O-free per-format container walkers behind `strip` and its covered `Claim`, run by `host`'s preparation worker ([private preparation decision](adr/0223-native-image-upload-preparation.md)).                                                                                                                                                                                                                                                                     |
+| `client`       | host + wasm | Browser infrastructure: `localStorage`, dialogs, DOM/file-upload glue, reactive revalidation, CSR performance marks, and bounded client telemetry ([ADR-0069](adr/0069-client-crate-wasm-only-home.md)).                                                                                                                                                                                                                                                                                     |
+| `macros`       | build-time  | The workspace's proc-macro home: newtype, `text_enum`, sqlx-bridge and server-fn derives ([ADR-0062](adr/0062-macros-crate-proc-macro-home.md)).                                                                                                                                                                                                                                                                                                                                             |
+| `test-support` | host        | A seed binary linking `storage` for out-of-process e2e seeding ([ADR-0046](adr/0046-test-support-seed-binary.md)).                                                                                                                                                                                                                                                                                                                                                                           |
+| `ux-sandbox`   | host        | The foreground owner of disposable and named UX sandboxes ([ADR-0244](adr/0244-standalone-ux-sandbox-lifecycle.md)).                                                                                                                                                                                                                                                                                                                                                                         |
 
 Every `client` module that touches the browser carries
 `#[cfg(target_arch = "wasm32")]`, so a host build of the crate is an
@@ -4346,7 +4346,7 @@ A closed string-backed enum is declared with one attribute, `#[text_enum(…)]`
 `AsRefStr`/`Display`/`EnumString`/`IntoStaticStr` and the
 `parse_err_ty`/`parse_err_fn` pair, and generates the named parse error, its
 parse fn, `Serialize`/`Deserialize`, and — with the opt-in `sqlx` flag
-(`macros/src/text_enum.rs:302`) — the storage bridge. It is an attribute rather
+(`macros/src/text_enum.rs:235`) — the storage bridge. It is an attribute rather
 than a derive because a derive cannot add attributes to its item, and it must be
 the item's first attribute, since an attribute macro sees only what is written
 below it. Enums across the workspace adopt it; those with `sqlx` include
@@ -4366,6 +4366,17 @@ no `str_enum.rs`. The named `Invalid<Name>` unit error it produced is preserved,
 now generated without `thiserror` so an adopting crate needs no dependency
 beyond `strum` — its unit-struct shape is load-bearing for `host`'s
 `validation_from!`.
+
+The generated serde serves the token only to human-readable formats (JSON,
+`serde_qs`). Binary formats get the enum's structure — serde's unit variant,
+indexed in declaration order — through `#[derive]` on a hidden mirror enum, so
+the bytes are a plain derive's and match what `facet`-generated foreign types
+expect across the Crux bridge
+([binary-serde-structure decision](adr/drafts/binary-serde-encodes-structure.md)).
+A string newtype keeps one string form, because its structure already is a
+string. The rule reaches values a serializer meets directly or through derived
+containers; inside `flatten`, `untagged` or internally tagged containers serde
+reports human-readable, so the text form applies there.
 
 ### How a typed value crosses a boundary
 
@@ -4431,20 +4442,26 @@ than stopping the queue, and a feed dead letter whose key is not a feed path is
 listed without one. Dual-backend tests assert the skip behaviour per site.
 
 **Time.** `common::time::UtcInstant` is the domain type for absolute UTC
-instants at web and storage boundaries, wrapping `jiff::Timestamp`; its
+instants at web and storage boundaries. It stores Jiff's canonical
+`seconds: i64, nanos: i32` pair, and `value()` rebuilds the `jiff::Timestamp`;
 `value()` and conversion out to Jiff remain deliberate escape hatches. The
 approved #1940 architecture below is recorded before source implementation:
 checked construction/TryFrom closes inbound conversion, parsing, serde, both
-SQLx decoders, civil conversion and clock sampling. Display, serde and SQLite
-output share Jiff's precision-nine UTC `Z` formatter; `:60` still normalizes to
-`:59`. Ordinary checked arithmetic rejects library/application overflow; named
-cutoff saturation uses application MIN. `now() -> Self` visibly panics for an
-out-of-domain clock rather than fabricating a timestamp. That broad parsing
-belongs only to `UtcInstant`, not to fixed outer grammars: `PermalinkDate`
-remains civil `YYYY-MM-DD`, HTML datetime-local remains minute with optional
-seconds, and Org remains structured `DATE`/weekday/time/TZ. `PermalinkDate` uses
-Jiff's civil `Date`, and public Syndication Feed time seams use domain or Jiff
-types. `Date` retains its native `-009999-01-01` through `9999-12-31` range. The
+SQLx decoders, civil conversion and clock sampling. Display, human-readable
+serde and SQLite output share Jiff's precision-nine UTC `Z` formatter; `:60`
+still normalizes to `:59`. Ordinary checked arithmetic rejects
+library/application overflow; named cutoff saturation uses application MIN.
+`now() -> Self` visibly panics for an out-of-domain clock rather than
+fabricating a timestamp. That broad parsing belongs only to `UtcInstant`, not to
+fixed outer grammars: `PermalinkDate` remains civil `YYYY-MM-DD`, HTML
+datetime-local remains minute with optional seconds, and Org remains structured
+`DATE`/weekday/time/TZ. `PermalinkDate` holds Jiff's civil `Date` as its
+year/month/day parts, and public Syndication Feed time seams use domain or Jiff
+types. In binary serde formats both types encode their structure — `UtcInstant`
+as `{ seconds, nanos }`, `PermalinkDate` as `{ year, month, day }` — while
+human-readable formats keep the text forms above
+([binary-serde-structure decision](adr/drafts/binary-serde-encodes-structure.md)).
+`Date` retains its native `-009999-01-01` through `9999-12-31` range. The
 approved UtcInstant range, checked after UTC offset normalization, is
 `0001-01-01T00:00:00.000000000Z` through `9999-12-30T22:00:00.999999999Z`,
 inclusive: pre-1970 remains supported, year zero/BCE does not. Legacy
