@@ -27,12 +27,21 @@ processors:
             "rows_returned", "elapsed", "elapsed_secs", "slow_threshold"]) where
             log.cache["producer"] == "sqlx::query"'
           - 'keep_keys(log.attributes, ["log.target", "log.file", "log.line",
+            "log.module_path", "kind", "attempt", "attempts", "outcome",
+            "failure", "diagnostic", "payload", "committed", "db.system"]) where
+            log.cache["producer"] == "jaunder::job_queue::runner"'
+          - 'keep_keys(log.attributes, ["log.target", "log.file", "log.line",
+            "log.module_path", "identifier", "reason", "db.system"]) where
+            log.cache["producer"] == "jaunder::job_queue::mail::reset_request"'
+          - 'keep_keys(log.attributes, ["log.target", "log.file", "log.line",
             "log.module_path", "db.system"]) where not (log.cache["producer"] ==
             "host::error") and not (log.cache["producer"] ==
             "web::registration::api" or log.cache["producer"] ==
             "web::password_reset::api" or log.cache["producer"] ==
             "web::email::api") and not (log.cache["producer"] ==
-            "tower_http::trace::on_response") and
+            "tower_http::trace::on_response") and not (log.cache["producer"] ==
+            "jaunder::job_queue::runner" or log.cache["producer"] ==
+            "jaunder::job_queue::mail::reset_request") and
             (IsMatch(log.cache["producer"], "^host::") or
             IsMatch(log.cache["producer"], "^storage::") or
             IsMatch(log.cache["producer"], "^web::") or
@@ -44,9 +53,8 @@ processors:
             "web::registration::api" or log.cache["producer"] ==
             "web::password_reset::api" or log.cache["producer"] ==
             "web::email::api") and not (log.cache["producer"] ==
-            "tower_http::trace::on_response") and not
-            (log.cache["producer"] == "sqlx::query") and not
-            (IsMatch(log.cache["producer"], "^host::") or
+            "tower_http::trace::on_response") and not (log.cache["producer"] ==
+            "sqlx::query") and not (IsMatch(log.cache["producer"], "^host::") or
             IsMatch(log.cache["producer"], "^storage::") or
             IsMatch(log.cache["producer"], "^web::") or
             IsMatch(log.cache["producer"], "^jaunder::") or
@@ -119,15 +127,33 @@ processors:
           - 'delete_key(log.attributes, "rows_returned") where not
             (IsInt(log.attributes["rows_returned"]) or
             IsString(log.attributes["rows_returned"]))'
+          - 'delete_key(log.attributes, "kind") where not
+            IsString(log.attributes["kind"])'
+          - 'delete_key(log.attributes, "attempt") where not
+            IsInt(log.attributes["attempt"])'
+          - 'delete_key(log.attributes, "attempts") where not
+            IsInt(log.attributes["attempts"])'
+          - 'delete_key(log.attributes, "outcome") where not
+            IsString(log.attributes["outcome"])'
+          - 'delete_key(log.attributes, "failure") where not
+            IsString(log.attributes["failure"])'
+          - 'delete_key(log.attributes, "diagnostic") where not
+            IsString(log.attributes["diagnostic"])'
+          - 'delete_key(log.attributes, "payload") where not
+            IsString(log.attributes["payload"])'
+          - 'delete_key(log.attributes, "committed") where not
+            IsBool(log.attributes["committed"])'
+          - 'delete_key(log.attributes, "identifier") where not
+            IsString(log.attributes["identifier"])'
+          - 'delete_key(log.attributes, "reason") where not
+            IsString(log.attributes["reason"])'
           - 'set(log.body, log.attributes["db.statement"]) where
-            log.cache["producer"] == "sqlx::query" and
-            (log.body == nil or log.body == "") and
-            IsString(log.attributes["db.statement"]) and
+            log.cache["producer"] == "sqlx::query" and (log.body == nil or
+            log.body == "") and IsString(log.attributes["db.statement"]) and
             log.attributes["db.statement"] != ""'
           - 'set(log.body, log.attributes["summary"]) where
-            log.cache["producer"] == "sqlx::query" and
-            (log.body == nil or log.body == "") and
-            IsString(log.attributes["summary"]) and
+            log.cache["producer"] == "sqlx::query" and (log.body == nil or
+            log.body == "") and IsString(log.attributes["summary"]) and
             log.attributes["summary"] != ""'
           - 'set(log.body, "HTML parser diagnostic; text withheld") where
             (log.cache["producer"] == "html5ever::tokenizer" or

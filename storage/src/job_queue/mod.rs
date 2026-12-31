@@ -2,15 +2,16 @@
 //! share.
 //!
 //! A job is a [`Job`] value stored as JSON under its kind and payload version. A
-//! row is `pending`, `claimed` or `dead`; a finished job is deleted. Every write
-//! joins the caller's [`WriteTransaction`], and the caller passes the time.
+//! row is `pending`, `claimed` or `dead`, the status of a retriable job; a
+//! finished job and a dead job are deleted. Every write joins the caller's
+//! [`WriteTransaction`], and the caller passes the time.
 //!
 //! - **Fence.** A claim is the row id plus the row's claim count, which every
 //!   claim raises and nothing lowers. Settling a job whose claim has been
 //!   replaced returns [`JobError::ClaimLost`] and changes nothing.
-//! - **Key.** A kind has at most one pending and one dead job per key, which
-//!   partial unique indexes enforce, and runs at most one job per key at a time.
-//!   Jobs without a key are independent.
+//! - **Key.** A kind has at most one pending job and one retriable job per key,
+//!   which partial unique indexes enforce, and runs at most one job per key at a
+//!   time. Jobs without a key are independent.
 //! - **Attempts** are counted when a job is claimed, so one that kills the
 //!   process exhausts its budget.
 //! - **Kind and version.** A claim touches only the kinds and payload versions it
@@ -26,24 +27,37 @@
 //! also sees the claimed one. Only a lapsed claim lets two attempts overlap, and
 //! the fence stops the older one settling.
 //!
+//! **Dead and retriable.** A job with no future value is dead and is deleted:
+//! one whose expiry has passed, or whose failure is unfulfillable. A job that
+//! fails for good otherwise is kept as a retriable job, which this code calls a
+//! [`DeadLetter`], until an operator redrives it, its expiry passes, or prune
+//! deletes it. The rename is #2325; the decision is
+//! `docs/adr/drafts/dead-and-retriable-jobs.md`.
+//!
 //! **Changing status.** A claim and a burial update the row in place. A burial
-//! holds its row, deletes the key's dead letter, then makes the row dead; no
-//! other burial of that key can be under way, so it meets no other dead letter.
+//! holds its row, deletes the key's retriable job, then makes the row dead; no
+//! other burial of that key can be under way, and a death deletes only its own
+//! row and takes no retriable job's place, so a burial meets no other one.
 //! A retry deletes its row and inserts it again as pending, and a redrive inserts
 //! a pending copy, each `ON CONFLICT`: meeting a pending job of its key, it waits
 //! for that job's writer and then gives way instead of failing the caller's
 //! transaction.
 //!
 //! **Waiting**, on `PostgreSQL`, cannot form a cycle among the queue's own
-//! operations. A claim, a redrive's take of its dead letters and a prune pass
+//! operations. A claim, a redrive's take of its retriable jobs and a prune pass
 //! over held rows. An enqueue or a redrive waits only for pending places, which
 //! both take in (kind, key) byte order. Settling waits for the claimed row
-//! before anything else; a burial then waits only for its key's dead letter. A
+//! before anything else; a burial then waits only for its key's retriable job,
+//! and a death for nothing more. A claim's burials wait for retriable jobs too,
+//! so it deletes expired retriable jobs after all of them and its deletions of
+//! superseded jobs, just before it claims, which waits for nothing. A
 //! transaction that calls several operations must keep to the same order.
 //!
 //! A payload or key can name a person or carry a secret, and so can a failure's
-//! diagnostic, which may quote either or a remote reply. None of them is ever
-//! traced, and their types redact `Debug`.
+//! diagnostic, which may quote either or a remote reply. Their types redact
+//! `Debug`. A key is never traced. A payload and a diagnostic are logged only
+//! when their job dies, with every secret its kind names in [`Job::SECRETS`]
+//! blanked.
 //!
 //! # Where the job queue lives
 //!
@@ -52,6 +66,9 @@
 //! In `storage`:
 //!
 //! - This module: the vocabulary and one trait per caller.
+//! - `dead_job`: what a claim returns, with the jobs its sweeps killed.
+//! - `payload`: reading a stored payload back, for claimed and dead jobs alike.
+//! - `secrets`: [`no_secrets`], the secrets of a kind that holds none.
 //! - `store`: the SQL, which `postgres/job_queue.rs` and `sqlite/job_queue.rs`
 //!   specialise through [`JobDialect`], and its tests on both backends.
 //! - `postgres/job_queue.rs`: also the tests of the rules between two live
@@ -69,6 +86,9 @@
 //! - `commands::job_queue`: `jaunder job-queue dead-letters list|redrive`.
 //! - `maintenance`: prunes dead letters past retention.
 
+mod dead_job;
+mod payload;
+mod secrets;
 mod store;
 
 use std::{fmt, str::FromStr, time::Duration};
@@ -76,19 +96,31 @@ use std::{fmt, str::FromStr, time::Duration};
 use async_trait::async_trait;
 use common::{ids::JobId, pagination::PageSize, time::UtcInstant};
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::to_string;
 use thiserror::Error;
 
 use crate::{WriteTransaction, feed_jobs::FeedDeadLetter};
 
+pub use dead_job::{Claimed, DeadJob};
+pub use secrets::no_secrets;
 pub(crate) use store::{JobDialect, JobStore, insert_jobs};
 
 /// Work that can be stored and run later.
+///
+/// When a job dies, its payload and diagnostic are logged with every secret
+/// that [`SECRETS`](Self::SECRETS) names blanked, so each kind must say what
+/// secrets it holds.
 pub trait Job: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// The stored name of this kind of work. It must not be blank.
     const KIND: &'static str;
     /// The stored payload's shape. A change that old payloads do not decode
     /// under needs a new version.
     const VERSION: u16;
+
+    /// Every secret a job of this kind holds, which is blanked before the job
+    /// is logged. It has no default, so that each kind must say whether it
+    /// holds any; a kind that holds none names [`no_secrets`].
+    const SECRETS: fn(&Self) -> Vec<&str>;
 }
 
 /// The stored name of a kind of job. It is open text: a database can hold kinds
@@ -173,9 +205,10 @@ pub(crate) enum JobStatus {
     Dead,
 }
 
-/// Why an attempt, or a whole job, failed. The set is closed, and the class alone
-/// decides whether to retry and is all that metrics and traces carry; the text
-/// of a failure belongs in its [`JobDiagnostic`].
+/// Why an attempt, or a whole job, failed. The set is closed. The class decides
+/// whether to retry, unless the failure is unfulfillable, and it is all that
+/// metrics and an attempt's trace carry; the text of a failure belongs in its
+/// [`JobDiagnostic`].
 #[macros::text_enum(
     sqlx,
     error = InvalidFailureClass,
@@ -213,16 +246,16 @@ impl FailureClass {
     #[must_use]
     pub fn diagnosed(self, detail: impl fmt::Display) -> Failure {
         Failure {
-            class: self,
             diagnostic: Some(JobDiagnostic::bounded(&detail.to_string())),
-            retry_after: None,
+            ..self.into()
         }
     }
 }
 
 /// What an operator is told of a failure: free text that may quote a payload or
 /// a remote reply, such as an SMTP reply naming its recipient. It is stored with
-/// the job and never traced, logged or counted.
+/// the job and never counted. Only the log event of a dead job carries it, with
+/// the job's [secrets](Job::SECRETS) blanked.
 #[derive(Clone, PartialEq, Eq, macros::SqlxBridge)]
 pub struct JobDiagnostic(String);
 
@@ -258,6 +291,9 @@ pub struct Failure {
     /// How long the remote system asked to be left alone, which the next retry
     /// waits instead of the kind's backoff. A terminal failure ignores it.
     pub retry_after: Option<Duration>,
+    /// Whether nothing could ever come of the job, so that it is deleted
+    /// rather than kept for an operator to redrive.
+    unfulfillable: bool,
 }
 
 impl From<FailureClass> for Failure {
@@ -266,6 +302,7 @@ impl From<FailureClass> for Failure {
             class,
             diagnostic: None,
             retry_after: None,
+            unfulfillable: false,
         }
     }
 }
@@ -280,9 +317,23 @@ impl Failure {
         }
     }
 
+    /// This failure, declared to leave its job with no future value: it is
+    /// terminal whatever its class, and its job dies rather than waiting to
+    /// be redriven.
+    #[must_use]
+    pub fn unfulfillable(self) -> Self {
+        Self {
+            unfulfillable: true,
+            ..self
+        }
+    }
+
     /// Whether another attempt would be pointless.
     #[must_use]
     pub fn is_terminal(&self) -> bool {
+        if self.unfulfillable {
+            return true;
+        }
         match self.class {
             FailureClass::Deadline
             | FailureClass::Panic
@@ -346,7 +397,7 @@ impl NewJob {
     ///
     /// Returns [`UnencodableJob`] when `job` has no JSON form.
     pub fn new<J: Job>(job: &J) -> Result<Self, UnencodableJob> {
-        let payload = serde_json::to_string(job).map_err(|_| UnencodableJob)?;
+        let payload = to_string(job).map_err(|_| UnencodableJob)?;
         Ok(Self {
             kind: JobKind::of::<J>(),
             version: JobVersion::of::<J>(),
@@ -428,16 +479,17 @@ impl ClaimedJob {
     /// Returns a terminal failure when the payload is not a `J`, diagnosed by
     /// serde's error, which may quote the payload.
     pub fn decode<J: Job>(&self) -> Result<J, Failure> {
-        serde_json::from_str(&self.payload.0)
-            .map_err(|error| FailureClass::UndecodablePayload.diagnosed(error))
+        self.payload.decode()
     }
 
     /// Whether another attempt at `next_attempt_at` is out of the question.
     fn is_spent_by(&self, next_attempt_at: UtcInstant) -> bool {
-        self.attempt >= self.attempt_budget
-            || self
-                .expires_at
-                .is_some_and(|expiry| expiry <= next_attempt_at)
+        self.attempt >= self.attempt_budget || self.has_expired_by(next_attempt_at)
+    }
+
+    /// Whether the job's expiry has passed at `instant`.
+    fn has_expired_by(&self, instant: UtcInstant) -> bool {
+        self.expires_at.is_some_and(|expiry| expiry <= instant)
     }
 }
 
@@ -448,8 +500,13 @@ pub enum Requeued {
     Pending,
     /// A newer job with its key is pending, and has taken on the later wait.
     Superseded,
-    /// It cannot run again.
+    /// It cannot run again, and is kept as retriable for an operator to
+    /// redrive.
     DeadLettered,
+    /// It had no future value and was deleted. The class is what killed it:
+    /// [`FailureClass::Expired`] when its expiry had passed, otherwise the
+    /// failure's own.
+    Dead(FailureClass),
 }
 
 /// Failure of a queue operation.
@@ -485,8 +542,9 @@ pub struct DeadLetterCursor {
     pub id: JobId,
 }
 
-/// What an operator sees of one dead job: neither its payload nor its key, but
-/// its failure's diagnostic, which may quote either.
+/// What an operator sees of one retriable job: neither its
+/// payload nor its key, but its failure's diagnostic, which may quote either. A
+/// dead job has no row, so it is never listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeadLetter {
     pub id: JobId,
@@ -539,10 +597,12 @@ pub trait RunnerQueue: Send + Sync {
     ) -> Result<bool, JobError>;
 
     /// Claims up to `free` jobs, due or with a claim older than `lease`, the
-    /// longest due first whatever their kind. Jobs that have expired or used
-    /// their attempts become dead letters. A lapsed job, of whatever payload
+    /// longest due first whatever their kind. Pending and lapsed jobs, and
+    /// retriable jobs, whose expiry has passed are dead: they are deleted and
+    /// returned in [`Claimed::dead`]. Pending and lapsed jobs that have used
+    /// their attempts become retriable. A lapsed job, of whatever payload
     /// version, is deleted when a newer one with its key is pending. A pending
-    /// job waits, neither claimed nor buried, while one with its key is
+    /// job waits, neither claimed nor judged, while one with its key is
     /// claimed. With no room, it does nothing.
     async fn claim(
         &self,
@@ -551,7 +611,7 @@ pub trait RunnerQueue: Send + Sync {
         free: usize,
         lease: Duration,
         now: UtcInstant,
-    ) -> Result<Vec<ClaimedJob>, JobError>;
+    ) -> Result<Claimed, JobError>;
 
     /// Deletes a finished job.
     async fn complete(
@@ -560,9 +620,11 @@ pub trait RunnerQueue: Send + Sync {
         job: &ClaimedJob,
     ) -> Result<(), JobError>;
 
-    /// Settles a failed job. It becomes a dead letter, keeping `failure`, if
+    /// Settles a failed job. It is dead, and deleted, if the failure is
+    /// unfulfillable or its expiry has passed by `now`; the key's retriable job
+    /// stays as it is. Otherwise it becomes retriable, keeping `failure`, if
     /// the failure is terminal, its attempts are used up, or it would have
-    /// expired by `next_attempt_at`; a keyed dead letter replaces the one
+    /// expired by `next_attempt_at`; a keyed retriable job replaces the one
     /// before it for its kind and key. Otherwise it waits until
     /// `next_attempt_at`.
     async fn fail(

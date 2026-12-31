@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use storage::job_queue::{ClaimedJob, Failure, Job, JobAttempts};
+use serde_json::to_string;
+use storage::job_queue::{ClaimedJob, DeadJob, Failure, Job, JobAttempts, JobDiagnostic};
 
 /// Runs one kind of job.
 ///
@@ -58,10 +59,52 @@ impl Backoffs {
     }
 }
 
+/// What the log may show of a dead job: its payload as JSON and its diagnostic,
+/// each with every secret its kind names blanked.
+pub(super) struct LogForm {
+    pub(super) payload: String,
+    pub(super) diagnostic: Option<String>,
+}
+
+impl LogForm {
+    /// The log form of `job`, which died of `diagnostic`.
+    ///
+    /// The diagnostic is blanked too, whenever it was written, since a remote
+    /// reply may quote what the job sent. Only exact copies of a secret are
+    /// found.
+    fn of<J: Job>(job: &J, diagnostic: Option<&JobDiagnostic>) -> Option<Self> {
+        let blank = |text: &str| {
+            let secrets = (J::SECRETS)(job).into_iter();
+            // An empty secret would match between every character.
+            let secrets = secrets.filter(|secret| !secret.is_empty());
+            secrets.fold(text.to_owned(), |text, secret| {
+                text.replace(secret, "[secret]")
+            })
+        };
+        let payload = to_string(job).ok()?;
+        Some(Self {
+            payload: blank(&payload),
+            diagnostic: diagnostic.map(|diagnostic| blank(diagnostic.as_str())),
+        })
+    }
+}
+
 /// A [`Handler`] whose job type is erased.
 #[async_trait]
 pub(super) trait ErasedHandler: Send + Sync {
     async fn perform(&self, claimed: &ClaimedJob) -> Result<(), Failure>;
+
+    /// The log form of `claimed`, which died of `diagnostic`, or `None` when
+    /// its payload does not decode, since serde's error may quote the payload.
+    fn claimed_log_form(
+        &self,
+        claimed: &ClaimedJob,
+        diagnostic: Option<&JobDiagnostic>,
+    ) -> Option<LogForm>;
+
+    /// The log form of a job that a claim killed, or `None` when its payload
+    /// does not decode, since its stored diagnostic may quote serde's error.
+    fn dead_log_form(&self, dead: &DeadJob) -> Option<LogForm>;
 }
 
 #[async_trait]
@@ -69,5 +112,19 @@ impl<H: Handler> ErasedHandler for H {
     async fn perform(&self, claimed: &ClaimedJob) -> Result<(), Failure> {
         let job = claimed.decode()?;
         Handler::perform(self, &job, claimed.attempt()).await
+    }
+
+    fn claimed_log_form(
+        &self,
+        claimed: &ClaimedJob,
+        diagnostic: Option<&JobDiagnostic>,
+    ) -> Option<LogForm> {
+        let job: H::Job = claimed.decode().ok()?;
+        LogForm::of(&job, diagnostic)
+    }
+
+    fn dead_log_form(&self, dead: &DeadJob) -> Option<LogForm> {
+        let job: H::Job = dead.decode().ok()?;
+        LogForm::of(&job, dead.diagnostic())
     }
 }

@@ -15,7 +15,9 @@ use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use common::display_name::DisplayName;
+use common::email::Email;
 use common::ids::{JobId, PostId, UserId};
+use common::invite::InviteTtlHours;
 use common::media::{ContentType, MediaReference};
 use common::post_body::PostBody;
 use common::post_title::PostTitle;
@@ -28,6 +30,7 @@ use common::username::Username;
 use common::visibility::AudienceTarget;
 use host::config_key::SiteConfigKey;
 use host::feed::FeedPath;
+use host::invite::{self, InviteCode};
 use jiff::{Timestamp, ToSpan};
 use storage::{
     ForeignEvidenceSink, InstanceId, LocalMediaSink, MediaManager, MediaReferenceEvidence,
@@ -40,6 +43,7 @@ use storage::{
         ClaimedJob, FailureClass, Job, JobAttempts, JobError, JobKind, JobQueue, JobVersion,
         NewJob, RunnerQueue, Selection,
     },
+    mail_jobs::InvitationMail,
     render_post_inputs_for_create, seed_post_input,
 };
 
@@ -334,7 +338,8 @@ pub async fn seed_dead_letters(
                 let selection = [phase.selection()];
                 let claimed = runner
                     .claim(transaction, &selection, count, lease, now)
-                    .await?;
+                    .await?
+                    .jobs;
                 for (index, job) in claimed.iter().enumerate() {
                     let diagnostic = format!("fixture {phase:?} failure {index}");
                     let failure = FailureClass::Rejected.diagnosed(diagnostic);
@@ -349,6 +354,60 @@ pub async fn seed_dead_letters(
         .await
         .map_err(|error| anyhow::anyhow!("atomic WebSub dead-letter fixture failed: {error}"))?;
     confirmed_fixture_outcome(outcome, "atomic WebSub dead-letter fixture")
+}
+
+/// Seed one retriable `InvitationMail` whose expiry has long passed, so that the
+/// server's next claim deletes it and logs it as dead. Like
+/// [`seed_dead_letters`], it goes through the queue's own lifecycle: enqueued,
+/// claimed and given up on before its expiry, with a diagnostic that quotes the
+/// code, as a remote reply might. Every instant is in 2000, so the server's runner
+/// cannot claim it first, and nothing else of the kind is due then. The caller's
+/// `recipient` tells its dead Job's log apart from others. Returns the code, which
+/// that log must not carry. No invitation is stored.
+///
+/// # Errors
+///
+/// Returns an error if any queue operation fails.
+pub async fn seed_expired_invitation_mail(
+    jobs: Arc<dyn JobQueue>,
+    runner: Arc<dyn RunnerQueue>,
+    write_scope: WriteScope,
+    recipient: Email,
+) -> anyhow::Result<InviteCode> {
+    let code = invite::generate();
+    let mail = InvitationMail {
+        code: code.clone(),
+        recipient,
+        ttl: InviteTtlHours::default(),
+    };
+    let due: UtcInstant = "2000-01-01T00:00:00Z".parse()?;
+    let now: UtcInstant = "2000-01-01T00:00:01Z".parse()?;
+    let expiry: UtcInstant = "2000-01-02T00:00:00Z".parse()?;
+    let letter = mail.new_job_expiring(expiry)?;
+    let diagnostic = format!("550 no such mailbox for invite_code={}", code.as_ref());
+    let outcome = write_scope
+        .run(move |transaction| {
+            Box::pin(async move {
+                jobs.enqueue_many(transaction, vec![letter], due).await?;
+                let selection = [Selection {
+                    kind: JobKind::of::<InvitationMail>(),
+                    version: JobVersion::of::<InvitationMail>(),
+                    attempt_budget: JobAttempts::saturating(usize::MAX),
+                }];
+                let lease = Duration::from_mins(5);
+                let claimed = runner.claim(transaction, &selection, 1, lease, now).await?;
+                for job in &claimed.jobs {
+                    // An unmarked rejection before the expiry keeps the Job retriable.
+                    let failure = FailureClass::Rejected.diagnosed(&diagnostic);
+                    runner.fail(transaction, job, failure, now, now).await?;
+                }
+                Ok::<_, JobError>(())
+            })
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("expired invitation mail fixture failed: {error}"))?;
+    confirmed_fixture_outcome(outcome, "expired invitation mail fixture")?;
+    Ok(code)
 }
 
 /// Create a fixture user through the real `UserStorage::create_user` path — the
@@ -1933,6 +1992,69 @@ mod dead_letter_tests {
         .expect("seed ok");
         let pending = test_support::pending_keys::<FeedRegeneration>(&env).await;
         assert_eq!(pending, ["/feed.rss"]);
+    }
+
+    #[tokio::test]
+    async fn an_expired_invitation_mail_dies_at_the_next_claim_with_its_diagnostic() {
+        let env = test_support::Backend::Sqlite.setup().await;
+        let (jobs, runner, _) = env.job_queue_parts();
+        let recipient = "expired-invitee@example.com".parse().expect("recipient");
+        let code =
+            seed_expired_invitation_mail(jobs, Arc::clone(&runner), env.write_scope(), recipient)
+                .await
+                .expect("seed ok");
+
+        let selection = [Selection {
+            kind: JobKind::of::<InvitationMail>(),
+            version: JobVersion::of::<InvitationMail>(),
+            attempt_budget: JobAttempts::saturating(usize::MAX),
+        }];
+        let claim = Arc::clone(&runner);
+        let claimed =
+            test_support::run_confirmed(&env.write_scope(), "claim", move |transaction| {
+                Box::pin(async move {
+                    claim
+                        .claim(
+                            transaction,
+                            &selection,
+                            1,
+                            Duration::from_mins(5),
+                            UtcInstant::now(),
+                        )
+                        .await
+                })
+            })
+            .await;
+
+        assert!(claimed.jobs.is_empty());
+        assert_eq!(claimed.dead.len(), 1, "one dead job");
+        let dead = &claimed.dead[0];
+        assert_eq!(dead.kind().as_ref(), InvitationMail::KIND);
+        assert_eq!(dead.attempts(), JobAttempts::saturating(1));
+        let mail = dead.decode::<InvitationMail>().expect("payload");
+        assert_eq!(mail.code.as_ref(), code.as_ref());
+        assert_eq!(mail.recipient.as_ref(), "expired-invitee@example.com");
+        let diagnostic = dead.diagnostic().map(JobDiagnostic::as_str);
+        assert!(diagnostic.is_some_and(|text| text.contains(code.as_ref())));
+    }
+
+    #[tokio::test]
+    async fn reports_an_expired_invitation_mail_transaction_failure() {
+        let env = test_support::Backend::Sqlite.setup().await;
+        let (jobs, runner, _) = env.job_queue_parts();
+        let write_scope = env.write_scope();
+        env.base.close_pool().await;
+
+        let recipient = "expired-invitee@example.com".parse().expect("recipient");
+        let error = seed_expired_invitation_mail(jobs, runner, write_scope, recipient)
+            .await
+            .expect_err("closed storage must reject the fixture");
+
+        assert!(
+            error
+                .to_string()
+                .contains("expired invitation mail fixture failed")
+        );
     }
 
     #[tokio::test]

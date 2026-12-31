@@ -618,31 +618,40 @@ rows, never through in-memory events or a bus. Crux has no server role.
 **Queue.** `storage/src/job_queue/` owns the `job_queue` table, the types
 producers name, and one trait per caller: producers enqueue through `JobQueue`,
 the runner claims and settles through `RunnerQueue`, and operators and
-maintenance redrive and prune dead letters through `DeadLetterQueue`. A Job is
+maintenance redrive and prune Retriable Jobs through `DeadLetterQueue`. A Job is
 stored as JSON under its kind and payload version, with an optional key and
-expiry. A row is pending, claimed or dead; a finished Job is deleted. Every
-write takes the caller's `WriteTransaction`, so a producer enqueues in the
-transaction of its own mutation
+expiry. A row is pending, claimed or `dead`; a finished Job and a Dead Job are
+deleted. Until [#2325](https://github.com/jaunder-org/jaunder/issues/2325)
+renames them, the `dead` status, the `DeadLetter*` names and the code comments'
+"dead letter" all mean a Retriable Job, not a Dead Job
+([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)). Every write
+takes the caller's `WriteTransaction`, so a producer enqueues in the transaction
+of its own mutation
 ([ADR-0164](adr/0164-structural-write-scopes-and-mutation-outcomes.md)). A claim
 is fenced by the row's claim count, which only rises: once replaced, it can
 neither complete, retry nor dead-letter the Job. Delivery is at-least-once. A
 kind or payload version that this build does not handle is neither claimed nor
 expired.
 
-**Keys.** A kind has at most one pending and one dead Job per key, enforced by
-partial unique indexes, and runs at most one Job per key at a time. A newer
+**Keys.** A kind has at most one pending and one retriable Job per key, enforced
+by partial unique indexes, and runs at most one Job per key at a time. A newer
 enqueue replaces the pending Job and keeps its wait; a retry gives way to a
-newer pending Job; a later burial replaces the key's dead letter. No lock and no
-index guard the running Job: a Job is claimed only from pending, and a pending
-Job is neither claimed nor buried while its key has a claimed one. On PostgreSQL
-an enqueue that meets the pending row a claim is taking waits for that claim to
-commit, so a claim that sees the newer Job also sees the running one; only a
-lapsed lease lets two attempts overlap, and the fence stops the older settling.
-A burial updates its row in place after deleting the key's dead letter, which no
-other burial of the key can be writing. A retry or redrive inserts its pending
-row `ON CONFLICT`, waiting for and giving way to a newer Job of the key. Claims,
+newer pending Job; a later burial replaces the key's Retriable Job. A Dead Job
+is deleted rather than buried, so it takes no retriable place and leaves the
+key's older Retriable Job alone. No lock and no index guard the running Job: a
+Job is claimed only from pending, and a pending Job is neither claimed nor
+buried while its key has a claimed one. On PostgreSQL an enqueue that meets the
+pending row a claim is taking waits for that claim to commit, so a claim that
+sees the newer Job also sees the running one; only a lapsed lease lets two
+attempts overlap, and the fence stops the older settling. A burial updates its
+row in place after deleting the key's Retriable Job, which no other burial of
+the key can be writing. A retry or redrive inserts its pending row
+`ON CONFLICT`, waiting for and giving way to a newer Job of the key. Claims,
 redrives and prunes pass over held rows, and enqueues and redrives take pending
-places in (kind, key) byte order, so the queue does not deadlock itself.
+places in (kind, key) byte order, so the queue does not deadlock itself. A claim
+deletes its expired Retriable Jobs after its burials and its deletions of
+superseded Jobs, just before it claims, and a dying settlement deletes only its
+own fenced row, so neither waits once it holds a Retriable Job.
 
 **Runner.** `JobRunner` (`server/src/job_queue/runner.rs`) polls at a fixed
 interval. It reads whether there is work before it opens a write scope, so an
@@ -669,16 +678,35 @@ without its text.
 all that metrics and traces carry. The diagnostic is free text of at most 1,024
 characters, cut with "…", such as an SMTP reply with its code or a database or
 decode error. It may quote a payload or name a recipient, so it is stored on the
-row, with a retry or a dead letter, and shown to operators, but never traced,
-logged or counted, and its `Debug` is redacted. `internal` is the class of a
-failure inside the server itself. A retryable failure waits out its kind's next
-backoff, or the delay the failure requests in its place, such as a hub's
-`Retry-After`. A terminal one, a spent attempt budget, an undecodable payload or
-an expiry that has passed, or would pass before the next attempt, makes the Job
-a dead letter. Dead letters are kept for seven days and can be listed and
-redriven ([Current CLI surface](#current-cli-surface)), and the feed kinds' also
-from the WebSub page. Redrive refuses an expired Job and one whose key has newer
-work.
+row, with a retry or a Retriable Job, and shown to operators. It never reaches a
+span or a metric and is logged only when its Job dies; its `Debug` is redacted.
+`internal` is the class of a failure inside the server itself. A retryable
+failure waits out its kind's next backoff, or the delay the failure requests in
+its place, such as a hub's `Retry-After`.
+
+**Retriable and dead.** A failed Job is kept only while something can still come
+of it ([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)).
+
+- A **Dead Job** has no future value: its expiry has passed, or its handler
+  marked the failure unfulfillable (`Failure::unfulfillable`), which is terminal
+  whatever its class. It is deleted and logged as `job.dead` (Signals, below).
+  Settlement deletes its fenced row: an unfulfillable failure, or any failure
+  settled at or after the Job's expiry, which then dies as `expired`. Each claim
+  deletes, as `expired`, the pending, lapsed and retriable Jobs of the kinds and
+  versions it selects whose expiry has passed, and returns them; `has_work`
+  tests the same conditions. Feed and media Jobs have no expiry, so only an
+  unfulfillable failure kills them, and nothing marks theirs.
+- A **Retriable Job** failed for good otherwise: a terminal failure, a spent
+  attempt budget, an undecodable payload, or a next attempt that would come
+  after its expiry. It is kept, with its class and diagnostic, for seven days,
+  and can be listed and redriven ([Current CLI surface](#current-cli-surface)),
+  and the feed kinds' also from the WebSub page, until its expiry passes and a
+  claim kills it. Redrive refuses an expired Job and one whose key has newer
+  work.
+
+Rejected mail and expired Jobs therefore cannot be redriven. An expired
+Retriable Job stays listed until the next claim, or, while `serve` is down or
+for kinds and versions the running build does not select, until prune.
 
 **Admission.** A producer may reject before it enqueues, without a write, on any
 fact the requester is entitled to learn: its shape, its rate, its own
@@ -708,27 +736,33 @@ expires the User's unused links for other addresses, in the transaction that
 enqueues its mail, since that mail may wait. A temporary failure is retried
 after 30 seconds, 2, 10 and 30 minutes, and 2 and 6 hours, so the last of seven
 attempts is about nine hours after the first; a Job that would expire sooner
-stops then. Either way it becomes a dead letter. The handlers read current state
-when they perform: reset mail goes to the address verified then, and an
-Invitation that nobody could register with is dropped quietly. A token is
-minted, and its hash stored in a short write scope, just before sending. So no
-transaction spans SMTP, a raw token is never stored
+stops then. Either way it is kept as a Retriable Job until its expiry, when a
+claim kills it; every mail kind expires. The handlers read current state when
+they perform: reset mail goes to the address verified then, and an Invitation
+that nobody could register with is dropped quietly. A token is minted, and its
+hash stored in a short write scope, just before sending. So no transaction spans
+SMTP, a raw token is never stored
 ([ADR-0133](adr/0133-hash-bearer-tokens-before-persistence.md)), and its
 lifetime starts when the mail is sent. Each retry adds a token; a new
 verification token expires only the User's tokens for other addresses. An
-Invitation's code is in its payload as it is in `invites`, so a dead letter
-keeps it and the recipient until pruned. The courier
+Invitation's code is in its payload as it is in `invites`, so a Retriable Job
+keeps it and the recipient until the Invitation expires; `InvitationMail` names
+the code as its secret, so `job.dead` blanks it. The courier
 (`server/src/job_queue/mail/courier.rs`) classifies a `MailError` as transient
 unless mail is not configured or the server answered with a 5xx reply other than
-530, 534, 535 or 538, which an operator can put right. Sends are counted per
+530, 534, 535 or 538, which an operator can put right. Such a reply is
+`rejected` and marked unfulfillable, so the mail dies at once rather than
+waiting to be redriven. The courier redacts the message's token or Invitation
+code from the stored reply, as `[token]` or `[code]`. Sends are counted per
 attempt, a reset as requested after each successful send, and an Invitation as
 created when its transaction commits. A message can be sent more than once,
 since its Job can run again. The lettre fork bounds the wait for the reply to
 `QUIT`
 ([lettre fork for the QUIT timeout](adr/0289-lettre-fork-for-the-quit-timeout.md)),
 but the transport's other post-connect reads stay unbounded until
-lettre/lettre#1157, which makes this more likely. A dead letter's diagnostic,
-such as an SMTP reply, can name a recipient.
+lettre/lettre#1157, which makes this more likely. A Retriable Job's diagnostic,
+such as an SMTP reply, can name a recipient, and so can a dead mail's `job.dead`
+event.
 
 Every address Jaunder accepts is one it can send to: `Email` is validated by
 lettre's `Address`, in the browser as on the server, and the SMTP sender's
@@ -750,15 +784,35 @@ network blip only delays the reclaim. An unlink failure is retried as
 `internal`, with a diagnostic that names the file and the I/O error. Since such
 a failure usually needs an operator to fix permissions or disk, reclaim's own
 schedule retries after 30 seconds, 2, 10 and 30 minutes, and 2 and 6 hours,
-seven attempts over about nine hours; once they are spent it is a dead letter
-that an operator can redrive within the seven days. A file whose dead letter is
-pruned unredriven stays on disk, and nothing sweeps the media directory.
+seven attempts over about nine hours; once they are spent it is a Retriable Job
+that an operator can redrive within the seven days. A file whose Retriable Job
+is pruned unredriven stays on disk, and nothing sweeps the media directory.
 
 **Signals.** `job.attempt.ended` carries a kind, attempt, outcome and failure
-class. A Job that cannot be returned to the queue is reported as a swallowed
-error instead, and runs again when its claim lapses. Payloads, keys and
-diagnostics are never traced
+class; a dead settlement's outcome is `dead`, or `indeterminate` when its commit
+was not acknowledged. A Job that cannot be returned to the queue is reported as
+a swallowed error instead, and runs again when its claim lapses. Payloads, keys
+and diagnostics never reach spans or metrics
 ([decision-path observability](adr/0147-decision-path-observability.md)).
+
+After the write that killed a Job, from settlement or from a claim's sweep, the
+runner logs one `job.dead` event with `kind`, `attempts`, `failure` (the class
+that killed it, `expired` for every death by expiry), `diagnostic`, `payload`
+and `committed`. Each `Job` type names its secrets (`Job::SECRETS`, which has no
+default); every exact occurrence is replaced by `[secret]` in the payload and
+the diagnostic, old diagnostics included. A payload that does not decode is
+logged with neither payload nor diagnostic, since serde's error may quote it.
+`committed` is false when the commit was not acknowledged, so the death may not
+have landed; a write that rolled back logs nothing, and its Job runs again. A
+password-reset request that leads to no mail logs
+`password_reset.request.unmatched` (see
+[Password-reset request boundary](#password-reset-request-boundary)). These two
+events are the job queue's exception to the telemetry PII rule
+([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)); the
+Collector keeps their fields in logs only
+([Shared Collector privacy policy](#shared-collector-privacy-policy)). Redaction
+finds only exact copies, so a remote reply that echoed a secret altered would be
+logged.
 
 **Shutdown.** After HTTP drains, every worker stops admitting runs, so a Job
 enqueued from then on waits for the next start, unless a poll already admitted
@@ -2105,9 +2159,11 @@ request answered is never lost to a crash. A failed write answers with an
 internal error, and an unacknowledged commit answers as a success; neither
 depends on an account. Every admitted request therefore takes the write lock and
 stores the identifier as submitted, including one that names nobody, until its
-Job finishes, as a dead letter for seven days (#2303), and in any backup taken
-meanwhile. The Job is keyed by the identifier, so repeated requests collapse
-while one is pending.
+Job finishes or dies, and in any backup taken meanwhile. A request Job that
+fails for good is kept as a Retriable Job only until its hour is up; then a
+claim deletes it and logs it, identifier included, as `job.dead`
+([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)). The Job is
+keyed by the identifier, so repeated requests collapse while one is pending.
 
 Before that write, the request takes a token from the process's one
 `PasswordResetAdmission` limit (`web/src/password_reset/server.rs`, on the
@@ -2133,10 +2189,17 @@ carries no signal, and writes nothing.
 The request's handler (`server/src/job_queue/mail/reset_request.rs`) looks the
 identifier up and enqueues one `mail.password_reset` Job per selected User, all
 of them or none, in a short write scope of its own. It reads no base URL, mints
-no token and sends no mail, and it writes nothing when no User is selected. A
-failed lookup or enqueue, or a commit it cannot confirm, is retried on the mail
-schedule within the request's hour. Running again while a User's mail is pending
-replaces it; once that mail has been sent, a rerun sends another.
+no token and sends no mail. When no User is selected it writes nothing, the Job
+completes, and it logs `password_reset.request.unmatched` with the `identifier`
+as submitted and a `reason`: `no_account`, or `no_verified_address` when the
+identifier names Users but none with a verified address. Only this event lets an
+operator see who was asked for. Until
+[#2301](https://github.com/jaunder-org/jaunder/issues/2301)'s admission limit,
+how many such events are logged depends on unauthenticated input, and a password
+typed into the identifier field is logged as submitted. A failed lookup or
+enqueue, or a commit it cannot confirm, is retried on the mail schedule within
+the request's hour. Running again while a User's mail is pending replaces it;
+once that mail has been sent, a rerun sends another.
 
 A Username selects its matching User if that User's address is verified. An
 Email selects every User with that exact canonical Email whose address is
@@ -2744,11 +2807,21 @@ telemetry remains PII- and secret-free. The exception excludes real-user
 deployments and infrastructure credentials; browser diagnostics observe failures
 without failing tests.
 
+Two production log events are an accepted exception to the PII rule
+([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md), amending
+ADR-0011 and ADR-0147 for them alone). `job.dead` carries a dead Job's payload
+and diagnostic, which can hold an email address or a remote reply, with the
+secrets its `Job` type names blanked; `password_reset.request.unmatched` carries
+a reset identifier as submitted ([Background jobs](#background-jobs)). They are
+log events, not span fields, and the Collector keeps their fields only in logs.
+
 The
 [bounded transient-data retention decision](adr/0167-bounded-transient-data-retention.md)
 adds PII- and secret-free structured OpenTelemetry signals at transient-data
-state transitions: expiry, consumption, completion, exhaustion, and cleanup. The
-operator, rather than Jaunder, owns long-term telemetry retention.
+state transitions: expiry, consumption, completion, exhaustion, and cleanup. A
+Job's death, by expiry or otherwise, is the exception above: its `job.dead`
+event carries the Job's content. The operator, rather than Jaunder, owns
+long-term telemetry retention.
 
 ### Local logging and Collector-owned OTLP retention
 
@@ -3054,6 +3127,20 @@ remain unchanged. Both-backend real-stack regression coverage exercises native
 SQLx normal/slow short/long queries through the canonical Collector into
 VictoriaLogs, alongside producer/carrier/body edge cases and unchanged trace
 retention.
+
+**Job-queue log events.** For exactly producer `jaunder::job_queue::runner`, the
+Collector's log statements keep `kind`, `attempt`, `attempts`, `outcome`,
+`failure`, `diagnostic`, `payload` and `committed`, the fields of
+`job.attempt.ended` and `job.dead`; for exactly
+`jaunder::job_queue::mail::reset_request`, they keep `identifier` and `reason`,
+the fields of `password_reset.request.unmatched`. Both also keep location and
+`db.system`, and are excluded from the `jaunder::` location-only rule. Span
+events of these producers are cut down like every other `jaunder::` producer's,
+so these fields never reach traces
+([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md), amending the
+[native OTLP decision](adr/0224-native-otlp-process-logs.md)). The fields are
+not sanitized here: secrets are blanked at emission, and addresses, identifiers
+and remote replies reach VictoriaLogs by decision.
 
 #### Stock native logs and local diagnostic formatting
 
@@ -3410,12 +3497,13 @@ CSR consume the same resolved identity for its title, optional tagline, and
 metadata; the existing public-theme `masthead` and `site-title` concepts remain
 the complete Style Contract surface.
 
-`job-queue dead-letters list` and `redrive` inspect background jobs of every
-kind, feed regeneration and publication included, that failed for good and
-enqueue exact ones again, under new ids; `list --kind feed.regenerate` or
-`--kind feed.publish` narrows it to one kind. The list prints no payload or key,
-though a failure's diagnostic may quote either. A redriven job runs as it was
-first requested, even if a newer one has since finished.
+`job-queue dead-letters list` and `redrive` inspect the Retriable Jobs of every
+kind, feed regeneration and publication included, and enqueue exact ones again,
+under new ids; a Dead Job is not listed, since it has no row;
+`list --kind feed.regenerate` or `--kind feed.publish` narrows it to one kind.
+The list prints no payload or key, though a failure's diagnostic may quote
+either. A redriven job runs as it was first requested, even if a newer one has
+since finished.
 
 **Transient-data cleanup.** The
 [bounded transient-data retention decision](adr/0167-bounded-transient-data-retention.md)
@@ -3428,10 +3516,13 @@ retries during the next scheduled run. Before uploads are accepted, startup
 clears `media/tmp`; failure to clear it is fatal. The policy excludes durable
 Posts, revisions, tombstones, and referenced media; non-expiring sessions and
 App Passwords; `feed_cache`; and external captures, and deliberately creates no
-generic retention framework. Dead letters of the durable job queue, feed jobs'
-included, are kept for seven days after they terminate and are then deleted in
-one statement, under the `job_queue` retention domain. Pending and claimed jobs
-are work, not retained data.
+generic retention framework. Retriable Jobs of the durable job queue (its `dead`
+rows), feed jobs' included, are kept for seven days after they terminate and are
+then deleted in one statement, under the `job_queue` retention domain. A Dead
+Job is not retained: it is deleted when it dies, and only its `job.dead` log
+event remains, kept as long as the Collector keeps logs
+([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)). Pending and
+claimed jobs are work, not retained data.
 
 `site-config` is not a free-form door. Its `key` argument is host-owned
 `SiteConfigKey`, so clap rejects an unknown key at parse time, and each key

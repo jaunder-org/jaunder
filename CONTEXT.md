@@ -53,13 +53,22 @@ uploads (the policy is cross-protocol), magic zero.
 operation that asked for it has ended, and survives a restart. It has a kind. It
 may have a key, by which a newer Job of its kind replaces one still waiting, and
 may expire. It can run more than once, so its effect can repeat. A finished Job
-leaves nothing behind; one that failed for good is kept for a time as a **dead
-letter**, which an operator can list and redrive. A failure has a **failure
-class**, from a fixed list, and may have a **diagnostic**: free text for the
-operator, never traced. Syndication Feed regeneration (`feed.regenerate`) and
-WebSub Publish Pings (`feed.publish`) are Jobs, keyed by feed path. _Avoid_:
-task (in-process work that a stop can lose), event (a record that something
-happened), message (what a mail Job sends).
+leaves nothing behind; one that fails is a Retriable Job or a Dead Job. A
+failure has a **failure class**, from a fixed list, and may have a
+**diagnostic**: free text for the operator, never traced. Syndication Feed
+regeneration (`feed.regenerate`) and WebSub Publish Pings (`feed.publish`) are
+Jobs, keyed by feed path. _Avoid_: task (in-process work that a stop can lose),
+event (a record that something happened), message (what a mail Job sends).
+
+**Retriable Job**: A Job that failed for good on its own but may still be worth
+something. An operator can inspect its failure, put the cause right and redrive
+it. It is kept for seven days. _Avoid_: dead letter, which the code still uses
+for a Retriable Job until it is renamed (#2325).
+
+**Dead Job**: A Job with no future value, because its expiry has passed or its
+handler declared its failure unfulfillable. It is deleted, and only its log
+record remains, showing what it held except its secrets. _Avoid_: dead letter (a
+Dead Job is never kept to be redriven).
 
 ### Backups
 
@@ -343,3 +352,7 @@ second CommonMark parser.
   apps are all casually "clients." Resolved: **Protocol Client** = third-party
   software on an open protocol; unqualified "client" = software running the
   planned `jaunder-client` runtime.
+- "Dead" is overloaded in the code until #2325: a `job_queue` row whose status
+  is `dead`, a `DeadLetter`, and `jaunder job-queue dead-letters` all mean a
+  **Retriable Job**. Resolved: **Dead Job** = a Job deleted with no future
+  value; it has no row and appears only in the logs.

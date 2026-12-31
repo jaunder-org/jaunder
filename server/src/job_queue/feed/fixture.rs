@@ -209,6 +209,7 @@ impl Feeds {
         })
         .await;
         claimed
+            .jobs
             .iter()
             .map(|job| path_of(job.decode().expect("payload")).to_string())
             .collect()

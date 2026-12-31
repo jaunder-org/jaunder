@@ -368,6 +368,28 @@ export async function seedDeadLettersViaTool(
   });
 }
 
+/**
+ * Seed one retriable invitation mail for `recipient` whose expiry has long
+ * passed, for the server's next claim to delete and log as dead. Returns its
+ * Invitation code, which no log may carry.
+ */
+export async function seedExpiredInvitationMailViaTool(
+  recipient: string,
+): Promise<string> {
+  return withTimedAction(
+    null,
+    "tool.job_queue.seed_expired_invitation_mail",
+    async () => {
+      const stdout = execFileSync(
+        "test-support",
+        ["seed-expired-invitation-mail", "--recipient", recipient],
+        { stdio: "pipe", env: process.env, encoding: "utf8" },
+      );
+      return JSON.parse(stdout) as string;
+    },
+  );
+}
+
 /** Requeue exact dead jobs through the operator recovery CLI. */
 export async function redriveDeadLettersViaCli(
   ids: readonly string[],

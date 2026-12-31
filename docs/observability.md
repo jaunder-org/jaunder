@@ -215,6 +215,61 @@ cannot sanitize SDK stderr or stop client feedback/queue pressure, and
 guarantees neither volume recovery nor delivery. Local stdout, CLI results,
 SpanTrace fields and independent WARN+/panic capture remain separate.
 
+### Job-queue log events
+
+Two INFO log events carry what a failed Job held, so that operators can count
+such failures and look for patterns. They are the telemetry PII rule's exception
+([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)): the
+Collector keeps their fields for their exact producers, in logs only, and span
+events of those producers stay cut down to location.
+
+**`job.dead`**, from scope `jaunder::job_queue::runner`, is logged once for each
+Dead Job: one deleted because its expiry passed or its handler declared the
+failure unfulfillable, such as mail the relay rejected for good. It follows the
+write that killed the Job, at settlement or in a claim's sweep. A Dead Job has
+no row, so this event is all that remains of it;
+`jaunder job-queue dead-letters` lists only Retriable Jobs.
+
+| Field        | Value                                                                                                          |
+| ------------ | -------------------------------------------------------------------------------------------------------------- |
+| `kind`       | the Job kind, such as `mail.invitation`                                                                        |
+| `attempts`   | how many times it was started; `0` for a Job that expired before its first attempt                             |
+| `failure`    | the class that killed it: `expired` for every death by expiry, otherwise the failure's own, such as `rejected` |
+| `diagnostic` | the last failure's text, such as an SMTP reply; absent when there was none                                     |
+| `payload`    | the Job's payload as JSON                                                                                      |
+| `committed`  | `false` when the deleting commit was not acknowledged, so the death may not have landed; otherwise `true`      |
+
+Every exact copy of a secret that the Job's type names is `[secret]` in
+`payload` and `diagnostic`; today that is an Invitation's code. A Job whose
+payload does not decode is logged with neither `payload` nor `diagnostic`, since
+serde's error may quote it. A rolled-back death logs nothing and its Job runs
+again, so treat `committed=false` as "possibly" when counting.
+`job.attempt.ended`, from the same producer, also reaches VictoriaLogs with
+`kind`, `attempt`, `outcome` and `failure`. A dying settlement's `outcome` is
+`dead` when its commit was acknowledged, and `indeterminate` when it was not;
+that death's `job.dead` then has `committed=false`.
+
+**`password_reset.request.unmatched`**, from scope
+`jaunder::job_queue::mail::reset_request`, is logged when a password-reset
+request leads to no mail. Its `identifier` is as submitted, and its `reason` is
+`no_account`, or `no_verified_address` when the identifier names Users but none
+with a verified address.
+
+Query them in VictoriaLogs by producer and message:
+
+```text
+scope.name:"jaunder::job_queue::runner" _msg:"job.dead" | stats by (kind, failure) count() deaths
+scope.name:"jaunder::job_queue::runner" _msg:"job.dead" kind:"mail.invitation" failure:"rejected"
+scope.name:"jaunder::job_queue::mail::reset_request" _msg:"password_reset.request.unmatched" | stats by (reason) count() requests
+```
+
+**Accepted exposure:** email addresses, identifiers as submitted and remote
+replies are retained for as long as the Collector keeps logs. A password typed
+into the reset form's identifier field is logged as typed. Until #2301 limits
+admission, the number of unmatched events follows unauthenticated input.
+Redaction matches exact strings only, so a remote reply that echoed a secret in
+altered form would be logged.
+
 ### Native log records and lifetime
 
 Stock appender 0.32.0 owns field/body/severity conversion without experimental
@@ -403,8 +458,10 @@ hubless instance enqueues no publication, so the label stays at zero there.
 
 Retention cleanup counts runs and pruned rows in
 `jaunder.storage.retention_runs` and `jaunder.storage.retention_pruned` by
-`domain`. Feed dead letters are pruned with every other job dead letter under
-`domain=job_queue`.
+`domain`. Feed Retriable Jobs are pruned with every other Retriable Job under
+`domain=job_queue`. A Dead Job is deleted when it dies and is not counted here;
+count `job.dead` log events instead
+([Job-queue log events](#job-queue-log-events)).
 
 `jaunder.media.storage_bytes` remains the storage table's declared upload total:
 the database-only value used for upload accounting and quotas. It does not walk

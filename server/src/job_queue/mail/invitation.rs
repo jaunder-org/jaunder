@@ -11,7 +11,7 @@ use storage::{
 };
 
 use super::{
-    courier::{self, Courier},
+    courier::{self, Courier, Secret},
     schedule::BACKOFFS,
 };
 use crate::job_queue::{Backoffs, Handler};
@@ -55,7 +55,7 @@ impl Handler for InvitationHandler {
                 format!(
                     "You've been invited to create an account. Click the link below to register:\n\n{link}\n\nThis invitation expires in {hours} hours."
                 ),
-                None,
+                Some(Secret::InviteCode(&job.code)),
             )
             .await
     }
@@ -132,6 +132,19 @@ mod tests {
         );
         let sends = &[("kind", "invite"), ("result", "success")];
         counted.assert("jaunder.email.sent", sends, 1);
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_reply_that_echoes_the_code_is_kept_without_it(#[case] backend: Backend) {
+        let env = backend.setup().await;
+        let code = live_invite(&env).await;
+        let mailer = ScriptedMailer::echoing([550]);
+        let failure = run(&env, &mailer, code.clone()).await.expect_err("refused");
+
+        let diagnostic = failure.diagnostic.as_ref().expect("a diagnostic").as_str();
+        assert!(!diagnostic.contains(code.as_ref()), "{diagnostic}");
+        assert!(diagnostic.contains("?invite_code=[code]"), "{diagnostic}");
     }
 
     #[apply(backends)]

@@ -1,4 +1,5 @@
-//! Turns a password-reset request into reset mail for each user it names.
+//! Turns a password-reset request into reset mail for each user it names, and
+//! logs, with its identifier, a request that leads to no mail.
 
 use std::sync::Arc;
 
@@ -44,7 +45,8 @@ impl Handler for ResetRequestHandler {
     const SCHEDULE: Backoffs = BACKOFFS;
 
     /// Enqueues mail for every user the identifier names whose address is
-    /// verified, all of them or none. Without one it writes nothing.
+    /// verified, all of them or none. Without one it writes nothing, and logs
+    /// whether the identifier named no account or none with a verified address.
     async fn perform(
         &self,
         job: &PasswordResetRequest,
@@ -59,6 +61,11 @@ impl Handler for ResetRequestHandler {
             PasswordResetIdentifier::Email(email) => self.users.get_users_by_email(email).await,
         }
         .map_err(courier::storage_failure)?;
+        let reason = if matched.is_empty() {
+            "no_account"
+        } else {
+            "no_verified_address"
+        };
         let now = (self.clock)();
         let mail = matched
             .into_iter()
@@ -72,6 +79,14 @@ impl Handler for ResetRequestHandler {
             .collect::<Result<Vec<_>, _>>()
             .map_err(unencodable)?;
         if mail.is_empty() {
+            // The request completes and stores nothing, so only this event lets
+            // an operator see who was asked for.
+            let identifier = String::from(job.identifier.clone());
+            tracing::info!(
+                message = "password_reset.request.unmatched",
+                %identifier,
+                reason,
+            );
             return Ok(());
         }
         let jobs = Arc::clone(&self.jobs);
@@ -106,6 +121,7 @@ mod tests {
     };
     use rstest::*;
     use rstest_reuse::*;
+    use serde_json::{Value, json};
     use storage::{
         EmailVerified, MockUserStorage, UserRecord,
         job_queue::{JobError, MockJobQueue},
@@ -118,7 +134,7 @@ mod tests {
     use super::*;
     use crate::{
         job_queue::mail::fixture,
-        test_support::{trace_capture, trace_text},
+        test_support::{trace_capture, trace_events, trace_text},
     };
 
     fn handler(env: &TestEnv, write_scope: WriteScope) -> ResetRequestHandler {
@@ -156,6 +172,7 @@ mod tests {
             )
             .await;
         let mut users: Vec<_> = claimed
+            .jobs
             .iter()
             .map(|job| job.decode::<PasswordResetMail>().expect("payload").user_id)
             .collect();
@@ -279,6 +296,74 @@ mod tests {
         assert_eq!(failure.class, FailureClass::Internal);
         let diagnostic = failure.diagnostic.expect("a diagnostic");
         assert_eq!(diagnostic.as_str(), "a job could not be encoded");
+    }
+
+    /// Performs a request for `identifier`, which names the users `found`, and
+    /// returns the fields of each unmatched event it emitted.
+    async fn unmatched(identifier: &str, found: Vec<UserRecord>) -> Vec<Value> {
+        let mut users = MockUserStorage::new();
+        let first = found.first().cloned();
+        users
+            .expect_get_user_by_username()
+            .return_once(move |_| Ok(first));
+        users
+            .expect_get_users_by_email()
+            .return_once(move |_| Ok(found));
+        let mut jobs = MockJobQueue::new();
+        jobs.expect_enqueue_many().returning(|_, _, _| Ok(()));
+        let handler = ResetRequestHandler::new(
+            Arc::new(users),
+            Arc::new(jobs),
+            mock_write_scope(),
+            UtcInstant::now,
+        );
+        let (trace, output) = trace_capture();
+        let job = PasswordResetRequest {
+            identifier: identifier.parse().expect("identifier"),
+        };
+        fixture::run(&handler, job).await.expect("performed");
+        drop(trace);
+        trace_events(
+            &output,
+            "jaunder::job_queue::mail::reset_request",
+            "password_reset.request.unmatched",
+        )
+    }
+
+    // guard:no-backend — mocks say whom each identifier names.
+    #[tokio::test]
+    async fn a_request_that_leads_to_no_mail_is_logged_with_its_identifier_and_why() {
+        let shared = "alice@example.com";
+        let unverified = user_record(1, shared, EmailVerified::UNVERIFIED);
+        let mut without = user_record(2, shared, EmailVerified::VERIFIED);
+        without.email = None;
+        let verified = user_record(3, shared, EmailVerified::VERIFIED);
+        let cases = [
+            ("alice", Vec::new(), Some(("alice", "no_account"))),
+            // As the payload spells it.
+            (
+                "Alice@Example.COM",
+                Vec::new(),
+                Some(("Alice@example.com", "no_account")),
+            ),
+            (
+                "alice",
+                vec![unverified.clone()],
+                Some(("alice", "no_verified_address")),
+            ),
+            (
+                shared,
+                vec![unverified, without],
+                Some((shared, "no_verified_address")),
+            ),
+            (shared, vec![verified], None),
+        ];
+        for (identifier, found, logged) in cases {
+            let expected = logged
+                .map(|(identifier, reason)| json!({ "identifier": identifier, "reason": reason }));
+            let expected: Vec<_> = expected.into_iter().collect();
+            assert_eq!(unmatched(identifier, found).await, expected, "{identifier}");
+        }
     }
 
     // guard:no-backend — mocks count the batches.

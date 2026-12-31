@@ -188,3 +188,17 @@ redaction stayed unchanged. Current state:
 [ARCHITECTURE.md § Shared Collector privacy policy](../ARCHITECTURE.md#shared-collector-privacy-policy).
 Decision:
 [html5ever parser stepping dropped at the log bridge](0257-html5ever-parser-stepping-dropped-at-log-bridge.md).
+
+## Addendum (2026-12-29): two job-queue producers kept their fields in logs (#2303)
+
+As of [#2303](https://github.com/jaunder-org/jaunder/issues/2303), the rule
+above that `jaunder::` producers kept only verified location metadata and
+`db.system` no longer held for two exact producers
+([dead and retriable Jobs](drafts/dead-and-retriable-jobs.md)). In logs, the
+Collector also kept `kind`, `attempt`, `attempts`, `outcome`, `failure`,
+`diagnostic`, `payload` and `committed` for `jaunder::job_queue::runner`, and
+`identifier` and `reason` for `jaunder::job_queue::mail::reset_request`, the
+fields of `job.attempt.ended`, `job.dead` and
+`password_reset.request.unmatched`. Span events of those producers, and every
+other `jaunder::` producer, were cut down as before. Current state:
+[ARCHITECTURE.md § Shared Collector privacy policy](../ARCHITECTURE.md#shared-collector-privacy-policy).

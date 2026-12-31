@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     WriteTransaction,
-    job_queue::{DeadLetter, Job, JobError, JobKind, JobQueue, NewJob},
+    job_queue::{DeadLetter, Job, JobError, JobKind, JobQueue, NewJob, no_secrets},
 };
 
 /// Renders a feed and caches it.
@@ -23,6 +23,8 @@ pub struct FeedRegeneration {
 impl Job for FeedRegeneration {
     const KIND: &'static str = "feed.regenerate";
     const VERSION: u16 = 1;
+
+    const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
 }
 
 impl FeedRegeneration {
@@ -42,6 +44,8 @@ pub struct FeedPublication {
 impl Job for FeedPublication {
     const KIND: &'static str = "feed.publish";
     const VERSION: u16 = 1;
+
+    const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
 }
 
 impl FeedPublication {
@@ -186,6 +190,7 @@ mod tests {
     async fn claimed_paths<J: Job>(fixture: &Fixture, path_of: fn(J) -> FeedPath) -> Vec<String> {
         let claimed = fixture.claim(vec![job_selection::<J>()], 9, at(1)).await;
         let mut paths: Vec<String> = claimed
+            .jobs
             .iter()
             .map(|job| path_of(job.decode::<J>().unwrap()).to_string())
             .collect();

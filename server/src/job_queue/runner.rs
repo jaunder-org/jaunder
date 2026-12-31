@@ -13,14 +13,14 @@ use host::error::{self, ErrorClass, ErrorKind, SwallowedSource};
 use storage::{
     WriteScope, WriteScopeError,
     job_queue::{
-        ClaimedJob, Failure, FailureClass, JobError, JobKind, JobVersion, Requeued, RunnerQueue,
-        Selection,
+        Claimed, ClaimedJob, Failure, FailureClass, JobAttempts, JobError, JobKind, JobVersion,
+        Requeued, RunnerQueue, Selection,
     },
 };
 use tokio::time::{self, Instant};
 use tokio_util::task::TaskTracker;
 
-use super::handler::{Backoffs, ErasedHandler, Handler};
+use super::handler::{Backoffs, ErasedHandler, Handler, LogForm};
 use crate::scheduled_worker::{self, ScheduledWorkerGuard};
 
 /// How often a server that is not capturing its output looks for work.
@@ -148,10 +148,12 @@ impl JobRunner {
         self.in_flight.wait().await;
     }
 
-    /// Claims what is due, up to what is left of the concurrency.
+    /// Claims what is due, up to what is left of the concurrency, and signals
+    /// each job the claim killed.
     ///
     /// A claim whose commit was not acknowledged is left to its lease, because
-    /// its jobs may not be held.
+    /// its jobs may not be held. The jobs it killed may be dead, so they are
+    /// signalled as not known to be committed.
     async fn claim(&self) -> Result<Vec<ClaimedJob>, WriteScopeError<JobError>> {
         let free = CONCURRENCY.saturating_sub(self.in_flight.len());
         if free == 0 {
@@ -187,10 +189,25 @@ impl JobRunner {
                 })
             })
             .await?;
-        Ok(match claimed {
-            MutationOutcome::Confirmed(claimed) => claimed,
-            MutationOutcome::CommitIndeterminate(_) => Vec::new(),
-        })
+        let (Claimed { jobs, dead }, committed) = match claimed {
+            MutationOutcome::Confirmed(claimed) => (claimed, true),
+            MutationOutcome::CommitIndeterminate(claimed) => (claimed, false),
+        };
+        for job in &dead {
+            // A claim kills only the registered kinds and versions it selects.
+            let form = self
+                .kinds
+                .get(job.kind())
+                .and_then(|kind| kind.handler.dead_log_form(job));
+            signal_dead(
+                job.kind(),
+                job.attempts(),
+                job.failure(),
+                form.as_ref(),
+                committed,
+            );
+        }
+        Ok(if committed { jobs } else { Vec::new() })
     }
 
     /// Performs `job` within the deadline, and turns a panic into a failure.
@@ -240,7 +257,7 @@ impl JobRunner {
             },
             Err(failure) => failure,
         };
-        self.give_back(kind.schedule, job, failure).await;
+        self.give_back(kind, job, failure).await;
     }
 
     /// Deletes the finished job.
@@ -259,13 +276,16 @@ impl JobRunner {
     }
 
     /// Returns a failed job to the queue, after the wait its failure asked for or
-    /// else its kind's backoff, or dead-letters it.
-    async fn give_back(&self, schedule: Backoffs, job: Arc<ClaimedJob>, failure: Failure) {
+    /// else its kind's backoff, keeps it as a retriable job, or signals that it
+    /// died.
+    async fn give_back(&self, kind: &Kind, job: Arc<ClaimedJob>, failure: Failure) {
         let now = (self.clock)();
         let class = failure.class;
+        // The failure moves into the write, and a death logs its diagnostic.
+        let diagnostic = failure.diagnostic.clone();
         let wait = failure
             .retry_after
-            .unwrap_or_else(|| schedule.after(job.attempt()));
+            .unwrap_or_else(|| kind.schedule.after(job.attempt()));
         let next_attempt_at = now.saturating_add(wait);
         let queue = Arc::clone(&self.queue);
         let returning = Arc::clone(&job);
@@ -280,12 +300,21 @@ impl JobRunner {
                 })
             })
             .await;
-        let outcome = match result {
-            Ok(MutationOutcome::Confirmed(Requeued::Pending)) => "retried",
-            Ok(MutationOutcome::Confirmed(Requeued::Superseded)) => "superseded",
-            Ok(MutationOutcome::Confirmed(Requeued::DeadLettered)) => "dead_lettered",
-            Ok(MutationOutcome::CommitIndeterminate(_)) => "indeterminate",
-            Err(WriteScopeError::Operation(JobError::ClaimLost)) => "claim_lost",
+        let (outcome, death) = match result {
+            Ok(MutationOutcome::Confirmed(Requeued::Pending)) => ("retried", None),
+            Ok(MutationOutcome::Confirmed(Requeued::Superseded)) => ("superseded", None),
+            Ok(MutationOutcome::Confirmed(Requeued::DeadLettered)) => ("dead_lettered", None),
+            Ok(MutationOutcome::Confirmed(Requeued::Dead(killer))) => {
+                ("dead", Some((killer, true)))
+            }
+            Ok(MutationOutcome::CommitIndeterminate(requeued)) => {
+                let death = match requeued {
+                    Requeued::Dead(killer) => Some((killer, false)),
+                    Requeued::Pending | Requeued::Superseded | Requeued::DeadLettered => None,
+                };
+                ("indeterminate", death)
+            }
+            Err(WriteScopeError::Operation(JobError::ClaimLost)) => ("claim_lost", None),
             // The claim lapses and the job runs again.
             Err(_) => {
                 report(
@@ -297,11 +326,16 @@ impl JobRunner {
             }
         };
         signal_ended(&job, outcome, Some(class));
+        if let Some((killer, committed)) = death {
+            let form = kind.handler.claimed_log_form(&job, diagnostic.as_ref());
+            signal_dead(job.kind(), job.attempt(), killer, form.as_ref(), committed);
+        }
     }
 }
 
 /// Signals how an attempt ended. The fields are closed sets, so none of them can
-/// carry a payload, a key or a diagnostic.
+/// carry a payload, a key or a diagnostic; only [`signal_dead`] carries what a
+/// job held.
 fn signal_ended(job: &ClaimedJob, outcome: &'static str, failure: Option<FailureClass>) {
     let (kind, attempt) = (job.kind(), job.attempt().value());
     let failure = failure.as_ref().map(AsRef::<str>::as_ref);
@@ -311,6 +345,32 @@ fn signal_ended(job: &ClaimedJob, outcome: &'static str, failure: Option<Failure
         attempt,
         outcome,
         failure,
+    );
+}
+
+/// Signals that a job died, after the write that deleted it, so that operators
+/// can count such failures and look into what the job held. `failure` is the
+/// class that killed it, and `attempts` how many times it was started. With no
+/// `form`, because its payload does not decode, it carries neither payload nor
+/// diagnostic. `committed` is false when the write may not have landed.
+fn signal_dead(
+    kind: &JobKind,
+    attempts: JobAttempts,
+    failure: FailureClass,
+    form: Option<&LogForm>,
+    committed: bool,
+) {
+    let (attempts, failure) = (attempts.value(), AsRef::<str>::as_ref(&failure));
+    let diagnostic = form.and_then(|form| form.diagnostic.as_deref());
+    let payload = form.map(|form| form.payload.as_str());
+    tracing::info!(
+        message = "job.dead",
+        %kind,
+        attempts,
+        failure,
+        diagnostic,
+        payload,
+        committed,
     );
 }
 
@@ -345,11 +405,14 @@ mod tests {
     use std::sync::{Mutex, MutexGuard};
 
     use async_trait::async_trait;
+    use common::test_support::{parse_email, parse_invite_ttl_hours};
     use rstest::*;
     use rstest_reuse::*;
     use serde::{Deserialize, Serialize};
+    use serde_json::{Value, json};
     use storage::{
-        job_queue::{Job, JobAttempts, JobDiagnostic, NewJob},
+        job_queue::{Job, JobAttempts, JobDiagnostic, NewJob, no_secrets},
+        mail_jobs::InvitationMail,
         test_support::{
             Backend, backends, job_queue::Fixture, job_selection, mock_write_scope,
             write_scope_with_commit_acknowledgement_loss,
@@ -359,7 +422,7 @@ mod tests {
     use tracing::subscriber::DefaultGuard;
 
     use super::*;
-    use crate::test_support::{trace_capture_at, trace_text};
+    use crate::test_support::{trace_capture_at, trace_events, trace_text};
 
     const NOW: &str = "2026-11-30T12:00:00Z";
     /// A greeting's schedule.
@@ -389,6 +452,8 @@ mod tests {
     impl Job for Greeting {
         const KIND: &'static str = "test.greeting";
         const VERSION: u16 = 2;
+
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     /// The same kind as [`Greeting`], as another build would store it.
@@ -398,6 +463,8 @@ mod tests {
     impl Job for FutureGreeting {
         const KIND: &'static str = Greeting::KIND;
         const VERSION: u16 = 3;
+
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     /// A payload that is stored as a [`Greeting`] but is not one.
@@ -407,6 +474,8 @@ mod tests {
     impl Job for MalformedGreeting {
         const KIND: &'static str = Greeting::KIND;
         const VERSION: u16 = Greeting::VERSION;
+
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     /// A kind that no runner here handles.
@@ -416,6 +485,8 @@ mod tests {
     impl Job for Stranger {
         const KIND: &'static str = "test.stranger";
         const VERSION: u16 = 1;
+
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     /// A kind with a schedule unlike a greeting's: a long first wait, and only
@@ -426,6 +497,8 @@ mod tests {
     impl Job for Parcel {
         const KIND: &'static str = "test.parcel";
         const VERSION: u16 = 1;
+
+        const SECRETS: fn(&Self) -> Vec<&str> = no_secrets;
     }
 
     /// Fails every parcel in a way that may pass.
@@ -446,6 +519,25 @@ mod tests {
 
     fn parcel() -> NewJob {
         NewJob::new(&Parcel {}).expect("encode")
+    }
+
+    /// Fails every invitation in a way that may pass, with a reply that quotes
+    /// its code.
+    struct Inviter;
+
+    #[async_trait]
+    impl Handler for Inviter {
+        type Job = InvitationMail;
+        const SCHEDULE: Backoffs = BACKOFFS;
+
+        async fn perform(
+            &self,
+            job: &InvitationMail,
+            _attempt: JobAttempts,
+        ) -> Result<(), Failure> {
+            let reply = format!("421 not now for invite_code={}", job.code.as_ref());
+            Err(FailureClass::Transient.diagnosed(reply))
+        }
     }
 
     type Events = Arc<Mutex<Vec<String>>>;
@@ -527,11 +619,27 @@ mod tests {
         greeting().keyed("distinctive-key")
     }
 
-    /// A runner of greetings over `jobs`.
-    fn greets(jobs: &Fixture, greeter: &Arc<Greeter>) -> JobRunner {
+    /// A runner of greetings over `jobs`, as of `clock`.
+    fn greets(jobs: &Fixture, greeter: &Arc<Greeter>, clock: fn() -> UtcInstant) -> JobRunner {
+        runs(jobs, clock, Registration::new(Arc::clone(greeter)))
+    }
+
+    /// A runner of one kind over `jobs`, as of `clock`.
+    fn runs(jobs: &Fixture, clock: fn() -> UtcInstant, registration: Registration) -> JobRunner {
         let (queue, scope) = (Arc::clone(&jobs.queue), jobs.env.write_scope());
-        let greets = vec![Registration::new(Arc::clone(greeter))];
-        JobRunner::new(queue, scope, now, greets).expect("runner")
+        JobRunner::new(queue, scope, clock, vec![registration]).expect("runner")
+    }
+
+    /// Two hours before [`now`], when the jobs that are dead by then were
+    /// enqueued.
+    fn two_hours_ago() -> UtcInstant {
+        before(Duration::from_hours(2))
+    }
+
+    /// Claims what is due to `runner` and runs it to its end.
+    async fn work(runner: &Arc<JobRunner>) {
+        runner.tick().await;
+        runner.drain().await;
     }
 
     /// A runner of greetings over a queue, which notes what its greeter did and
@@ -553,7 +661,7 @@ mod tests {
             let jobs = Fixture::new(backend).await;
             let (traced, trace) = trace_capture_at(tracing::Level::TRACE);
             let greeter = Greeter::new(step);
-            let runner = Arc::new(greets(&jobs, &greeter));
+            let runner = Arc::new(greets(&jobs, &greeter, now));
             Self {
                 jobs,
                 greeter,
@@ -592,8 +700,7 @@ mod tests {
 
         /// Claims what is due and runs it to its end.
         async fn work(&self) {
-            self.runner.tick().await;
-            self.runner.drain().await;
+            work(&self.runner).await;
         }
 
         async fn enqueue(&self, job: NewJob) {
@@ -605,19 +712,20 @@ mod tests {
         }
 
         /// Claims the one due greeting at `instant`, as a runner of that time would.
-        async fn claim_at(&self, instant: UtcInstant) {
-            self.claim_kind_at::<Greeter>(instant).await;
+        async fn claim_at(&self, instant: UtcInstant) -> ClaimedJob {
+            self.claim_kind_at::<Greeter>(instant).await
         }
 
         /// Claims the one due job of `H`'s kind at `instant`, as a runner of that
         /// time would.
-        async fn claim_kind_at<H: Handler>(&self, instant: UtcInstant) {
+        async fn claim_kind_at<H: Handler>(&self, instant: UtcInstant) -> ClaimedJob {
             let selection = Selection {
                 attempt_budget: H::SCHEDULE.attempt_budget(),
                 ..job_selection::<H::Job>()
             };
-            let claimed = self.jobs.claim(vec![selection], 1, instant).await;
+            let mut claimed = self.jobs.claim(vec![selection], 1, instant).await.jobs;
             assert_eq!(claimed.len(), 1);
+            claimed.remove(0)
         }
 
         /// Runs parcels beside the greetings.
@@ -670,13 +778,8 @@ mod tests {
         /// Each attempt that the runner signalled had ended, as
         /// `kind attempt outcome [failure]`.
         fn signals(&self) -> Vec<String> {
-            let trace = self.trace();
-            let events = trace.lines().map(|line| {
-                let event: serde_json::Value = serde_json::from_str(line).expect("JSON event");
-                event["fields"].clone()
-            });
-            events
-                .filter(|fields| fields["message"] == "job.attempt.ended")
+            self.runner_events("job.attempt.ended")
+                .into_iter()
                 .map(|fields| {
                     let field = |name: &str| fields[name].to_string().replace('"', "");
                     let signal = ["kind", "attempt", "outcome"].map(field).join(" ");
@@ -687,6 +790,35 @@ mod tests {
                 })
                 .collect()
         }
+
+        /// The fields of each event that signalled a death, without the message.
+        fn deaths(&self) -> Vec<Value> {
+            self.runner_events("job.dead")
+        }
+
+        /// The fields of each event with `message`, which the runner module
+        /// itself emitted, without the message.
+        fn runner_events(&self, message: &str) -> Vec<Value> {
+            trace_events(&self.trace, "jaunder::job_queue::runner", message)
+        }
+    }
+
+    /// The fields of a greeting's death, for Ada, with no diagnostic.
+    fn greeting_died(attempts: u32, failure: &str, committed: bool) -> Value {
+        json!({
+            "kind": "test.greeting",
+            "attempts": attempts,
+            "failure": failure,
+            "payload": r#"{"name":"Ada"}"#,
+            "committed": committed,
+        })
+    }
+
+    /// The same, with `diagnostic`.
+    fn greeting_diagnosed(attempts: u32, failure: &str, diagnostic: &str) -> Value {
+        let mut died = greeting_died(attempts, failure, true);
+        died["diagnostic"] = diagnostic.into();
+        died
     }
 
     #[apply(backends)]
@@ -1037,7 +1169,7 @@ mod tests {
         let harness = Harness::new(backend).await;
         harness.close();
         harness.enqueue_greeting().await;
-        let guard = greets(&harness.jobs, &harness.greeter)
+        let guard = greets(&harness.jobs, &harness.greeter, now)
             .start(Duration::from_millis(1))
             .expect("start");
         harness.started(1).await;
@@ -1096,6 +1228,150 @@ mod tests {
         assert_eq!(harness.signals(), [signal]);
         assert!(harness.jobs.dead().await.is_empty());
         assert_eq!(harness.jobs.stored().await, 1);
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn an_unfulfillable_failure_kills_the_job_and_logs_what_it_held(
+        #[case] backend: Backend,
+    ) {
+        const REPLY: &str = "550 no mailbox for distinctive@example.com";
+        let failure = FailureClass::Rejected.diagnosed(REPLY).unfulfillable();
+        let harness = Harness::scripted(backend, failing(failure)).await;
+        harness.enqueue_greeting().await;
+        harness.run_one().await;
+
+        assert_eq!(harness.signals(), [ended(1, "dead", Some("rejected"))]);
+        let died = greeting_diagnosed(1, "rejected", REPLY);
+        assert_eq!(harness.deaths(), [died]);
+        assert_eq!(harness.jobs.stored().await, 0);
+        assert!(harness.jobs.dead().await.is_empty());
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_job_whose_expiry_passes_before_it_is_settled_dies_as_expired(
+        #[case] backend: Backend,
+    ) {
+        const REPLY: &str = "421 not now";
+        let failure = FailureClass::Transient.diagnosed(REPLY);
+        let harness = Harness::scripted(backend, failing(failure)).await;
+        let claimed_at = before(Duration::from_mins(1));
+        harness
+            .enqueue_at(greeting().expiring_at(now()), claimed_at)
+            .await;
+        let job = harness.claim_at(claimed_at).await;
+        harness.runner.run(job).await;
+
+        // The attempt failed for now, but the job had run out of time.
+        assert_eq!(harness.signals(), [ended(1, "dead", Some("transient"))]);
+        let died = greeting_diagnosed(1, "expired", REPLY);
+        assert_eq!(harness.deaths(), [died]);
+        assert_eq!(harness.jobs.stored().await, 0);
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_claim_kills_a_job_whose_expiry_has_passed_and_logs_it(#[case] backend: Backend) {
+        let harness = Harness::new(backend).await;
+        let expired = greeting().expiring_at(before(Duration::from_mins(1)));
+        harness.enqueue_at(expired, two_hours_ago()).await;
+        harness.work().await;
+
+        assert!(harness.events().is_empty());
+        assert!(harness.signals().is_empty());
+        assert_eq!(harness.deaths(), [greeting_died(0, "expired", true)]);
+        assert_eq!(harness.jobs.stored().await, 0);
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_death_whose_acknowledgement_is_lost_is_logged_as_maybe_uncommitted(
+        #[case] backend: Backend,
+        #[values(true, false)] swept: bool,
+    ) {
+        let failure = FailureClass::Rejected.diagnosed("550").unfulfillable();
+        let mut harness = Harness::scripted(backend, failing(failure)).await;
+        let mut died = if swept {
+            let expired = greeting().expiring_at(before(Duration::from_mins(1)));
+            harness.enqueue_at(expired, two_hours_ago()).await;
+            harness.lose_acknowledgements();
+            assert!(harness.runner.claim().await.expect("claim").is_empty());
+            greeting_died(0, "expired", false)
+        } else {
+            harness.enqueue_greeting().await;
+            let job = harness.claim_one().await;
+            harness.lose_acknowledgements();
+            harness.runner.run(job).await;
+            assert_eq!(
+                harness.signals(),
+                [ended(1, "indeterminate", Some("rejected"))]
+            );
+            greeting_diagnosed(1, "rejected", "550")
+        };
+        died["committed"] = false.into();
+
+        assert_eq!(harness.deaths(), [died]);
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_dead_invitation_is_logged_without_its_code(#[case] backend: Backend) {
+        let harness = Harness::new(backend).await;
+        let invitation = InvitationMail {
+            code: "distinctive-code".parse().expect("code"),
+            recipient: parse_email("invitee@example.com"),
+            ttl: parse_invite_ttl_hours("37"),
+        };
+        let expiry = before(Duration::from_hours(1));
+        let job = invitation.new_job_expiring(expiry).expect("encode");
+        harness.enqueue_at(job, two_hours_ago()).await;
+        // An attempt before its expiry stores a reply that quotes the code.
+        let inviting = |clock: fn() -> UtcInstant| {
+            let invites = Registration::new(Arc::new(Inviter));
+            Arc::new(runs(&harness.jobs, clock, invites))
+        };
+        work(&inviting(two_hours_ago)).await;
+        let stored = "SELECT COUNT(*) FROM job_queue WHERE diagnostic IS NOT NULL";
+        assert_eq!(harness.count(stored).await, 1);
+        work(&inviting(now)).await;
+
+        let died = json!({
+            "kind": "mail.invitation",
+            "attempts": 1,
+            "failure": "expired",
+            "diagnostic": "421 not now for invite_code=[secret]",
+            "payload": r#"{"code":"[secret]","recipient":"invitee@example.com","ttl":37}"#,
+            "committed": true,
+        });
+        assert_eq!(harness.deaths(), [died]);
+        let trace = harness.trace();
+        assert!(!trace.contains("distinctive-code"), "{trace}");
+    }
+
+    #[apply(backends)]
+    #[tokio::test]
+    async fn a_dead_job_whose_payload_does_not_decode_is_logged_without_its_content(
+        #[case] backend: Backend,
+    ) {
+        let harness = Harness::new(backend).await;
+        let malformed = NewJob::new(&MalformedGreeting {}).expect("encode");
+        let expired = malformed.expiring_at(before(Duration::from_hours(1)));
+        harness.enqueue_at(expired, two_hours_ago()).await;
+        // Its attempt keeps it to be redriven, with serde's error, until it expires.
+        let earlier = greets(&harness.jobs, &harness.greeter, two_hours_ago);
+        work(&Arc::new(earlier)).await;
+        assert_eq!(harness.jobs.dead().await.len(), 1);
+        harness.work().await;
+
+        let died = json!({
+            "kind": "test.greeting",
+            "attempts": 1,
+            "failure": "expired",
+            "committed": true,
+        });
+        assert_eq!(harness.deaths(), [died]);
+        assert_eq!(harness.jobs.stored().await, 0);
     }
 
     #[test]
