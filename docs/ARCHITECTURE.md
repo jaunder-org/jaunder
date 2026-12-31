@@ -624,7 +624,7 @@ expiry. A row is pending, claimed or `dead`; a finished Job and a Dead Job are
 deleted. Until [#2325](https://github.com/jaunder-org/jaunder/issues/2325)
 renames them, the `dead` status, the `DeadLetter*` names and the code comments'
 "dead letter" all mean a Retriable Job, not a Dead Job
-([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)). Every write
+([dead and retriable Jobs](adr/0295-dead-and-retriable-jobs.md)). Every write
 takes the caller's `WriteTransaction`, so a producer enqueues in the transaction
 of its own mutation
 ([ADR-0164](adr/0164-structural-write-scopes-and-mutation-outcomes.md)). A claim
@@ -685,7 +685,7 @@ failure waits out its kind's next backoff, or the delay the failure requests in
 its place, such as a hub's `Retry-After`.
 
 **Retriable and dead.** A failed Job is kept only while something can still come
-of it ([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)).
+of it ([dead and retriable Jobs](adr/0295-dead-and-retriable-jobs.md)).
 
 - A **Dead Job** has no future value: its expiry has passed, or its handler
   marked the failure unfulfillable (`Failure::unfulfillable`), which is terminal
@@ -808,8 +808,8 @@ password-reset request that leads to no mail logs
 `password_reset.request.unmatched` (see
 [Password-reset request boundary](#password-reset-request-boundary)). These two
 events are the job queue's exception to the telemetry PII rule
-([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)); the
-Collector keeps their fields in logs only
+([dead and retriable Jobs](adr/0295-dead-and-retriable-jobs.md)); the Collector
+keeps their fields in logs only
 ([Shared Collector privacy policy](#shared-collector-privacy-policy)). Redaction
 finds only exact copies, so a remote reply that echoed a secret altered would be
 logged.
@@ -2162,7 +2162,7 @@ stores the identifier as submitted, including one that names nobody, until its
 Job finishes or dies, and in any backup taken meanwhile. A request Job that
 fails for good is kept as a Retriable Job only until its hour is up; then a
 claim deletes it and logs it, identifier included, as `job.dead`
-([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)). The Job is
+([dead and retriable Jobs](adr/0295-dead-and-retriable-jobs.md)). The Job is
 keyed by the identifier, so repeated requests collapse while one is pending.
 
 Before that write, the request takes a token from the process's one
@@ -2808,7 +2808,7 @@ deployments and infrastructure credentials; browser diagnostics observe failures
 without failing tests.
 
 Two production log events are an accepted exception to the PII rule
-([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md), amending
+([dead and retriable Jobs](adr/0295-dead-and-retriable-jobs.md), amending
 ADR-0011 and ADR-0147 for them alone). `job.dead` carries a dead Job's payload
 and diagnostic, which can hold an email address or a remote reply, with the
 secrets its `Job` type names blanked; `password_reset.request.unmatched` carries
@@ -3137,7 +3137,7 @@ the fields of `password_reset.request.unmatched`. Both also keep location and
 `db.system`, and are excluded from the `jaunder::` location-only rule. Span
 events of these producers are cut down like every other `jaunder::` producer's,
 so these fields never reach traces
-([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md), amending the
+([dead and retriable Jobs](adr/0295-dead-and-retriable-jobs.md), amending the
 [native OTLP decision](adr/0224-native-otlp-process-logs.md)). The fields are
 not sanitized here: secrets are blanked at emission, and addresses, identifiers
 and remote replies reach VictoriaLogs by decision.
@@ -3521,7 +3521,7 @@ rows), feed jobs' included, are kept for seven days after they terminate and are
 then deleted in one statement, under the `job_queue` retention domain. A Dead
 Job is not retained: it is deleted when it dies, and only its `job.dead` log
 event remains, kept as long as the Collector keeps logs
-([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)). Pending and
+([dead and retriable Jobs](adr/0295-dead-and-retriable-jobs.md)). Pending and
 claimed jobs are work, not retained data.
 
 `site-config` is not a free-form door. Its `key` argument is host-owned

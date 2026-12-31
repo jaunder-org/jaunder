@@ -168,7 +168,7 @@ Current state: [Background jobs](../ARCHITECTURE.md#background-jobs).
 
 As of [#2303](https://github.com/jaunder-org/jaunder/issues/2303), two rules of
 the Decision above were superseded
-([dead and retriable Jobs](drafts/dead-and-retriable-jobs.md)):
+([dead and retriable Jobs](0295-dead-and-retriable-jobs.md)):
 
 - The rule that a Job that failed for good became a dead letter gave way to a
   split. A Job whose expiry had passed, or whose handler declared its failure

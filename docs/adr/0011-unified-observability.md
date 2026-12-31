@@ -469,7 +469,7 @@ gate can prove both binaries contributed `storage.*` spans to
 
 As of [#2303](https://github.com/jaunder-org/jaunder/issues/2303), the PII
 discipline above was amended for two log events
-([dead and retriable Jobs](drafts/dead-and-retriable-jobs.md)): `job.dead` from
+([dead and retriable Jobs](0295-dead-and-retriable-jobs.md)): `job.dead` from
 `jaunder::job_queue::runner`, and `password_reset.request.unmatched` from
 `jaunder::job_queue::mail::reset_request`. `job.dead` carried a dead Job's
 payload and diagnostic, so an email address or a remote reply could reach the

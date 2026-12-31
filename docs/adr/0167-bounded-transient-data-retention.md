@@ -153,7 +153,7 @@ it terminated and then pruned with every other job dead letter under the
 
 As of [#2303](https://github.com/jaunder-org/jaunder/issues/2303), the
 2026-12-09 addendum above no longer held for every Job that failed for good
-([dead and retriable Jobs](drafts/dead-and-retriable-jobs.md)). A dead Job, one
+([dead and retriable Jobs](0295-dead-and-retriable-jobs.md)). A dead Job, one
 whose expiry had passed or whose failure was unfulfillable, left no row: it was
 deleted when it died and recorded only by a `job.dead` log event, whose
 retention stayed with the Collector. Only a retriable Job, which the code still

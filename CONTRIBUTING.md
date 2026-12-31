@@ -1836,7 +1836,7 @@ baseline.
   are an exception: `job.dead` carries a dead Job's payload and diagnostic, with
   the secrets its `Job` type names blanked, and
   `password_reset.request.unmatched` carries the identifier as submitted
-  ([dead and retriable Jobs](docs/adr/drafts/dead-and-retriable-jobs.md)). They
+  ([dead and retriable Jobs](docs/adr/0295-dead-and-retriable-jobs.md)). They
   are logs, never span fields. A new `Job` type must name its secrets; a new
   exception needs its own decision.
 

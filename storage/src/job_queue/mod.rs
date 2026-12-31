@@ -32,7 +32,7 @@
 //! fails for good otherwise is kept as a retriable job, which this code calls a
 //! [`DeadLetter`], until an operator redrives it, its expiry passes, or prune
 //! deletes it. The rename is #2325; the decision is
-//! `docs/adr/drafts/dead-and-retriable-jobs.md`.
+//! `docs/adr/0295-dead-and-retriable-jobs.md`.
 //!
 //! **Changing status.** A claim and a burial update the row in place. A burial
 //! holds its row, deletes the key's retriable job, then makes the row dead; no

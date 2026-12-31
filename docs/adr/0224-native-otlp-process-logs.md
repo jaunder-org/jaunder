@@ -194,7 +194,7 @@ Decision:
 As of [#2303](https://github.com/jaunder-org/jaunder/issues/2303), the rule
 above that `jaunder::` producers kept only verified location metadata and
 `db.system` no longer held for two exact producers
-([dead and retriable Jobs](drafts/dead-and-retriable-jobs.md)). In logs, the
+([dead and retriable Jobs](0295-dead-and-retriable-jobs.md)). In logs, the
 Collector also kept `kind`, `attempt`, `attempts`, `outcome`, `failure`,
 `diagnostic`, `payload` and `committed` for `jaunder::job_queue::runner`, and
 `identifier` and `reason` for `jaunder::job_queue::mail::reset_request`, the
