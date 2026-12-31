@@ -44,6 +44,20 @@ call `gh` work again. Every gate stays green on the new pins.
 - Prose that describes the second input changes with it: the
   `flake.nix`/`nix/dev-shells.nix` wiring and any docs mentioning it. ADR-0256's
   consequence stays as written, because it already predicts this.
+- **Breakages the bump caused, each fixed at its cause:**
+  - nixpkgs now ships leptosfmt 0.1.34, and the version check in our 0.1.33-era
+    source override fails. 0.1.34 contains the pinned fix commit (only CI and
+    release commits follow it), which is ADR-0118's own exit condition. So the
+    override goes, the devShell and the `scoped-leptosfmt` check take
+    `pkgs.leptosfmt`, and ADR-0118 becomes `deprecated`. The ARCHITECTURE.md
+    paragraph now covers only the vendoring adapter, which `wasm-bindgen-cli`
+    still uses.
+  - The ADR promoter pins `marko==2.2.4`, and nixpkgs now has 2.2.5. The 2.2.5
+    changes are parser fixes, and the promoter's own test suite passes on it, so
+    the pin moves to 2.2.5.
+  - The new `makeWrapper` rejects a whole `--prefix PATH : …` string as one
+    argument, so the promoter passes it as separate arguments, as `pg-run`
+    already does.
 
 ## Acceptance
 

@@ -772,12 +772,13 @@ let
       pkgs.python3Packages.pygithub
     ];
     makeWrapperArgs = [
-      "--prefix PATH : ${
-        pkgs.lib.makeBinPath [
-          pkgs.git
-          pkgs.prettier
-        ]
-      }"
+      "--prefix"
+      "PATH"
+      ":"
+      (pkgs.lib.makeBinPath [
+        pkgs.git
+        pkgs.prettier
+      ])
     ];
     nativeCheckInputs = [
       pkgs.python3Packages.pytestCheckHook
@@ -1191,32 +1192,6 @@ let
     }
   );
 
-  # leptosfmt pinned past its last release (#420): 0.1.33 mangles wrapping
-  # generic component tags; the fix is merged upstream but unreleased.
-  # REMOVE THIS OVERRIDE once a leptosfmt release later than 0.1.33
-  # exists: drop this binding and take `pkgs.leptosfmt` again. The
-  # override mechanics (`src` swap, the `cargoDeps` cascade, Crane's
-  # static.crates.io vendoring adapter, and why `version` stays "0.1.33")
-  # are in docs/adr/0118-leptosfmt-pinned-past-release.md.
-  leptosfmt = pkgs.leptosfmt.overrideAttrs (_old: rec {
-    src = pkgs.fetchFromGitHub {
-      owner = "bram209";
-      repo = "leptosfmt";
-      rev = "8b4194ba33eee417ababdd15498940014fd6d237";
-      # PR #167 bumps a `prettyplease` submodule; replacing `src`
-      # wholesale drops nixpkgs' own `fetchSubmodules`, so it is restated.
-      fetchSubmodules = true;
-      hash = "sha256-F06Ag99rCn3qZywdxyP7ULOgyhbSzWNe+drBDZJWVxo=";
-    };
-    # Overriding `src` alone is not enough: nixpkgs passes `cargoHash`,
-    # which `buildRustPackage` consumes *before* `overrideAttrs` applies,
-    # so the 0.1.33 vendor tree would survive a bare `src` swap.
-    cargoDeps = vendorCargoDepsForBuildRustPackage {
-      name = "leptosfmt";
-      inherit src;
-    };
-  });
-
   # --- leptos-CSR client (#177/#180) --------------------------------------
   # The client-side-render wasm binary — the only client (#180).
   # `csrWasmBundle` runs wasm-bindgen over it, then Vite bundles it with the
@@ -1488,7 +1463,7 @@ let
   e2ePackage = pkgs.buildNpmPackage {
     name = "jaunder-e2e";
     src = ../end2end;
-    npmDepsHash = "sha256-5CoGIp+bFkuxLiwfdCSIBDaREC99bQnh6sMpmyj7IBc=";
+    npmDepsHash = "sha256-eq/M/N8lZw70sdRrY/TXwYOUCcOsgLGE3yuQP3+TvBc=";
     dontNpmBuild = true;
     installPhase = ''
       mkdir -p $out
@@ -1656,7 +1631,6 @@ in
       cargo-crap
       wasm-bindgen-cli
       wasmTestWebdriverConfig
-      leptosfmt
       csrWasmBundle
       e2ePackage
       nodeModulesSetup

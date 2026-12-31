@@ -37,7 +37,6 @@ let
     cargo-crap
     wasm-bindgen-cli
     wasmTestWebdriverConfig
-    leptosfmt
     csrWasmBundle
     e2ePackage
     nodeModulesSetup
@@ -3962,8 +3961,8 @@ rust-format =
     {
       # These bring their real transitive source/vendor/build closures; the
       # direct source filter alone does not promise cache isolation.
-      # scoped-leptosfmt runs the pin through `dev` as well.
-      nativeBuildInputs = [ devBin self.packages.${system}.repository-policy toolchain leptosfmt ];
+      # scoped-leptosfmt runs the formatter through `dev` as well.
+      nativeBuildInputs = [ devBin self.packages.${system}.repository-policy toolchain pkgs.leptosfmt ];
       JAUNDER_PRODUCT_CARGO_HOME = "${appOfflineCargoHome}";
       JAUNDER_TOOLS_CARGO_HOME = "${toolsOfflineCargoHome}";
     }

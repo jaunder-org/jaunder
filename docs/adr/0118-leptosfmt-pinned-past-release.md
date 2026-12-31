@@ -1,7 +1,11 @@
 # ADR-0118: leptosfmt is pinned past its last release
 
-- Status: accepted
+- Status: deprecated
 - Date: 2026-08-11
+
+2026-12-31 (#2329): leptosfmt 0.1.34 contains the fix, so the nixpkgs bump drops
+the override and the devShell takes `pkgs.leptosfmt` again. The vendoring
+adapter described below now serves only `wasm-bindgen-cli`.
 
 ## Context
 
