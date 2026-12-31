@@ -7,7 +7,7 @@
 - Amended: 2026-11-25 — `packages.site` is removed (#2120)
 - Amended: 2026-12-31 — the module declares host-keyed instances with
   per-instance `bind` defaulting to a Unix socket (#2324,
-  docs/adr/drafts/multi-instance-nixos-deployment.md)
+  docs/adr/0297-multi-instance-nixos-deployment.md)
 
 ## Context
 

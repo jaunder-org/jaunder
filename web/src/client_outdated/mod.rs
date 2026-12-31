@@ -1,5 +1,5 @@
 //! Stale-client detection (#2333,
-//! `docs/adr/drafts/stale-web-client-build-handshake.md`).
+//! `docs/adr/0298-stale-web-client-build-handshake.md`).
 //!
 //! A tab keeps running the WASM it booted with long after a deploy. Every
 //! server-function request therefore names that build in [`BUILD_HEADER`]; the

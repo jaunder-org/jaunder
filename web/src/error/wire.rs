@@ -29,7 +29,7 @@ pub enum WebError {
     /// The calling tab runs a different build than the server. Its wire name and
     /// HTTP 412 are permanent: only an outdated client ever receives them, so
     /// every past client must still read them
-    /// (`docs/adr/drafts/stale-web-client-build-handshake.md`).
+    /// (`docs/adr/0298-stale-web-client-build-handshake.md`).
     #[error("Jaunder was updated. Reload the page to continue.")]
     ClientOutdated,
     #[error("storage error: {message}")]

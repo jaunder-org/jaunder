@@ -3,7 +3,7 @@
 //! Before any server function runs, a request naming a different WASM build than
 //! this server serves is answered with HTTP 412 and `WebError::ClientOutdated`, so a
 //! stale tab never applies a mutation whose response it cannot read
-//! (`docs/adr/drafts/stale-web-client-build-handshake.md`).
+//! (`docs/adr/0298-stale-web-client-build-handshake.md`).
 //!
 //! `server_fn` encodes every application error as HTTP 500. This adapter consumes
 //! `WebError`'s classifications at the single `/api` seam: an error the caller caused,
