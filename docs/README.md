@@ -326,6 +326,8 @@ convention). See the Status column below for each ADR's current status.
 | [0294](adr/0294-unix-socket-listener-and-transport-peer-trust.md)        | Unix-socket listener and Transport Peer trust                                                                | accepted   |
 | [0295](adr/0295-dead-and-retriable-jobs.md)                              | Dead Jobs are deleted and logged; only retriable Jobs are kept                                               | accepted   |
 | [0296](adr/0296-job-kinds-have-their-own-runner-slots.md)                | Each Job kind has its own runner slots                                                                       | accepted   |
+| [0297](adr/0297-multi-instance-nixos-deployment.md)                      | Multiple isolated instances per NixOS host                                                                   | accepted   |
+| [0298](adr/0298-stale-web-client-build-handshake.md)                     | Stale web clients are rejected by a build handshake                                                          | accepted   |
 
 <!-- adr-table:end -->
 

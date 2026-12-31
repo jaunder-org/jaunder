@@ -1,20 +1,20 @@
-# ADR-DRAFT: Stale web clients are rejected by a build handshake
+# ADR-0298: Stale web clients are rejected by a build handshake
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-31
 - Issue: [#2333](https://github.com/jaunder-org/jaunder/issues/2333)
 
 ## Context
 
 The web client is a long-lived SPA
-([ADR-0076](../0076-no-full-load-spa-navigation.md)), so a tab opened before a
+([ADR-0076](0076-no-full-load-spa-navigation.md)), so a tab opened before a
 deploy keeps running the old WASM indefinitely. Content-sensitive asset names
-([ADR-0236](../0236-csr-vite-content-addressed-assets.md)) invalidate caches but
-do nothing for a loaded tab. A reshaped server-function payload then breaks the
-old tab: responses fail to decode, and a mutation the server applied is reported
-to the author as a failure (#2328 nested `PostEditorSnapshot`, after which an
-old tab's `posts::update` saved, failed to decode, and on retry hit the content
-etag conflict of [ADR-0293](../0293-web-editor-content-etag.md)).
+([ADR-0236](0236-csr-vite-content-addressed-assets.md)) invalidate caches but do
+nothing for a loaded tab. A reshaped server-function payload then breaks the old
+tab: responses fail to decode, and a mutation the server applied is reported to
+the author as a failure (#2328 nested `PostEditorSnapshot`, after which an old
+tab's `posts::update` saved, failed to decode, and on retry hit the content etag
+conflict of [ADR-0293](0293-web-editor-content-etag.md)).
 
 Server-function wire types are compiled into the WASM, so the WASM's identity is
 exactly what an old tab and a new server can disagree on. The server already
@@ -47,7 +47,7 @@ knows the URL it booted from.
    editor text stays visible. Its Reload button performs a user-initiated
    document load: the old bundle cannot continue against the new server.
 
-- Amends [ADR-0076](../0076-no-full-load-spa-navigation.md): its scan keeps no
+- Amends [ADR-0076](0076-no-full-load-spa-navigation.md): its scan keeps no
   general allowlist, but exempts exactly one file,
   `web/src/client_outdated/component.rs`, for this stale-build Reload. Every
   other in-app navigation remains client-side.

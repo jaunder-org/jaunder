@@ -1,17 +1,17 @@
-# ADR-DRAFT: Multiple isolated instances per NixOS host
+# ADR-0297: Multiple isolated instances per NixOS host
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-31
 - Issue: [#2324](https://github.com/jaunder-org/jaunder/issues/2324)
 
 ## Context
 
-[ADR-0142](../0142-declarative-nixos-deployment-package-outputs.md) defined
+[ADR-0142](0142-declarative-nixos-deployment-package-outputs.md) defined
 `nixosModules.jaunder` as an adapter from Jaunder's process configuration to one
 systemd service with a fixed `jaunder` user and state directory.
-[ADR-0196](../0196-single-host-nixos-deployment-stack.md) composed one
+[ADR-0196](0196-single-host-nixos-deployment-stack.md) composed one
 loopback-bound instance behind Caddy, and
-[ADR-0205](../0205-trusted-proxy-client-ip.md) had that stack trust exactly
+[ADR-0205](0205-trusted-proxy-client-ip.md) had that stack trust exactly
 `127.0.0.1/32`. Operators who run several low-volume blogs on one server had to
 hand-write units outside the modules, because a second instance collided on
 user, unit, state directory, port and database.

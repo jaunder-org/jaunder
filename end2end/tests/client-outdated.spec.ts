@@ -1,6 +1,6 @@
 // #2333: a tab running another WASM build is stopped at the server-function
 // boundary. The author keeps their unsaved text and reloads by choice
-// (docs/adr/drafts/stale-web-client-build-handshake.md).
+// (docs/adr/0298-stale-web-client-build-handshake.md).
 import type { Route } from "@playwright/test";
 import { test, expect } from "./fixtures";
 import { click, waitForMount } from "./helpers";

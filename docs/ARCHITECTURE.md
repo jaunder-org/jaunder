@@ -2575,7 +2575,7 @@ dropped (`audiences::create`, not `create_audience`) and the ident is verb-led.
 `/api/*` is the CSR client's private protocol; the public stable API is AtomPub.
 
 That private protocol is guarded by a **build handshake**
-([proposed stale web client build handshake](adr/drafts/stale-web-client-build-handshake.md)).
+([proposed stale web client build handshake](adr/0298-stale-web-client-build-handshake.md)).
 The macro also names `client = crate::client_outdated::BuildClient`: on wasm it
 wraps the framework's browser client to send `x-jaunder-build`, the hashed WASM
 URL the tab booted from (`window.__jaunderWasmUrl`); on the host it is the
@@ -2770,7 +2770,7 @@ only the result of a `.location()` method call chained to `replace`, `assign`,
 `reload`, or `set_href`. It has no allowlist; its rule exempts exactly one file,
 `web/src/client_outdated/component.rs`, whose author-clicked Reload is the one
 in-app document load, for a tab whose build the server rejects
-([proposed stale web client build handshake](adr/drafts/stale-web-client-build-handshake.md)).
+([proposed stale web client build handshake](adr/0298-stale-web-client-build-handshake.md)).
 Its location-bearing diagnostic directs callers to `leptos_router`'s
 `use_navigate()` and [#592](https://github.com/jaunder-org/jaunder/issues/592).
 The companion `ast-grep-tests` definition runs the committed native fixtures.
@@ -3392,7 +3392,7 @@ default string list serialized to `JAUNDER_TRUSTED_PROXIES`. The owned stack
 reaches each instance over a Unix socket only Caddy can open, so it sets exactly
 `unix` (trust socket peers), and removes inbound `Forwarded`, leaving Caddy to
 produce the trusted-proxy-aware `X-Forwarded-For` chain
-([multiple isolated instances per NixOS host](adr/drafts/multi-instance-nixos-deployment.md)).
+([multiple isolated instances per NixOS host](adr/0297-multi-instance-nixos-deployment.md)).
 CDN ranges remain Caddy configuration rather than Jaunder defaults.
 
 **What is inside the executable.** Two `rust-embed` trees, so **no external file
@@ -3656,7 +3656,7 @@ own `enable` and the ADR-0142 operator options `package`, `bind`, `db` and
 `prod`, the empty-by-default `trustedProxies` string list from the
 [trusted proxy client-IP derivation](adr/0205-trusted-proxy-client-ip.md), and
 `name` and `socketGroup`
-([multiple isolated instances per NixOS host](adr/drafts/multi-instance-nixos-deployment.md)).
+([multiple isolated instances per NixOS host](adr/0297-multi-instance-nixos-deployment.md)).
 `name` defaults to `jaunder-` plus the lowercased host with dots as hyphens; its
 type admits only system user names of at most 31 characters, and enabled
 instances must not share one. For each enabled instance the module creates a
@@ -3681,7 +3681,7 @@ development only.
 `services.jaunder.stack` as a complete single-host composition
 ([single-host NixOS deployment stack](adr/0196-single-host-nixos-deployment-stack.md))
 for any number of instances
-([multiple isolated instances per NixOS host](adr/drafts/multi-instance-nixos-deployment.md)).
+([multiple isolated instances per NixOS host](adr/0297-multi-instance-nixos-deployment.md)).
 Each enabled `services.jaunder.stack.instances.<host>` enables the minimal
 instance of the same key in production mode with its default socket bind
 (asserted), `socketGroup` set to Caddy's group, and
