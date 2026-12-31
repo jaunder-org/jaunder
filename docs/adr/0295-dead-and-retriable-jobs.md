@@ -1,23 +1,23 @@
-# ADR-DRAFT: Dead Jobs are deleted and logged; only retriable Jobs are kept
+# ADR-0295: Dead Jobs are deleted and logged; only retriable Jobs are kept
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-29
 - Issue: [#2303](https://github.com/jaunder-org/jaunder/issues/2303)
 
 ## Context
 
-[ADR-0286](../0286-durable-job-queue-in-the-application-database.md) kept every
-Job that failed for good as a dead letter for seven days, and banned its
-payload, key and diagnostic from traces, logs and metrics. Two things followed.
-A Job with no future value, such as mail the relay refused for good or a
+[ADR-0286](0286-durable-job-queue-in-the-application-database.md) kept every Job
+that failed for good as a dead letter for seven days, and banned its payload,
+key and diagnostic from traces, logs and metrics. Two things followed. A Job
+with no future value, such as mail the relay refused for good or a
 password-reset request past its hour, sat in the database for a week holding an
 address or an identifier as submitted, and nothing could come of it. And an
 operator could not count such failures or look for patterns, because nothing
 about them reached the logs.
 
-[ADR-0011](../0011-unified-observability.md) and
-[ADR-0147](../0147-decision-path-observability.md) ban email addresses and other
-PII from telemetry. [ADR-0224](../0224-native-otlp-process-logs.md)'s Collector
+[ADR-0011](0011-unified-observability.md) and
+[ADR-0147](0147-decision-path-observability.md) ban email addresses and other
+PII from telemetry. [ADR-0224](0224-native-otlp-process-logs.md)'s Collector
 policy keeps, for every `jaunder::*` log producer, only the log location, so
 even `job.attempt.ended`'s kind and outcome were dropped before VictoriaLogs.
 
@@ -97,7 +97,7 @@ keys and diagnostics. Traces and metrics still carry only the failure class.
   does not cover `job.dead` or `password_reset.request.unmatched`. It still
   covers spans, span fields, metrics and every other event.
 - The 2026-12-09 addendum to
-  [ADR-0167](../0167-bounded-transient-data-retention.md) said a Job that failed
+  [ADR-0167](0167-bounded-transient-data-retention.md) said a Job that failed
   for good became a dead letter kept for seven days. Only a retriable Job is
   kept now; a dead one leaves no row. How long the logs are kept stays with the
   Collector.
@@ -151,4 +151,4 @@ Other consequences:
   [#2325](https://github.com/jaunder-org/jaunder/issues/2325).
 
 Current state:
-[ARCHITECTURE.md, "Background jobs"](../../ARCHITECTURE.md#background-jobs).
+[ARCHITECTURE.md, "Background jobs"](../ARCHITECTURE.md#background-jobs).

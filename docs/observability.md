@@ -219,9 +219,9 @@ SpanTrace fields and independent WARN+/panic capture remain separate.
 
 Two INFO log events carry what a failed Job held, so that operators can count
 such failures and look for patterns. They are the telemetry PII rule's exception
-([dead and retriable Jobs](adr/drafts/dead-and-retriable-jobs.md)): the
-Collector keeps their fields for their exact producers, in logs only, and span
-events of those producers stay cut down to location.
+([dead and retriable Jobs](adr/0295-dead-and-retriable-jobs.md)): the Collector
+keeps their fields for their exact producers, in logs only, and span events of
+those producers stay cut down to location.
 
 **`job.dead`**, from scope `jaunder::job_queue::runner`, is logged once for each
 Dead Job: one deleted because its expiry passed or its handler declared the

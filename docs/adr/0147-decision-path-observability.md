@@ -74,7 +74,7 @@ non-branch-named child operation span for timing.
 
 As of [#2303](https://github.com/jaunder-org/jaunder/issues/2303), the ban above
 on raw emails in telemetry did not cover two log events
-([dead and retriable Jobs](drafts/dead-and-retriable-jobs.md)): `job.dead` from
+([dead and retriable Jobs](0295-dead-and-retriable-jobs.md)): `job.dead` from
 `jaunder::job_queue::runner`, and `password_reset.request.unmatched` from
 `jaunder::job_queue::mail::reset_request`. `job.dead` carried a dead Job's
 payload and diagnostic, which could name a recipient or quote a remote reply,
