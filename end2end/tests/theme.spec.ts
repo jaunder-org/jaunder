@@ -84,18 +84,22 @@ test(
         },
       );
       expect(response.ok(), await response.text()).toBeTruthy();
-      const preview = (await response.json()) as {
-        post: {
-          title: string | null;
-          body: string;
-          post: { rendered_title: string | null };
-        };
-      };
-      expect(preview.post.title).toBe(`Visual *Timeline* Post ${index}`);
-      expect(preview.post.post.rendered_title).toBe(
+      const { post } = (
+        (await response.json()) as {
+          snapshot: {
+            post: {
+              title: string | null;
+              body: string;
+              post: { rendered_title: string | null };
+            };
+          };
+        }
+      ).snapshot;
+      expect(post.title).toBe(`Visual *Timeline* Post ${index}`);
+      expect(post.post.rendered_title).toBe(
         `Visual <em>Timeline</em> Post ${index}`,
       );
-      expect(preview.post.body).toBe(
+      expect(post.body).toBe(
         `# Visual *Timeline* Post ${index}\n\nBody for Visual *Timeline* Post ${index}`,
       );
     }

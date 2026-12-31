@@ -40,7 +40,7 @@ async function expectStoredFormat(page: Page, postId: number, format: Format) {
     form: { post_id: String(postId) },
   });
   expect(fetched.ok()).toBe(true);
-  expect((await fetched.json()).post.format).toBe(format);
+  expect((await fetched.json()).snapshot.post.format).toBe(format);
 }
 
 async function publish(page: Page): Promise<number> {

@@ -1497,7 +1497,8 @@ async function storedPostBody(page: Page, postId: number): Promise<string> {
     fetched.ok(),
     `get_preview failed (${fetched.status()}): ${await fetched.text()}`,
   ).toBeTruthy();
-  return ((await fetched.json()) as { post: { body: string } }).post.body;
+  return ((await fetched.json()) as { snapshot: { post: { body: string } } })
+    .snapshot.post.body;
 }
 
 // #2316: each editor sends the content etag it loaded, so a save from a tab
@@ -3932,9 +3933,9 @@ test.describe("scheduled editor local time", () => {
       `get_preview failed before untouched save (${before.status()}): ${await before.text()}`,
     ).toBeTruthy();
     const beforePreview = (await before.json()) as {
-      post: { post: { published_at: string } };
+      snapshot: { post: { post: { published_at: string } } };
     };
-    const original = beforePreview.post.post.published_at;
+    const original = beforePreview.snapshot.post.post.published_at;
     // PostgreSQL normalizes to microseconds while SQLite retains nanoseconds.
     // Both must retain sub-minute precision; equality below proves the editor is lossless.
     expect(original).toContain(".123456");
@@ -3950,9 +3951,9 @@ test.describe("scheduled editor local time", () => {
       `get_preview failed after untouched save (${after.status()}): ${await after.text()}`,
     ).toBeTruthy();
     const afterPreview = (await after.json()) as {
-      post: { post: { published_at: string } };
+      snapshot: { post: { post: { published_at: string } } };
     };
-    expect(afterPreview.post.post.published_at).toBe(original);
+    expect(afterPreview.snapshot.post.post.published_at).toBe(original);
   });
 
   test("an author can reschedule, unpublish, draft, and reschedule a Post", async ({

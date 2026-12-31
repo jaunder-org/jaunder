@@ -387,23 +387,22 @@ pub struct AuthoredPostSnapshot {
 /// audiences means a skew between their two reads can only cause a false
 /// "changed elsewhere", never a lost update (#2316).
 ///
-/// Flattened so the wire stays the `AuthoredPostSnapshot` object with two
-/// added fields.
+/// Nested rather than `#[serde(flatten)]`, for the reasons [`AuthoredPost`]
+/// records (#2328).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PostEditorSnapshot {
-    #[serde(flatten)]
     pub snapshot: AuthoredPostSnapshot,
     pub audience: AudienceSelection,
     pub content_etag: ETag,
 }
 
-/// A saved update: the [`SavedPost`] fields plus the content validator of the
+/// A saved update: the saved [`SavedPost`] beside the content validator of the
 /// state the update wrote, for the editor's next conditional save.
 ///
-/// Flattened so the wire stays the `SavedPost` object with one added field.
+/// Nested rather than `#[serde(flatten)]`, for the reasons [`AuthoredPost`]
+/// records (#2328).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdatedPost {
-    #[serde(flatten)]
     pub post: SavedPost,
     pub content_etag: ETag,
 }
@@ -1935,6 +1934,63 @@ mod server_tests {
             post_id: PostId::from(post_id),
             ..owned_post(UserId::from(1))
         }
+    }
+
+    // The editor wire types nest their inner value under its field name rather than
+    // flattening it, for the reasons `common::seed::AuthoredPost` records (#2328).
+    // Pin both shapes and their round trip.
+    #[test]
+    fn editor_wire_types_nest_their_inner_value() {
+        use super::{AuthoredPostSnapshot, PostEditorSnapshot, SavedPost, UpdatedPost};
+        use crate::posts::server::authored_post;
+        use common::test_support::{parse_etag, parse_root_relative_url, parse_utc_instant};
+        use common::time::PublicationTimezone;
+        use common::visibility::AudienceSelection;
+        use std::collections::BTreeSet;
+
+        let preview = PostEditorSnapshot {
+            snapshot: AuthoredPostSnapshot {
+                post: authored_post(owned_post(UserId::from(1)), true),
+                fetched_at: parse_utc_instant("2026-01-01T00:00:00Z"),
+            },
+            audience: AudienceSelection::default(),
+            content_etag: parse_etag("\"sha256-loaded\""),
+        };
+        let json = serde_json::to_value(&preview).unwrap();
+        assert_eq!(
+            json.as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["audience", "content_etag", "snapshot"]),
+        );
+        assert_eq!(json["snapshot"]["post"]["post"]["post_id"], 1);
+        assert_eq!(
+            json["snapshot"]["fetched_at"],
+            "2026-01-01T00:00:00.000000000Z"
+        );
+        assert_eq!(
+            serde_json::from_value::<PostEditorSnapshot>(json).unwrap(),
+            preview
+        );
+
+        let saved = UpdatedPost {
+            post: SavedPost {
+                timezone: PublicationTimezone::utc(),
+                post_id: PostId::from(1),
+                slug: "hello".parse::<Slug>().unwrap(),
+                published_at: None,
+                permalink: parse_root_relative_url("/~alice/posts/1"),
+            },
+            content_etag: parse_etag("\"sha256-saved\""),
+        };
+        let json = serde_json::to_string(&saved).unwrap();
+        assert_eq!(
+            json,
+            r#"{"post":{"timezone":"UTC","post_id":1,"slug":"hello","published_at":null,"permalink":"/~alice/posts/1"},"content_etag":"\"sha256-saved\""}"#
+        );
+        assert_eq!(serde_json::from_str::<UpdatedPost>(&json).unwrap(), saved);
     }
 
     #[test]
