@@ -44,6 +44,13 @@ range. PostgreSQL remains native microseconds, including existing pre/post-2000
 quantization; it gains finite bounds from `0001-01-01T00:00:00.000000Z` through
 `9999-12-30T22:00:00.999999Z`, rejecting both infinities. No precision redesign.
 
+> **Annotation (2026-12-31).** As of #2334, the shared fixed-nine output above
+> applied to human-readable serde formats only; binary serde formats received
+> `UtcInstant`'s `{ seconds, nanos }` structure
+> ([binary-serde-structure decision](drafts/binary-serde-encodes-structure.md)).
+> Display and SQLite output were unchanged. Current truth:
+> [ARCHITECTURE.md](../ARCHITECTURE.md).
+
 Normalize and enforce this explicit SQLite population, retaining nullability:
 
 | Table                                                              | Columns                                                                         |

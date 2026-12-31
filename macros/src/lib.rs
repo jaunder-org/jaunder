@@ -3,7 +3,9 @@
 //! trio.
 
 use proc_macro::TokenStream;
-use syn::{Data, DeriveInput, Fields, parse_macro_input};
+use syn::punctuated::Punctuated;
+use syn::token::Comma;
+use syn::{Data, DeriveInput, Fields, Variant, parse_macro_input};
 
 mod id_newtype;
 mod num_newtype;
@@ -635,19 +637,61 @@ pub(crate) fn with_leading_param(base: &syn::Generics, extra: syn::GenericParam)
     merged
 }
 
+/// A type's **binary** serde form, for a type whose structure is not a string
+/// (docs/adr/drafts/binary-serde-encodes-structure.md). Each field is a function-body
+/// expression over `serializer` / `deserializer`, used only when the format is not
+/// human-readable.
+pub(crate) struct StructuralForm {
+    pub(crate) serialize: proc_macro2::TokenStream,
+    pub(crate) deserialize: proc_macro2::TokenStream,
+}
+
 /// Emits the validating string serde bridge shared by string newtypes and text enums.
 ///
 /// Serialization borrows the caller's string expression. Deserialization deliberately
 /// owns a `String` before routing through `FromStr`, preserving bare `serde_qs` form
 /// decoding and the domain validation chokepoint (ADR-0063/0091).
+///
+/// With a `structural` form, that string bridge serves human-readable formats only and
+/// binary formats take the structural one. Without it (a string newtype, whose
+/// structure already is a string), every format takes the string bridge.
 pub(crate) fn fallible_string_serde_impls(
     name: &syn::Ident,
     generics: &syn::Generics,
     serialize_expr: &proc_macro2::TokenStream,
+    structural: Option<&StructuralForm>,
 ) -> proc_macro2::TokenStream {
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     let de = with_leading_param(generics, syn::parse_quote!('de));
     let (de_impl_generics, _, _) = de.split_for_impl();
+    let text_serialize = quote::quote! { serializer.serialize_str(#serialize_expr) };
+    let text_deserialize = quote::quote! {
+        let s = <::std::string::String as ::serde::Deserialize>::deserialize(deserializer)?;
+        <#name #ty_generics as ::core::str::FromStr>::from_str(&s)
+            .map_err(::serde::de::Error::custom)
+    };
+    let (serialize_body, deserialize_body) = match structural {
+        None => (text_serialize, text_deserialize),
+        Some(StructuralForm {
+            serialize,
+            deserialize,
+        }) => (
+            quote::quote! {
+                if ::serde::Serializer::is_human_readable(&serializer) {
+                    #text_serialize
+                } else {
+                    #serialize
+                }
+            },
+            quote::quote! {
+                if ::serde::Deserializer::is_human_readable(&deserializer) {
+                    #text_deserialize
+                } else {
+                    #deserialize
+                }
+            },
+        ),
+    };
     quote::quote! {
         #[automatically_derived]
         impl #impl_generics ::serde::Serialize for #name #ty_generics #where_clause {
@@ -655,7 +699,7 @@ pub(crate) fn fallible_string_serde_impls(
                 &self,
                 serializer: S,
             ) -> ::core::result::Result<S::Ok, S::Error> {
-                serializer.serialize_str(#serialize_expr)
+                #serialize_body
             }
         }
 
@@ -664,9 +708,7 @@ pub(crate) fn fallible_string_serde_impls(
             fn deserialize<D: ::serde::Deserializer<'de>>(
                 deserializer: D,
             ) -> ::core::result::Result<Self, D::Error> {
-                let s = <::std::string::String as ::serde::Deserialize>::deserialize(deserializer)?;
-                <#name #ty_generics as ::core::str::FromStr>::from_str(&s)
-                    .map_err(::serde::de::Error::custom)
+                #deserialize_body
             }
         }
     }
@@ -677,25 +719,28 @@ pub(crate) fn fallible_string_serde_impls(
 /// Mirrors [`require_newtype_shape`], including its rejection of generics: the emitted
 /// impls carry no `impl_generics`/`where_clause`, so a generic enum would otherwise fail
 /// confusingly at the user's site instead of clearly here.
-pub(crate) fn require_enum_shape(
-    input: &DeriveInput,
+///
+/// Returns the validated variants.
+pub(crate) fn require_enum_shape<'a>(
+    input: &'a DeriveInput,
     macro_name: &str,
     example: &str,
-) -> syn::Result<()> {
-    let unit_enum = matches!(
-        &input.data,
-        Data::Enum(e) if e.variants.iter().all(|v| matches!(v.fields, Fields::Unit)),
-    );
+) -> syn::Result<&'a Punctuated<Variant, Comma>> {
+    let unit_variants = match &input.data {
+        Data::Enum(e) if e.variants.iter().all(|v| matches!(v.fields, Fields::Unit)) => {
+            Some(&e.variants)
+        }
+        _ => None,
+    };
     let non_generic = input.generics.params.is_empty() && input.generics.where_clause.is_none();
-    if unit_enum && non_generic {
-        Ok(())
-    } else {
-        Err(syn::Error::new_spanned(
+    match unit_variants {
+        Some(variants) if non_generic => Ok(variants),
+        _ => Err(syn::Error::new_spanned(
             input,
             format!(
                 "{macro_name} requires a non-generic enum with only unit variants like `{example}`"
             ),
-        ))
+        )),
     }
 }
 
@@ -859,7 +904,9 @@ mod tests {
     /// stronger than `require_newtype_shape`'s tests above, which assert only `is_err()`
     /// and so would pass on an anonymous diagnostic.
     fn assert_rejected_naming_macro(input: &DeriveInput) {
+        // `map` drops the validated variants, which have no `Debug` for `expect_err`.
         let err = require_enum_shape(input, "text_enum", "enum X { A }")
+            .map(|_| ())
             .expect_err("this shape must be rejected");
         assert!(
             err.to_string().contains("text_enum"),
@@ -883,9 +930,11 @@ mod tests {
     }
 
     #[test]
-    fn require_enum_shape_accepts_a_unit_enum() {
+    fn require_enum_shape_accepts_a_unit_enum_returning_its_variants() {
         let input: DeriveInput = parse_quote! { enum X { A, B } };
-        assert!(require_enum_shape(&input, "text_enum", "enum X { A }").is_ok());
+        let variants = require_enum_shape(&input, "text_enum", "enum X { A }").unwrap();
+        let idents: Vec<_> = variants.iter().map(|v| v.ident.to_string()).collect();
+        assert_eq!(idents, ["A", "B"]);
     }
 
     #[test]

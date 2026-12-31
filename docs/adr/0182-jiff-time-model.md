@@ -66,6 +66,14 @@ integration alone does not provide.
 > and this decision's other settings remained intact. Current time-model truth:
 > [ARCHITECTURE.md](../ARCHITECTURE.md).
 
+> **Annotation (2026-12-31).** As of #2334, `UtcInstant` stored Jiff's canonical
+> seconds/nanoseconds pair rather than wrapping `Timestamp`, and `PermalinkDate`
+> stored its civil date's year/month/day. Their RFC 3339 and ISO serde forms
+> applied to human-readable formats only; binary formats received their
+> structure
+> ([binary-serde-structure decision](drafts/binary-serde-encodes-structure.md)).
+> Current time-model truth: [ARCHITECTURE.md](../ARCHITECTURE.md).
+
 This decision supersedes only the Chrono-specific implementation portions of
 [ADR-0056](0056-web-canonical-colocated-leptos.md),
 [ADR-0072](0072-timestamps-cross-boundary-as-utcinstant.md), and
