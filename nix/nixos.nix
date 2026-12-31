@@ -23,11 +23,11 @@ let
   # most 63 letters, digits or hyphens, each starting and ending with a letter
   # or digit. Instances are keyed by their public host name.
   isDnsHostName =
-    lib: value:
+    value:
     value != null
     && (
       let
-        labels = lib.splitString "." value;
+        labels = nixpkgs.lib.splitString "." value;
         validLabel =
           label:
           builtins.stringLength label <= 63
@@ -130,7 +130,7 @@ let
       config = lib.mkIf (enabled != [ ]) {
         assertions = [
           {
-            assertion = builtins.all (isDnsHostName lib) enabledKeys;
+            assertion = builtins.all isDnsHostName enabledKeys;
             message = "services.jaunder.instances keys must be DNS host names: at most 253 ASCII characters, dot-separated nonempty labels of at most 63 ASCII letters, digits, or hyphens, each starting and ending with a letter or digit.";
           }
           {
@@ -244,7 +244,6 @@ let
       ''));
       nonWhitespace = value: value != null && builtins.match "^[[:space:]]*$" value == null;
       caddyToken = value: builtins.match "^[A-Za-z0-9._-]+$" value != null;
-      dnsHostName = isDnsHostName lib;
       normalizedDnsHostName = value: lib.toLower value;
       # Enabled stack instances, keyed by host name, each joined with the
       # minimal-module instance of the same key that it configures.
@@ -258,7 +257,7 @@ let
       # Instances Caddy serves, under their case-folded host name. An invalid
       # key gets no Caddy configuration; the minimal module's assertion
       # rejects it.
-      served = map (entry: entry // { host = normalizedDnsHostName entry.host; }) (builtins.filter (entry: dnsHostName entry.host) deployed);
+      served = map (entry: entry // { host = normalizedDnsHostName entry.host; }) (builtins.filter (entry: isDnsHostName entry.host) deployed);
       servedHosts = map (entry: entry.host) served;
       postgresqlInstances = map (entry: entry.instance.name) (builtins.filter (entry: entry.database == "postgresql") deployed);
       bcryptHash = builtins.match "^\\$2[ab]\\$(0[4-9]|[12][0-9]|3[01])\\$[./0-9A-Za-z]{53}$" cfg.observability.basicAuth.passwordHash != null;
@@ -291,9 +290,9 @@ let
         && decodedBase64Length salt >= 8
         && validUnpaddedBase64 hash
         && decodedBase64Length hash >= 4);
-      observabilityHostName = if dnsHostName cfg.observability.hostName then normalizedDnsHostName cfg.observability.hostName else "invalid-observability-host.invalid";
+      observabilityHostName = if isDnsHostName cfg.observability.hostName then normalizedDnsHostName cfg.observability.hostName else "invalid-observability-host.invalid";
       fileAuth = cfg.observability.basicAuth.credentialsFile != null;
-      managedFileAuth = fileAuth && dnsHostName cfg.observability.hostName;
+      managedFileAuth = fileAuth && isDnsHostName cfg.observability.hostName;
       hashAlgorithm = if fileAuth then cfg.observability.basicAuth.credentialsFileAlgorithm else if bcryptHash then "bcrypt" else "argon2id";
       # Caddy writes JSON log files the Collector tails and parses into fields
       # (docs/adr/0290-caddy-structured-log-files.md).
@@ -309,9 +308,9 @@ let
       caddyLogFiles = map (name: "${caddyLogDir}/${name}") (
         [ "caddy.log" ]
         ++ map caddyAccessLog servedHosts
-        ++ lib.optional (dnsHostName cfg.observability.hostName) (caddyAccessLog observabilityHostName)
+        ++ lib.optional (isDnsHostName cfg.observability.hostName) (caddyAccessLog observabilityHostName)
       );
-      observabilityIngress = lib.optionalString (dnsHostName cfg.observability.hostName) ''
+      observabilityIngress = lib.optionalString (isDnsHostName cfg.observability.hostName) ''
         # The stores remain credential-free on loopback; this is their only remote access path.
         basic_auth ${hashAlgorithm} {
           ${if fileAuth then "import {$CREDENTIALS_DIRECTORY}/jaunder-observability" else "${cfg.observability.basicAuth.username} ${cfg.observability.basicAuth.passwordHash}"}
@@ -399,7 +398,7 @@ let
           }
           {
             jaunderStack = true;
-            assertion = cfg.observability.hostName == null || dnsHostName cfg.observability.hostName;
+            assertion = cfg.observability.hostName == null || isDnsHostName cfg.observability.hostName;
             message = "services.jaunder.stack.observability.hostName must be a DNS hostname when configured: at most 253 ASCII characters, dot-separated nonempty labels of at most 63 ASCII letters, digits, or hyphens, each starting and ending with a letter or digit.";
           }
           {
@@ -474,7 +473,7 @@ let
               '';
             }
           ) served)
-          // lib.optionalAttrs (dnsHostName cfg.observability.hostName) {
+          // lib.optionalAttrs (isDnsHostName cfg.observability.hostName) {
             ${observabilityHostName} = {
               logFormat = caddyLogFile (caddyAccessLog observabilityHostName);
               extraConfig = observabilityIngress;
