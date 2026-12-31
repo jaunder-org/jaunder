@@ -1,6 +1,6 @@
 //! The `serve` listener: a TCP address, or a Unix domain socket file that this
 //! process creates, clears when stale, and removes on graceful shutdown
-//! (`docs/adr/drafts/unix-socket-listener-and-transport-peer-trust.md`).
+//! (`docs/adr/0294-unix-socket-listener-and-transport-peer-trust.md`).
 //!
 //! The socket's mode and group are the ordinary `bind(2)` result (process umask
 //! and group, or a setgid parent directory's group); the service manager owns

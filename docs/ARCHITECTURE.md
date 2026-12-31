@@ -3255,7 +3255,7 @@ refuses a live socket or a non-socket path. Graceful shutdown removes the bound
 socket only while the path still names it. Jaunder never changes the socket's
 mode or owner; the service manager's umask, group and directory decide who may
 connect
-([Unix-socket listener and Transport Peer trust](adr/drafts/unix-socket-listener-and-transport-peer-trust.md)).
+([Unix-socket listener and Transport Peer trust](adr/0294-unix-socket-listener-and-transport-peer-trust.md)).
 
 The direct socket endpoint is retained as the Transport Peer. `jaunder serve`
 trusts no forwarding header by default; operators may declare trusted proxy
@@ -3272,7 +3272,7 @@ IP, so it is trusted only through the literal `unix` trusted-proxy member, and
 without a usable forwarded chain it yields no Effective Client IP. Jaunder walks
 its canonical, agreed chain itself for both kinds, leaving only CIDR parsing and
 membership to `axum-client-addr`
-([Unix-socket listener and Transport Peer trust](adr/drafts/unix-socket-listener-and-transport-peer-trust.md)).
+([Unix-socket listener and Transport Peer trust](adr/0294-unix-socket-listener-and-transport-peer-trust.md)).
 The minimal NixOS module exposes `services.jaunder.trustedProxies`, an empty-by-
 default string list serialized to `JAUNDER_TRUSTED_PROXIES`. The owned stack
 sets exactly `127.0.0.1/32` for its hard-coded Caddy hop and removes inbound

@@ -1,6 +1,6 @@
-# ADR-DRAFT: Unix-socket listener and Transport Peer trust
+# ADR-0294: Unix-socket listener and Transport Peer trust
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-30
 - Issue: [#2323](https://github.com/jaunder-org/jaunder/issues/2323)
 
@@ -11,21 +11,20 @@ one reverse proxy must allocate and track a loopback port for each. A Unix
 domain socket per instance removes that bookkeeping, and the file's permissions
 decide who may connect.
 
-The [trusted proxy client-IP derivation](../0205-trusted-proxy-client-ip.md)
-roots forwarding trust in the Transport Peer's IP, and leaves the right-to-left
-chain walk to `axum-client-addr`. A Unix-socket peer has no IP. That crate's
-resolver needs one to start, and axum supplies `SocketAddr` connect info only
-for TCP, so on a Unix listener the peer would silently be missing.
+The [trusted proxy client-IP derivation](0205-trusted-proxy-client-ip.md) roots
+forwarding trust in the Transport Peer's IP, and leaves the right-to-left chain
+walk to `axum-client-addr`. A Unix-socket peer has no IP. That crate's resolver
+needs one to start, and axum supplies `SocketAddr` connect info only for TCP, so
+on a Unix listener the peer would silently be missing.
 
 Other decisions assume TCP:
 
-- The
-  [elisp live integration harness](../0035-elisp-live-integration-harness.md)
+- The [elisp live integration harness](0035-elisp-live-integration-harness.md)
   publishes `{ip, port, pid, start_time}` in `runtime.json`.
-- [Identity-verified local shutdown](../0181-identity-verified-local-shutdown.md)
+- [Identity-verified local shutdown](0181-identity-verified-local-shutdown.md)
   refuses a "port-zero" startup identity.
 - The
-  [process configuration CLI contract](../0144-process-configuration-cli-contract.md)
+  [process configuration CLI contract](0144-process-configuration-cli-contract.md)
   defines `--bind` as a socket address.
 
 ## Decision
@@ -95,13 +94,13 @@ The runtime-file schema has a second form, so a discovery consumer that only
 reads `ip`/`port` cannot find a Unix-bound instance; the current harnesses bind
 TCP. A forced exit leaves a stale socket file until the next start.
 
-- Amends [ADR-0205](../0205-trusted-proxy-client-ip.md): the Transport Peer may
-  be a Unix socket peer, trusted only through the `unix` member, and Jaunder
-  walks the chain itself, leaving only CIDR parsing and membership to
+- Amends [ADR-0205](0205-trusted-proxy-client-ip.md): the Transport Peer may be
+  a Unix socket peer, trusted only through the `unix` member, and Jaunder walks
+  the chain itself, leaving only CIDR parsing and membership to
   `axum-client-addr`.
-- Amends [ADR-0035](../0035-elisp-live-integration-harness.md): `runtime.json`
+- Amends [ADR-0035](0035-elisp-live-integration-harness.md): `runtime.json`
   gains the `socket` form beside `{ip, port}`.
-- Amends [ADR-0181](../0181-identity-verified-local-shutdown.md): `shut-down`
+- Amends [ADR-0181](0181-identity-verified-local-shutdown.md): `shut-down`
   refuses a not-yet-bound identity of either form, not only a port-zero one.
-- Amends [ADR-0144](../0144-process-configuration-cli-contract.md): `--bind` and
+- Amends [ADR-0144](0144-process-configuration-cli-contract.md): `--bind` and
   `JAUNDER_BIND` accept `unix:<absolute path>`.

@@ -323,6 +323,7 @@ convention). See the Status column below for each ADR's current status.
 | [0291](adr/0291-sync-next-by-rebasing-onto-main.md)                      | `next` is synced by rebasing it onto `main`                                                                  | accepted   |
 | [0292](adr/0292-server-application-shape.md)                             | The server's application shape: jobs, pure decisions, no Crux                                                | accepted   |
 | [0293](adr/0293-web-editor-content-etag.md)                              | Web Post editor saves are conditional on the content etag                                                    | accepted   |
+| [0294](adr/0294-unix-socket-listener-and-transport-peer-trust.md)        | Unix-socket listener and Transport Peer trust                                                                | accepted   |
 
 <!-- adr-table:end -->
 
