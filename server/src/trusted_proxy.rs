@@ -5,7 +5,7 @@
 //! bounds work, and walks the agreed chain from the Transport Peer toward the
 //! first untrusted hop. Jaunder owns that walk because a Unix-socket peer has no
 //! IP to start the dependency's resolver from
-//! (`docs/adr/drafts/unix-socket-listener-and-transport-peer-trust.md`).
+//! (`docs/adr/0294-unix-socket-listener-and-transport-peer-trust.md`).
 
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},

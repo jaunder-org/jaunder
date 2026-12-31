@@ -6,7 +6,7 @@
 //! for TCP, whose pre-bind reservation has port zero. A Unix-socket serve writes
 //! `{ "socket": <absolute path>, "pid", "start_time" }` once bound, with a null
 //! `socket` before; either way the listener field is the readiness signal
-//! (`docs/adr/drafts/unix-socket-listener-and-transport-peer-trust.md`).
+//! (`docs/adr/0294-unix-socket-listener-and-transport-peer-trust.md`).
 //! The JSON file is the out-of-process discovery contract. The adjacent OS-backed
 //! `.lock` file is the startup mutex: its kernel lock, not its on-disk existence,
 //! determines whether another live instance owns the storage directory. We still
