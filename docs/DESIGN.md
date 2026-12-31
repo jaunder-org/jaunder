@@ -20,35 +20,37 @@ termination.
 ### NixOS deployment stack
 
 For a supported single-host production composition, import
-`nixosModules.jaunder-stack` and declare its application host:
+`nixosModules.jaunder-stack` and declare each application host it serves
+([multi-instance deployment](deployment.md#instances-are-isolated)):
 
 ```nix
 {
   imports = [ inputs.jaunder.nixosModules.jaunder-stack ];
 
-  services.jaunder.stack = {
+  services.jaunder.stack.instances."jaunder.example.com" = {
     enable = true;
-    hostName = "jaunder.example.com";
     database = "sqlite"; # or "postgresql" for the host's local instance
   };
 }
 ```
 
 The stack makes Caddy the only public listener on ports 80 and 443, with
-automatic HTTPS for the application host. It trusts only its immediate loopback
-Caddy hop (`127.0.0.1/32`) for client-address forwarding, removes inbound
-`Forwarded` before proxying, and lets Caddy construct the `X-Forwarded-For`
-chain. Each application or optional observability host name must be a DNS
-hostname of at most 253 ASCII characters: dot-separated, nonempty labels of at
-most 63 ASCII letters, digits, or hyphens, each beginning and ending with a
-letter or digit. The optional observability host must differ from the
-application host after lowercasing, because same-host Caddy definitions collide
-and could authenticate or replace the application route. It runs production-mode
-Jaunder, the OpenTelemetry Collector, VictoriaMetrics, VictoriaLogs, and
-VictoriaTraces. The collector and all Victoria services, including their
-built-in UIs, remain loopback-only. The collector sends metrics, logs, and
-traces directly to the native `/metrics`, `/logs`, and `/traces` ingestion
-prefixes over loopback; this traffic never traverses Caddy.
+automatic HTTPS for every application host. Caddy reaches each instance over
+that instance's Unix socket, which only Caddy can open, so each instance trusts
+exactly its socket peers (`trustedProxies = [ "unix" ]`) for client-address
+forwarding. Caddy removes inbound `Forwarded` before proxying and constructs the
+`X-Forwarded-For` chain. Each application or optional observability host name
+must be a DNS hostname of at most 253 ASCII characters: dot-separated, nonempty
+labels of at most 63 ASCII letters, digits, or hyphens, each beginning and
+ending with a letter or digit. Application hosts must be distinct, and the
+optional observability host must differ from all of them, after lowercasing,
+because same-host Caddy definitions collide and could authenticate or replace an
+application route. It runs production-mode Jaunder instances and one shared
+OpenTelemetry Collector, VictoriaMetrics, VictoriaLogs, and VictoriaTraces. The
+collector and all Victoria services, including their built-in UIs, remain
+loopback-only. The collector sends metrics, logs, and traces directly to the
+native `/metrics`, `/logs`, and `/traces` ingestion prefixes over loopback; this
+traffic never traverses Caddy.
 
 #### AtomPub encoding and conditional writes
 
@@ -80,10 +82,11 @@ combined configuration. This is the
 ### Trusted reverse proxies
 
 Jaunder trusts no forwarding header by default. For a custom NixOS deployment,
-set only the addresses or CIDRs that can directly connect to Jaunder:
+set only the peers that can directly connect to Jaunder: `unix` for the proxy
+that reaches the instance's socket, or the addresses or CIDRs of a TCP proxy:
 
 ```nix
-services.jaunder = {
+services.jaunder.instances."jaunder.example.com" = {
   enable = true;
   prod = true;
   bind = "127.0.0.1:3000";
@@ -144,7 +147,7 @@ jaunder.example.com {
 }
 ```
 
-To roll back forwarding attribution, clear `services.jaunder.trustedProxies`,
+To roll back forwarding attribution, clear the instance's `trustedProxies`,
 rebuild the host, and restart the service. Jaunder then ignores every forwarding
 header and uses the Transport Peer again. This setting is diagnostic context,
 not authentication or authorization evidence.
@@ -203,11 +206,11 @@ timestamp similarity is not correlation. See
 
 Jaunder sends logs, traces and metrics to the stack's loopback OTLP Collector.
 Logs use the existing OTLP receiver, shared privacy transform and batch
-processor, then the VictoriaLogs exporter; the stack does not ingest
-`jaunder.service` or arbitrary host journals and does not parse stdout JSON into
-logs. Ordinary application messages are not mirrored to stdout/journald. CLI
-command results and fixed local stderr failure diagnostics remain separate. In
-custom deployments without a configured OTLP endpoint, ordinary pretty/JSON
+processor, then the VictoriaLogs exporter; the stack does not ingest instance
+unit (`<name>.service`) or other host journals and does not parse stdout JSON
+into logs. Ordinary application messages are not mirrored to stdout/journald.
+CLI command results and fixed local stderr failure diagnostics remain separate.
+In custom deployments without a configured OTLP endpoint, ordinary pretty/JSON
 stdout logging and its local filters remain available. The shared endpoint
 precedence is `JAUNDER_OTEL_EXPORTER_OTLP_ENDPOINT`, then
 `OTEL_EXPORTER_OTLP_ENDPOINT`.
@@ -281,7 +284,7 @@ If records are missing or malformed:
    local `JAUNDER_LOG_FILTER`, `RUST_LOG`, `--verbose` and `off` do not control
    OTLP admission. All application severities, including DEBUG/TRACE, are
    offered.
-2. Check `journalctl -u jaunder.service` for fixed local logger diagnostics and
+2. Check `journalctl -u <name>.service` for fixed local logger diagnostics and
    `journalctl -u opentelemetry-collector.service` for downstream routing/store
    failures. The service journal is a failure-diagnostic source, not an ordinary
    application-log copy. Do not share endpoint credentials or raw payloads.
@@ -325,8 +328,7 @@ proxying. Collector ingestion stays credential-free on loopback.
 {
   imports = [ inputs.jaunder.nixosModules.jaunder-stack ];
   services.jaunder.stack = {
-    enable = true;
-    hostName = "jaunder.example.com";
+    instances."jaunder.example.com".enable = true;
     observability = {
       hostName = "observe.example.com";
       basicAuth = {
@@ -507,11 +509,11 @@ application data: `jaunder backup` and `jaunder restore` neither include nor
 recover it. Back up the telemetry stores separately if their retained evidence
 is required.
 
-Every graceful stop of `jaunder.service` — `systemctl stop`/restart, or
-`nixos-rebuild switch` restarting it — writes one final Jaunder backup when a
-backup destination is saved, so the unit sets `TimeoutStopSec = "15min"`. A
-backup that takes longer needs a larger
-`systemd.services.jaunder.serviceConfig.TimeoutStopSec`; systemd otherwise kills
+Every graceful stop of an instance unit (`<name>.service`) —
+`systemctl stop`/restart, or `nixos-rebuild switch` restarting it — writes one
+final Jaunder backup when a backup destination is saved, so the unit sets
+`TimeoutStopSec = "15min"`. A backup that takes longer needs a larger
+`systemd.services.<name>.serviceConfig.TimeoutStopSec`; systemd otherwise kills
 the stop midway, which leaves an ignored work directory rather than a counted
 backup. The `/admin/backups` page also offers **Back Up Now**.
 

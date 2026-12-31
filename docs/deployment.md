@@ -8,50 +8,104 @@ to a reverse proxy in front of it ([ADR-0008](adr/0008-deployment-model.md)).
 
 ### NixOS: the single-host stack (preferred)
 
-`nixosModules.jaunder-stack` deploys a complete instance on one host: Caddy with
-automatic HTTPS as the only public listener (ports 80 and 443), production-mode
-Jaunder on loopback, and a loopback-only OpenTelemetry Collector with
-VictoriaMetrics, VictoriaLogs and VictoriaTraces.
+`nixosModules.jaunder-stack` deploys one or more Jaunder instances on one host:
+Caddy with automatic HTTPS as the only public listener (ports 80 and 443),
+production-mode Jaunder behind it on a Unix socket per instance, and a
+loopback-only OpenTelemetry Collector with VictoriaMetrics, VictoriaLogs and
+VictoriaTraces that every instance shares. Instances are keyed by their public
+host name, the way Caddy's virtual hosts are:
 
 ```nix
 {
   imports = [ inputs.jaunder.nixosModules.jaunder-stack ];
 
-  services.jaunder.stack = {
-    enable = true;
-    hostName = "jaunder.example.com"; # public DNS name pointing at this host
-    database = "sqlite"; # or "postgresql" for this host's local PostgreSQL
+  services.jaunder.stack.instances = {
+    # Public DNS names pointing at this host.
+    "blog.example.com".enable = true; # SQLite by default
+    "notes.example.org" = {
+      enable = true;
+      database = "postgresql"; # this host's local PostgreSQL
+    };
   };
 }
 ```
 
-In PostgreSQL mode the stack creates a `jaunder` role and database on the host's
-ordinary PostgreSQL service and connects over its Unix socket with peer
+The shared services run while at least one stack instance is enabled. In
+PostgreSQL mode the stack creates a role and database for the instance on the
+host's ordinary PostgreSQL service and connects over its Unix socket with peer
 authentication, so there is no database password. The
 [stack runbook](DESIGN.md#nixos-deployment-stack) covers forwarding trust, the
 observability UIs and their optional Basic Auth host, retention, and the stack's
 PostgreSQL boundaries.
 
-### NixOS: the minimal module behind your own proxy
+### Instances are isolated
 
-`nixosModules.jaunder` runs only the Jaunder service. Use it when you already
-run a reverse proxy, database or observability. Set production mode explicitly,
-keep Jaunder on loopback, and trust only the proxy that connects to it
-([trusted reverse proxies](DESIGN.md#trusted-reverse-proxies)):
+Each instance has a host-side **name**, by default `jaunder-` plus its host name
+with dots turned into hyphens: `blog.example.com` becomes
+`jaunder-blog-example-com`. The name is the instance's system user and group,
+its `<name>.service` unit, its state directory and home `/var/lib/<name>`, its
+SQLite file `/var/lib/<name>/data/jaunder.db` and, in PostgreSQL mode, its role
+and database. A name must be a valid system user name of at most 31 characters;
+when the default is too long, or two instances would share one, set it
+explicitly with `services.jaunder.instances.<host>.name`.
+
+Instances share no data. Each runs as its own user with a `0700` state
+directory, so one instance's user cannot read another's database, Media or
+backups, and restarting, upgrading or losing one leaves the others running.
+Their logs, traces and metrics carry `service.instance.id=<name>` in the shared
+stores, and Caddy writes one access log per host name.
+
+Each instance listens on `/run/jaunder/<name>/jaunder.sock`. That directory is
+owned by the instance's user and by Caddy's group, with the setgid bit, and the
+unit runs with `UMask=0007`, so the socket is `0770` and only Caddy can connect.
+As a consequence the files Jaunder writes are readable and writable by the
+instance's own group, which contains only its user.
+
+### Upgrading from the single-instance options
+
+Earlier releases served exactly one instance, configured with
+`services.jaunder.stack.{enable,hostName,database}`; those options, and
+`services.jaunder.{enable,package,bind,db,prod,trustedProxies}`, are now removed
+and fail evaluation with a pointer here. To keep an existing instance's user
+`jaunder`, `jaunder.service`, `/var/lib/jaunder` and its database in place, give
+it the name `jaunder`:
 
 ```nix
-services.jaunder = {
+services.jaunder.instances."jaunder.example.com".name = "jaunder";
+services.jaunder.stack.instances."jaunder.example.com" = {
   enable = true;
-  prod = true;
-  bind = "127.0.0.1:3000";
-  db = "sqlite:/var/lib/jaunder/data/jaunder.db";
-  trustedProxies = [ "127.0.0.1/32" ];
+  database = "sqlite"; # whatever `stack.database` was
 };
 ```
 
-The module owns the `jaunder` user, the `/var/lib/jaunder` state directory,
-initialization (`jaunder init --skip-if-exists` before every start), and restart
-on failure. You own the proxy, TLS certificates and any secret injection.
+Options you set on Caddy's virtual host for that host name keep working. After
+the rebuild Caddy reaches Jaunder over the socket instead of `127.0.0.1:3000`;
+no data moves.
+
+### NixOS: the minimal module behind your own proxy
+
+`nixosModules.jaunder` runs only the Jaunder services. Use it when you already
+run a reverse proxy, database or observability. Set production mode explicitly
+and trust only the proxy that connects to it
+([trusted reverse proxies](DESIGN.md#trusted-reverse-proxies)):
+
+```nix
+services.jaunder.instances."blog.example.com" = {
+  enable = true;
+  prod = true;
+  # Listens on unix:/run/jaunder/jaunder-blog-example-com/jaunder.sock.
+  socketGroup = "nginx"; # your proxy's group
+  trustedProxies = [ "unix" ];
+};
+```
+
+`socketGroup` defaults to the instance's own group, so nobody else can connect
+until you name your proxy's group. A TCP listener is still available, for
+example `bind = "127.0.0.1:3000"` with `trustedProxies = [ "127.0.0.1/32" ]`;
+the module then creates no socket directory. The module owns each instance's
+user, state directory, initialization (`jaunder init --skip-if-exists` before
+every start), and restart on failure. You own the proxy, TLS certificates and
+any secret injection.
 
 ### Without NixOS
 
@@ -103,11 +157,12 @@ role's file can be the one `JAUNDER_DB_PASSWORD_FILE` names below.
 
 Give the PostgreSQL password to Jaunder in a file named by
 `JAUNDER_DB_PASSWORD_FILE`. Never put it in the database URL, on a command line
-or in the Nix store. With the minimal module, point the variable at a runtime
-file that your secret manager writes and that the `jaunder` user can read:
+or in the Nix store. With the minimal module, point the instance's unit at a
+runtime file that your secret manager writes and that the instance's user can
+read:
 
 ```nix
-systemd.services.jaunder.environment.JAUNDER_DB_PASSWORD_FILE =
+systemd.services.jaunder-blog-example-com.environment.JAUNDER_DB_PASSWORD_FILE =
   "/run/secrets/jaunder-db-password";
 ```
 
@@ -115,18 +170,20 @@ systemd.services.jaunder.environment.JAUNDER_DB_PASSWORD_FILE =
 
 CLI commands default to `--storage-path ./data` and
 `--db sqlite:./data/jaunder.db`, and they do not read the service's environment.
-On NixOS, run them as the `jaunder` user from `/var/lib/jaunder` (its home), for
-example `sudo -iu jaunder jaunder backup --path /srv/backups/now`. That matches
-a SQLite instance. A PostgreSQL stack also needs
-`--db 'postgresql://jaunder@localhost/jaunder?host=/run/postgresql'`. Elsewhere,
+On NixOS, run them as the instance's user from its home `/var/lib/<name>`, for
+example
+`sudo -iu jaunder-blog-example-com jaunder backup --path /srv/backups/now`. That
+matches a SQLite instance. A PostgreSQL stack instance also needs
+`--db 'postgresql://<name>@localhost/<name>?host=/run/postgresql'`. Elsewhere,
 pass the instance's `--storage-path` and `--db` explicitly.
 
 ## Upgrade
 
-Change the package (update the flake input, or `services.jaunder.package`) and
-rebuild. The service stops gracefully and the new build migrates the database as
-it starts. A manual deployment replaces the binary and restarts it through its
-service manager. Neither path has a separate migration step.
+Change the package (update the flake input, or
+`services.jaunder.instances.<host>.package` for one instance) and rebuild. The
+service stops gracefully and the new build migrates the database as it starts. A
+manual deployment replaces the binary and restarts it through its service
+manager. Neither path has a separate migration step.
 
 Syndication Feed regeneration and WebSub publication run as background jobs.
 Upgrading across migration 0057 drops the old `feed_events` table without
@@ -170,9 +227,9 @@ deployment. No Jaunder process may be running on it. A target on which
 
 1. Prepare a target with its own storage path and database, and run
    `jaunder init` on it. A new NixOS host has already initialized itself and
-   started the service at boot, so only run `systemctl stop jaunder`.
+   started the service at boot, so only run `systemctl stop <name>`.
 2. Restore the backup, a directory or a `.tar.gz` archive, as the same user the
-   service runs as (on NixOS, `sudo -iu jaunder`):
+   service runs as (on NixOS, `sudo -iu <name>`):
 
    ```bash
    jaunder restore --storage-path <target-state> --db <target-db> <backup>

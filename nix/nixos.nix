@@ -19,6 +19,28 @@ let
     OTELCOL_HTTP_ENDPOINT = "127.0.0.1:4318";
   };
 
+  # A DNS host name: at most 253 ASCII characters, dot-separated labels of at
+  # most 63 letters, digits or hyphens, each starting and ending with a letter
+  # or digit. Instances are keyed by their public host name.
+  isDnsHostName =
+    lib: value:
+    value != null
+    && (
+      let
+        labels = lib.splitString "." value;
+        validLabel =
+          label:
+          builtins.stringLength label <= 63
+          && builtins.match "^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$" label != null;
+      in
+      builtins.stringLength value <= 253 && builtins.all validLabel labels
+    );
+
+  # The directory and socket an instance listens on by default. The module
+  # owns this directory; a custom `unix:` bind brings its own.
+  instanceSocketDir = name: "/run/jaunder/${name}";
+  defaultInstanceBind = name: "unix:${instanceSocketDir name}/jaunder.sock";
+
   jaunderModule =
     {
       lib,
@@ -28,85 +50,182 @@ let
     }:
     let
       cfg = config.services.jaunder;
+      enabledInstances = lib.filterAttrs (_: instance: instance.enable) cfg.instances;
+      enabled = lib.attrValues enabledInstances;
+      enabledKeys = lib.attrNames enabledInstances;
+      enabledNames = map (instance: instance.name) enabled;
+      # Checked by the option type, not an assertion: NixOS aborts, uncatchably,
+      # on a user name of 32 or more characters as soon as it sees one.
+      systemUserName =
+        lib.types.addCheck (lib.types.strMatching "[a-z_][a-z0-9_-]*") (value: builtins.stringLength value <= 31)
+        // {
+          description = "system user name ([a-z_][a-z0-9_-]*, at most 31 characters; set `name` explicitly when the one derived from the host name does not fit)";
+        };
+      instanceModule =
+        { name, config, ... }:
+        {
+          options = {
+            enable = lib.mkEnableOption "this Jaunder instance";
+
+            name = lib.mkOption {
+              type = systemUserName;
+              default = "jaunder-" + lib.replaceStrings [ "." ] [ "-" ] (lib.toLower name);
+              defaultText = lib.literalExpression ''"jaunder-" + <host name, lowercased, dots replaced by hyphens>'';
+              description = "The instance's system user, group, systemd unit, state directory (/var/lib/<name>) and, on PostgreSQL, its role and database.";
+            };
+
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.jaunder;
+              defaultText = lib.literalExpression "self.packages.\${system}.jaunder";
+              description = "The Jaunder build the instance runs.";
+            };
+
+            bind = lib.mkOption {
+              type = lib.types.str;
+              default = defaultInstanceBind config.name;
+              defaultText = lib.literalExpression ''"unix:/run/jaunder/<name>/jaunder.sock"'';
+              description = "Listen address passed via JAUNDER_BIND: `unix:<absolute path>` or a TCP address.";
+            };
+
+            db = lib.mkOption {
+              type = lib.types.str;
+              default = "sqlite:./data/jaunder.db";
+              description = "Database URL passed to jaunder via JAUNDER_DB.";
+            };
+
+            prod = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+            };
+
+            trustedProxies = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
+              description = "Proxy addresses or CIDRs trusted to supply forwarding headers; `unix` trusts Unix-socket peers.";
+            };
+
+            socketGroup = lib.mkOption {
+              type = lib.types.str;
+              default = config.name;
+              defaultText = lib.literalExpression "<name>";
+              description = "Group allowed to connect to the default socket: the proxy's group.";
+            };
+          };
+        };
+      removedOption =
+        option:
+        lib.mkRemovedOptionModule [ "services" "jaunder" option ]
+          "Declare each instance under services.jaunder.instances.<host name>; see docs/deployment.md.";
     in
     {
-      options.services.jaunder = {
-        enable = lib.mkEnableOption "the Jaunder service";
+      imports = map removedOption [ "enable" "package" "bind" "db" "prod" "trustedProxies" ];
 
-        package = lib.mkOption {
-          type = lib.types.package;
-          default = self.packages.${pkgs.stdenv.hostPlatform.system}.jaunder;
-          defaultText = lib.literalExpression "self.packages.\${system}.jaunder";
-          description = "The Jaunder build the service runs.";
-        };
-
-        bind = lib.mkOption {
-          type = lib.types.str;
-          default = "127.0.0.1:3000";
-        };
-
-        db = lib.mkOption {
-          type = lib.types.str;
-          default = "sqlite:./data/jaunder.db";
-          description = "Database URL passed to jaunder via JAUNDER_DB.";
-        };
-
-        prod = lib.mkOption {
-          type = lib.types.bool;
-          default = false;
-        };
-
-        trustedProxies = lib.mkOption {
-          type = lib.types.listOf lib.types.str;
-          default = [ ];
-          description = "Proxy addresses or CIDRs trusted to supply forwarding headers.";
-        };
+      options.services.jaunder.instances = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.submodule instanceModule);
+        default = { };
+        description = "Jaunder instances on this host, keyed by public host name. Each runs as its own user with its own state, database and unit.";
       };
 
-      config = lib.mkIf cfg.enable {
-        users.groups.jaunder = { };
-
-        users.users.jaunder = {
-          isNormalUser = true;
-          group = "jaunder";
-          home = "/var/lib/jaunder";
-          createHome = true;
-          packages = [ cfg.package ];
-          shell = pkgs.bashInteractive;
-        };
-
-        systemd.services.jaunder = {
-          description = "Jaunder";
-          wantedBy = [ "multi-user.target" ];
-          after = [ "network.target" ];
-          environment = {
-            JAUNDER_BIND = cfg.bind;
-            JAUNDER_DB = cfg.db;
+      config = lib.mkIf (enabled != [ ]) {
+        assertions = [
+          {
+            assertion = builtins.all (isDnsHostName lib) enabledKeys;
+            message = "services.jaunder.instances keys must be DNS host names: at most 253 ASCII characters, dot-separated nonempty labels of at most 63 ASCII letters, digits, or hyphens, each starting and ending with a letter or digit.";
           }
-          // lib.optionalAttrs (cfg.trustedProxies != [ ]) {
-            JAUNDER_TRUSTED_PROXIES = lib.concatStringsSep "," cfg.trustedProxies;
+          {
+            assertion = lib.allUnique enabledNames;
+            message = "Enabled services.jaunder.instances must have distinct names; set `name` explicitly on one of them.";
           }
-          // lib.optionalAttrs cfg.prod {
-            JAUNDER_ENV = "prod";
-          };
-          # No `target/site` symlink: the binary embeds its CSR bundle +
-          # public assets (#237), so it serves them with no external files.
-          preStart = ''
-            ${cfg.package}/bin/jaunder init --db "$JAUNDER_DB" --skip-if-exists
-          '';
-          serviceConfig = {
-            User = "jaunder";
-            Group = "jaunder";
-            StateDirectory = "jaunder";
-            WorkingDirectory = "%S/jaunder";
-            ExecStart = "${cfg.package}/bin/jaunder serve";
-            Restart = "on-failure";
-            RestartSec = "2s";
-            # Graceful stop takes a final backup; systemd's 90 s default would
-            # SIGKILL a large one midway.
-            TimeoutStopSec = "15min";
-          };
-        };
+        ];
+
+        users.groups = lib.listToAttrs (map (instance: lib.nameValuePair instance.name { }) enabled);
+
+        users.users = lib.listToAttrs (
+          map (
+            instance:
+            lib.nameValuePair instance.name {
+              isNormalUser = true;
+              group = instance.name;
+              home = "/var/lib/${instance.name}";
+              createHome = true;
+              packages = [ instance.package ];
+              shell = pkgs.bashInteractive;
+            }
+          ) enabled
+        );
+
+        # The setgid directory hands the socket the proxy's group, and the
+        # unit's UMask leaves it group-writable, so only that group can connect.
+        systemd.tmpfiles.settings."10-jaunder-sockets" =
+          let
+            socketInstances = builtins.filter (instance: instance.bind == defaultInstanceBind instance.name) enabled;
+          in
+          lib.optionalAttrs (socketInstances != [ ]) (
+            {
+              "/run/jaunder".d = {
+                mode = "0755";
+                user = "root";
+                group = "root";
+              };
+            }
+            // lib.listToAttrs (
+              map (
+                instance:
+                lib.nameValuePair (instanceSocketDir instance.name) {
+                  d = {
+                    mode = "2750";
+                    user = instance.name;
+                    group = instance.socketGroup;
+                  };
+                }
+              ) socketInstances
+            )
+          );
+
+        systemd.services = lib.listToAttrs (
+          map (
+            instance:
+            lib.nameValuePair instance.name {
+              description = "Jaunder (${instance.name})";
+              wantedBy = [ "multi-user.target" ];
+              after = [ "network.target" ];
+              environment = {
+                JAUNDER_BIND = instance.bind;
+                JAUNDER_DB = instance.db;
+              }
+              // lib.optionalAttrs (instance.trustedProxies != [ ]) {
+                JAUNDER_TRUSTED_PROXIES = lib.concatStringsSep "," instance.trustedProxies;
+              }
+              // lib.optionalAttrs instance.prod {
+                JAUNDER_ENV = "prod";
+              };
+              # No `target/site` symlink: the binary embeds its CSR bundle +
+              # public assets (#237), so it serves them with no external files.
+              preStart = ''
+                ${instance.package}/bin/jaunder init --db "$JAUNDER_DB" --skip-if-exists
+              '';
+              serviceConfig = {
+                User = instance.name;
+                Group = instance.name;
+                StateDirectory = instance.name;
+                # systemd's 0755 default would reopen the 0700 home to other
+                # instances' users on every start.
+                StateDirectoryMode = "0700";
+                WorkingDirectory = "%S/${instance.name}";
+                # Group-writable files let the setgid socket accept the proxy;
+                # the instance's own group holds only its user.
+                UMask = "0007";
+                ExecStart = "${instance.package}/bin/jaunder serve";
+                Restart = "on-failure";
+                RestartSec = "2s";
+                # Graceful stop takes a final backup; systemd's 90 s default would
+                # SIGKILL a large one midway.
+                TimeoutStopSec = "15min";
+              };
+            }
+          ) enabled
+        );
       };
     };
 
@@ -125,18 +244,19 @@ let
       ''));
       nonWhitespace = value: value != null && builtins.match "^[[:space:]]*$" value == null;
       caddyToken = value: builtins.match "^[A-Za-z0-9._-]+$" value != null;
-      dnsHostName = value:
-        value != null
-        && (
-          let
-            labels = lib.splitString "." value;
-            validLabel = label:
-              builtins.stringLength label <= 63
-              && builtins.match "^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$" label != null;
-          in
-          builtins.stringLength value <= 253 && builtins.all validLabel labels
-        );
+      dnsHostName = isDnsHostName lib;
       normalizedDnsHostName = value: lib.toLower value;
+      # Enabled stack instances, keyed by host name, each joined with the
+      # minimal-module instance of the same key that it configures.
+      stackInstances = lib.mapAttrs (host: stack: {
+        inherit host;
+        inherit (stack) database;
+        instance = config.services.jaunder.instances.${host};
+      }) (lib.filterAttrs (_: stack: stack.enable) cfg.instances);
+      deployed = lib.attrValues stackInstances;
+      active = deployed != [ ];
+      servedHosts = builtins.filter dnsHostName (map (entry: entry.host) deployed);
+      postgresqlInstances = map (entry: entry.instance.name) (builtins.filter (entry: entry.database == "postgresql") deployed);
       bcryptHash = builtins.match "^\\$2[ab]\\$(0[4-9]|[12][0-9]|3[01])\\$[./0-9A-Za-z]{53}$" cfg.observability.basicAuth.passwordHash != null;
       validUnpaddedBase64 = value:
         let
@@ -167,8 +287,6 @@ let
         && decodedBase64Length salt >= 8
         && validUnpaddedBase64 hash
         && decodedBase64Length hash >= 4);
-      postgresqlDatabase = cfg.database == "postgresql";
-      applicationHostName = if dnsHostName cfg.hostName then normalizedDnsHostName cfg.hostName else "invalid-stack-host.invalid";
       observabilityHostName = if dnsHostName cfg.observability.hostName then normalizedDnsHostName cfg.observability.hostName else "invalid-observability-host.invalid";
       fileAuth = cfg.observability.basicAuth.credentialsFile != null;
       managedFileAuth = fileAuth && dnsHostName cfg.observability.hostName;
@@ -185,7 +303,8 @@ let
       '';
       caddyAccessLog = host: "access-${host}.log";
       caddyLogFiles = map (name: "${caddyLogDir}/${name}") (
-        [ "caddy.log" (caddyAccessLog applicationHostName) ]
+        [ "caddy.log" ]
+        ++ map (host: caddyAccessLog (normalizedDnsHostName host)) servedHosts
         ++ lib.optional (dnsHostName cfg.observability.hostName) (caddyAccessLog observabilityHostName)
       );
       observabilityIngress = lib.optionalString (dnsHostName cfg.observability.hostName) ''
@@ -199,19 +318,25 @@ let
       '';
     in
     {
-      imports = [ jaunderModule ];
+      imports = [ jaunderModule ] ++ map (option:
+        lib.mkRemovedOptionModule [ "services" "jaunder" "stack" option ]
+          "Enable each host under services.jaunder.stack.instances.<host name>; see docs/deployment.md."
+      ) [ "enable" "hostName" "database" ];
 
       options.services.jaunder.stack = {
-        enable = lib.mkEnableOption "the single-host Jaunder deployment stack";
-        hostName = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          description = "Public application host name served by Caddy.";
-        };
-        database = lib.mkOption {
-          type = lib.types.enum [ "sqlite" "postgresql" ];
-          default = "sqlite";
-          description = "Database managed by the stack.";
+        instances = lib.mkOption {
+          type = lib.types.attrsOf (lib.types.submodule {
+            options = {
+              enable = lib.mkEnableOption "serving this host's Jaunder instance through the stack";
+              database = lib.mkOption {
+                type = lib.types.enum [ "sqlite" "postgresql" ];
+                default = "sqlite";
+                description = "Database managed by the stack for this instance.";
+              };
+            };
+          });
+          default = { };
+          description = "Hosts the stack serves, keyed by public host name. Each enables and configures the services.jaunder.instances entry of the same name; the shared Caddy, Collector and stores run while any is enabled.";
         };
         observability = {
           hostName = lib.mkOption {
@@ -252,12 +377,26 @@ let
         };
       };
 
-      config = lib.mkIf cfg.enable {
+      # The per-instance units sit in their own block: this one already
+      # defines systemd.services attributes by path.
+      config = lib.mkIf active (lib.mkMerge [
+      {
         assertions = [
           {
             jaunderStack = true;
-            assertion = dnsHostName cfg.hostName;
-            message = "services.jaunder.stack.hostName must be a DNS hostname: at most 253 ASCII characters, dot-separated nonempty labels of at most 63 ASCII letters, digits, or hyphens, each starting and ending with a letter or digit.";
+            assertion = builtins.all (entry: dnsHostName entry.host) deployed;
+            message = "services.jaunder.stack.instances keys must be DNS hostnames: at most 253 ASCII characters, dot-separated nonempty labels of at most 63 ASCII letters, digits, or hyphens, each starting and ending with a letter or digit.";
+          }
+          {
+            jaunderStack = true;
+            assertion = lib.allUnique (map normalizedDnsHostName servedHosts);
+            message = "services.jaunder.stack.instances host names must be distinct after DNS case normalization.";
+          }
+          {
+            jaunderStack = true;
+            # The Caddy upstream is the default socket path.
+            assertion = builtins.all (entry: entry.instance.bind == defaultInstanceBind entry.instance.name) deployed;
+            message = "services.jaunder.instances.<host>.bind must keep its default socket path for a host the stack serves.";
           }
           {
             jaunderStack = true;
@@ -276,8 +415,8 @@ let
           }
           {
             jaunderStack = true;
-            assertion = cfg.observability.hostName == null || normalizedDnsHostName cfg.observability.hostName != normalizedDnsHostName cfg.hostName;
-            message = "services.jaunder.stack.observability.hostName must differ from services.jaunder.stack.hostName after DNS case normalization when configured.";
+            assertion = cfg.observability.hostName == null || !(builtins.elem (normalizedDnsHostName cfg.observability.hostName) (map normalizedDnsHostName servedHosts));
+            message = "services.jaunder.stack.observability.hostName must differ from every services.jaunder.stack.instances host name after DNS case normalization when configured.";
           }
           {
             jaunderStack = true;
@@ -318,24 +457,28 @@ let
         });
 
         networking.firewall.allowedTCPPorts = [ 80 443 ];
-        services.caddy = lib.mkIf (dnsHostName cfg.hostName) {
+        services.caddy = lib.mkIf (servedHosts != [ ]) {
           enable = true;
           logFormat = ''
             ${caddyLogFile "caddy.log"}
             level ERROR
           '';
-          virtualHosts = {
-            ${applicationHostName} = {
-              logFormat = caddyLogFile (caddyAccessLog applicationHostName);
+          virtualHosts = lib.listToAttrs (map (entry:
+            let
+              host = normalizedDnsHostName entry.host;
+            in
+            lib.nameValuePair host {
+              logFormat = caddyLogFile (caddyAccessLog host);
               extraConfig = ''
-                reverse_proxy 127.0.0.1:3000 {
+                reverse_proxy unix/${instanceSocketDir entry.instance.name}/jaunder.sock {
                   # Caddy owns the X-Forwarded-For chain. Do not let callers
                   # supply a competing Forwarded chain to Jaunder.
                   header_up -Forwarded
                 }
               '';
-            };
-          } // lib.optionalAttrs (dnsHostName cfg.observability.hostName) {
+            }
+          ) (builtins.filter (entry: dnsHostName entry.host) deployed))
+          // lib.optionalAttrs (dnsHostName cfg.observability.hostName) {
             ${observabilityHostName} = {
               logFormat = caddyLogFile (caddyAccessLog observabilityHostName);
               extraConfig = observabilityIngress;
@@ -343,17 +486,19 @@ let
           };
         };
 
-        services.jaunder = {
-          enable = true;
-          bind = "127.0.0.1:3000";
-          prod = true;
-          trustedProxies = [ "127.0.0.1/32" ];
-          db = if postgresqlDatabase then "postgresql://jaunder@localhost/jaunder?host=/run/postgresql" else "sqlite:/var/lib/jaunder/data/jaunder.db";
-        };
-        systemd.services.jaunder.environment = {
-          JAUNDER_LOG_FORMAT = "json";
-          JAUNDER_OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:4317";
-        };
+        services.jaunder.instances = lib.mapAttrs (_: entry:
+          let
+            name = entry.instance.name;
+          in
+          {
+            enable = true;
+            prod = true;
+            # Caddy is the only peer on the socket.
+            trustedProxies = [ "unix" ];
+            socketGroup = config.services.caddy.group;
+            db = if entry.database == "postgresql" then "postgresql://${name}@localhost/${name}?host=/run/postgresql" else "sqlite:/var/lib/${name}/data/jaunder.db";
+          }
+        ) stackInstances;
 
         # Prefixes are native store routes, so collector traffic bypasses Caddy and Basic Auth.
         services.victoriametrics = {
@@ -457,19 +602,32 @@ let
           };
         };
 
-        services.postgresql = lib.mkIf postgresqlDatabase {
+        # Peer authentication: each instance's role is its system user.
+        services.postgresql = lib.mkIf (postgresqlInstances != [ ]) {
           enable = true;
-          ensureDatabases = [ "jaunder" ];
-          ensureUsers = [
-            {
-              name = "jaunder";
-              ensureDBOwnership = true;
-            }
-          ];
+          ensureDatabases = postgresqlInstances;
+          ensureUsers = map (name: {
+            inherit name;
+            ensureDBOwnership = true;
+          }) postgresqlInstances;
         };
-        systemd.services.jaunder.after = lib.mkIf postgresqlDatabase [ "postgresql.target" ];
-        systemd.services.jaunder.requires = lib.mkIf postgresqlDatabase [ "postgresql.target" ];
-      };
+      }
+      {
+        systemd.services = lib.listToAttrs (map (entry:
+          lib.nameValuePair entry.instance.name ({
+            environment = {
+              JAUNDER_LOG_FORMAT = "json";
+              JAUNDER_OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:4317";
+              # Tells each instance's signals apart in the shared stores.
+              OTEL_RESOURCE_ATTRIBUTES = "service.instance.id=${entry.instance.name}";
+            };
+          } // lib.optionalAttrs (entry.database == "postgresql") {
+            after = [ "postgresql.target" ];
+            requires = [ "postgresql.target" ];
+          })
+        ) deployed);
+      }
+      ]);
     };
 
   interactiveTestingVmModule =
@@ -511,8 +669,11 @@ let
 
       networking.firewall.allowedTCPPorts = [ 3000 ];
 
-      services.jaunder.enable = true;
-      services.jaunder.bind = "0.0.0.0:3000";
+      services.jaunder.instances.localhost = {
+        enable = true;
+        name = "jaunder";
+        bind = "0.0.0.0:3000";
+      };
 
       systemd.services.jaunder.environment = captureEnv;
 
