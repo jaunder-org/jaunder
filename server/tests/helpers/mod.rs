@@ -28,8 +28,8 @@ pub use atompub::{
 };
 pub use http::{
     ForeignReferenceResolver, MultipartFile, NarrowingResolver, PasswordResetAnswer,
-    TestHttpResponse, backup_runner, body_string, confirmed_created_post, confirmed_mutation,
-    confirmed_updated_post, get_asset, install_app_system_inventory, post_form,
+    TEST_SERVED_BUILD, TestHttpResponse, backup_runner, body_string, confirmed_created_post,
+    confirmed_mutation, confirmed_updated_post, get_asset, install_app_system_inventory, post_form,
     post_form_with_bearer, post_form_with_credentials, post_form_with_secure_flag, post_json,
     post_json_with_credentials, post_multipart, post_password_reset_form_with_dependencies,
     post_password_reset_request_with_dependencies, post_server_fn, post_server_fn_request_fixture,

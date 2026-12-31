@@ -303,7 +303,11 @@ pub(crate) fn expand(
 
     Ok(quote! {
         #(#attrs)*
-        #[::leptos::server(endpoint = #endpoint #(, #server_args)*)]
+        #[::leptos::server(
+            endpoint = #endpoint,
+            client = crate::client_outdated::BuildClient
+            #(, #server_args)*
+        )]
         #[::tracing::instrument(name = #span_name, skip_all #fields_arg)]
         #vis #sig #block
 
@@ -473,6 +477,21 @@ mod tests {
             &[],
         ));
         assert!(e.to_string().contains("submodule"), "{e}");
+    }
+
+    #[test]
+    fn every_expansion_uses_the_build_handshake_client() {
+        let f: syn::ItemFn = parse_quote! {
+            pub async fn list() -> WebResult<()> { do_it().await }
+        };
+        let out = expand("web/src/posts/api.rs", &[], f)
+            .expect("expands")
+            .to_string();
+
+        assert!(
+            out.contains("client = crate :: client_outdated :: BuildClient"),
+            "{out}"
+        );
     }
 
     #[test]

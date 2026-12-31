@@ -762,6 +762,7 @@ fn compose_server_router(
         ),
         contexts,
         projector,
+        crate::SERVED_BUILD,
     );
     let app = with_media_extensions(app, ownership, manager, locks, storage_path);
     let app = crate::context::with_post_account_extensions(

@@ -26,6 +26,12 @@ pub enum WebError {
     Validation { message: String },
     #[error("{message}")]
     Conflict { message: String },
+    /// The calling tab runs a different build than the server. Its wire name and
+    /// HTTP 412 are permanent: only an outdated client ever receives them, so
+    /// every past client must still read them
+    /// (`docs/adr/drafts/stale-web-client-build-handshake.md`).
+    #[error("Jaunder was updated. Reload the page to continue.")]
+    ClientOutdated,
     #[error("storage error: {message}")]
     Storage { message: String },
     #[error("server error: {message}")]
@@ -98,6 +104,7 @@ impl WebError {
             Self::NotFound { .. } => Some(StatusCode::NOT_FOUND),
             Self::Conflict { .. } => Some(StatusCode::CONFLICT),
             Self::Unavailable { .. } => Some(StatusCode::SERVICE_UNAVAILABLE),
+            Self::ClientOutdated => Some(StatusCode::PRECONDITION_FAILED),
             Self::Storage { .. } | Self::Server { .. } | Self::ServerFunction { .. } => None,
         }
     }
@@ -128,6 +135,8 @@ impl FromServerFnError for WebError {
 #[cfg(test)]
 mod tests {
     use super::WebError;
+    #[cfg(feature = "server")]
+    use crate::client_outdated::OUTDATED_STATUS;
     use leptos::prelude::FromServerFnError;
     use leptos::server_fn::{Decodes, Encodes, codec::JsonEncoding, error::ServerFnErrorErr};
 
@@ -205,5 +214,23 @@ mod tests {
 
         let decoded = <JsonEncoding as Decodes<WebError>>::decode(encoded).unwrap();
         assert_eq!(decoded, WebError::Unauthorized);
+    }
+
+    #[test]
+    fn client_outdated_keeps_its_permanent_wire_name() {
+        let encoded =
+            <JsonEncoding as Encodes<WebError>>::encode(&WebError::ClientOutdated).unwrap();
+        assert_eq!(encoded.as_ref(), br#""client_outdated""#);
+        assert_eq!(
+            <JsonEncoding as Decodes<WebError>>::decode(encoded).unwrap(),
+            WebError::ClientOutdated
+        );
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn client_outdated_projects_the_status_clients_recognize() {
+        let status = WebError::server_fn_error_status(&WebError::ClientOutdated.ser());
+        assert_eq!(status.map(|status| status.as_u16()), Some(OUTDATED_STATUS));
     }
 }

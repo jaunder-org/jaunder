@@ -32,6 +32,7 @@ pub enum ClientErrorContext {
     PublishConfirm,
     DeleteConfirm,
     MediaFormData,
+    ClientOutdatedReload,
 }
 
 /// Bounded classification of the underlying browser failure.
@@ -44,6 +45,7 @@ pub enum ClientSourceKind {
     DialogUnavailable,
     FormDataCreate,
     FormDataAppend,
+    LocationReload,
 }
 
 /// One versioned, closed client diagnostic event.
@@ -83,7 +85,7 @@ mod tests {
         (ClientErrorKind::FormData, "form_data"),
         (ClientErrorKind::Internal, "internal"),
     ];
-    const CONTEXTS: [(ClientErrorContext, &str); 7] = [
+    const CONTEXTS: [(ClientErrorContext, &str); 8] = [
         (ClientErrorContext::SessionMarkerRead, "session_marker_read"),
         (
             ClientErrorContext::SessionMarkerWrite,
@@ -100,14 +102,19 @@ mod tests {
         (ClientErrorContext::PublishConfirm, "publish_confirm"),
         (ClientErrorContext::DeleteConfirm, "delete_confirm"),
         (ClientErrorContext::MediaFormData, "media_form_data"),
+        (
+            ClientErrorContext::ClientOutdatedReload,
+            "client_outdated_reload",
+        ),
     ];
-    const SOURCES: [(ClientSourceKind, &str); 6] = [
+    const SOURCES: [(ClientSourceKind, &str); 7] = [
         (ClientSourceKind::StorageUnavailable, "storage_unavailable"),
         (ClientSourceKind::StorageOperation, "storage_operation"),
         (ClientSourceKind::InvalidSeed, "invalid_seed"),
         (ClientSourceKind::DialogUnavailable, "dialog_unavailable"),
         (ClientSourceKind::FormDataCreate, "form_data_create"),
         (ClientSourceKind::FormDataAppend, "form_data_append"),
+        (ClientSourceKind::LocationReload, "location_reload"),
     ];
 
     fn event() -> ClientTelemetryEvent {

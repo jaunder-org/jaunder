@@ -2534,12 +2534,15 @@ by ADR-0056 before either):
 - `server.rs` — `#[cfg(feature = "server")]` host-only helpers;
 - `component.rs` — the `#[component]` UI, declared
   `#[cfg(target_arch = "wasm32")]`;
+- wasm-gated browser-glue leaves beside it where a vertical binds a browser
+  primitive outside its UI (`auth/marker_storage.rs`,
+  `client_outdated/client.rs`);
 - plus ungated, host-tested, coverage-measured state/model/logic files
   (`compose_state.rs`, `input_state.rs`, `model.rs`, `state.rs`, `render.rs`,
   …).
 
-`web/src/pages/` is gone. Of the 33 directories under `web/src/`, all have
-`mod.rs`, 30 carry a `component.rs`, 19 carry an `api.rs`, and 10 (`audiences`,
+`web/src/pages/` is gone. Of the 34 directories under `web/src/`, all have
+`mod.rs`, 31 carry a `component.rs`, 19 carry an `api.rs`, and 10 (`audiences`,
 `auth`, `backup`, `error`, `password_reset`, `posts`, `site`, `subscriptions`,
 `timeline`, `websub`) need a `server.rs`. The three without a `component.rs` —
 `error`, `reactive`, `taglist` — are a wire-type home, a primitive, and a
@@ -2566,11 +2569,25 @@ That refusal is the guard, not a gate: with the hand-written literal gone there
 is no drift left for a static check to find
 ([ADR-0120](adr/0120-no-endpoint-drift-check.md)). The wire URL is therefore
 `/api/<vertical>/<op>` ([ADR-0082](adr/0082-server-fn-wire-namespace.md)),
-served by one axum route, `/api/{*fn_name}` (`server/src/lib.rs:61`). Because
-the URL _is_ the ident, the naming rule is a wire rule: the vertical's own noun
-is dropped (`audiences::create`, not `create_audience`) and the ident is
-verb-led. `/api/*` is the CSR client's private protocol; the public stable API
-is AtomPub.
+served by one axum route, `/api/{*fn_name}` (`server/src/lib.rs`). Because the
+URL _is_ the ident, the naming rule is a wire rule: the vertical's own noun is
+dropped (`audiences::create`, not `create_audience`) and the ident is verb-led.
+`/api/*` is the CSR client's private protocol; the public stable API is AtomPub.
+
+That private protocol is guarded by a **build handshake**
+([proposed stale web client build handshake](adr/drafts/stale-web-client-build-handshake.md)).
+The macro also names `client = crate::client_outdated::BuildClient`: on wasm it
+wraps the framework's browser client to send `x-jaunder-build`, the hashed WASM
+URL the tab booted from (`window.__jaunderWasmUrl`); on the host it is the
+framework's default type. The `/api` route receives the build it serves as a
+constructor argument (`jaunder::SERVED_BUILD`, the Vite-hashed URL that
+`server/build.rs` also renders into the shell). A request whose header names
+another build gets HTTP 412 and `WebError::ClientOutdated` before any input is
+decoded or body runs; a missing header, or a server built without a CSR bundle,
+passes through. On a 412 the client raises a process-wide signal that the
+shell's `ClientOutdatedBanner` shows outside the route `<Outlet/>`, so unsaved
+editor text stays on screen. The header name, the 412 status and the
+`client_outdated` wire name are permanent.
 
 Server fns get their dependencies via per-trait Leptos context, never a bundle —
 `expect_context::<Arc<dyn FooStorage>>()`
@@ -2750,8 +2767,11 @@ Within a live SPA session there are **no full document loads**
 `dev static` check runs an ast-grep rule from root `ast-grep/`, discovered by
 root `sgconfig.yml`, over Rust in exactly `web/src` and `client/src`. It rejects
 only the result of a `.location()` method call chained to `replace`, `assign`,
-`reload`, or `set_href`; there is no allowlist or exemption file. Its
-location-bearing diagnostic directs callers to `leptos_router`'s
+`reload`, or `set_href`. It has no allowlist; its rule exempts exactly one file,
+`web/src/client_outdated/component.rs`, whose author-clicked Reload is the one
+in-app document load, for a tab whose build the server rejects
+([proposed stale web client build handshake](adr/drafts/stale-web-client-build-handshake.md)).
+Its location-bearing diagnostic directs callers to `leptos_router`'s
 `use_navigate()` and [#592](https://github.com/jaunder-org/jaunder/issues/592).
 The companion `ast-grep-tests` definition runs the committed native fixtures.
 The host `dev` workflow and Nix `static-code` derivation invoke both named
@@ -5789,7 +5809,7 @@ speedup, fresh execution from output availability or a cache attestation.
 | `traced-context`                           | context propagation                                                                                                                                              |
 | `proffered-secret`                         | inbound-secret directional boundary                                                                                                                              |
 | `ast-grep-tests`                           | committed native ast-grep rule fixtures                                                                                                                          |
-| `no-full-reload`                           | no-allowlist ast-grep repository scan: Rust in `web/src` and `client/src` must not chain `replace`, `assign`, `reload`, or `set_href` from `.location()`         |
+| `no-full-reload`                           | one-exemption ast-grep repository scan: Rust in `web/src` and `client/src` must not chain `replace`, `assign`, `reload`, or `set_href` from `.location()`        |
 | `e2e-goto-wrapper`, `e2e-scaffold`         | e2e harness shape; no committed `e2eSalt`                                                                                                                        |
 | `target-arch-placement`                    | host/wasm split at module wiring only                                                                                                                            |
 | `lint-suppression`                         | reviewed Rust lint expectation markers; no `#[allow]`                                                                                                            |

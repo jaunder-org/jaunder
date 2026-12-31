@@ -110,6 +110,10 @@ pub async fn install_app_system_inventory(
     inventory.application().content_digest().content_url()
 }
 
+/// The WASM build every test router serves, so build-handshake tests can name it
+/// or a different one without a real CSR bundle.
+pub const TEST_SERVED_BUILD: &str = "/assets/csr_bg-test.wasm";
+
 /// Router composition at a test root. The input expression supplies focused
 /// storage minting methods; the expanded router crosses only exact dependencies.
 macro_rules! make_app {
@@ -491,6 +495,7 @@ macro_rules! make_app {
                 jaunder::client_telemetry_routes(sessions.clone(), write_scope.clone()),
                 provide_contexts,
                 public_projector,
+                Some($crate::helpers::TEST_SERVED_BUILD),
             )
             .layer(axum::Extension(post_media_ownership))
             .layer(axum::Extension(media_manager))

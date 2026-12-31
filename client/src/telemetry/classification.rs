@@ -120,6 +120,7 @@ pub const fn error_kind(source_kind: ClientSourceKind) -> ClientErrorKind {
         ClientSourceKind::FormDataCreate | ClientSourceKind::FormDataAppend => {
             ClientErrorKind::FormData
         }
+        ClientSourceKind::LocationReload => ClientErrorKind::Internal,
     }
 }
 
@@ -226,6 +227,7 @@ mod tests {
             (ClientSourceKind::DialogUnavailable, ClientErrorKind::Dialog),
             (ClientSourceKind::FormDataCreate, ClientErrorKind::FormData),
             (ClientSourceKind::FormDataAppend, ClientErrorKind::FormData),
+            (ClientSourceKind::LocationReload, ClientErrorKind::Internal),
         ];
         for (source_kind, kind) in cases {
             assert_eq!(error_kind(source_kind), kind);

@@ -217,6 +217,7 @@ fn client_source_kind_as_str(source_kind: ClientSourceKind) -> &'static str {
         ClientSourceKind::DialogUnavailable => "dialog_unavailable",
         ClientSourceKind::FormDataCreate => "form_data_create",
         ClientSourceKind::FormDataAppend => "form_data_append",
+        ClientSourceKind::LocationReload => "location_reload",
     }
 }
 
@@ -941,6 +942,7 @@ mod tests {
             (ClientSourceKind::DialogUnavailable, "dialog_unavailable"),
             (ClientSourceKind::FormDataCreate, "form_data_create"),
             (ClientSourceKind::FormDataAppend, "form_data_append"),
+            (ClientSourceKind::LocationReload, "location_reload"),
         ];
         for (source_kind, expected) in cases {
             assert_eq!(super::client_source_kind_as_str(source_kind), expected);

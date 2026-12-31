@@ -567,6 +567,7 @@ fn AppShell() -> impl IntoView {
 #[component]
 fn WarningBanners() -> impl IntoView {
     view! {
+        <crate::client_outdated::ClientOutdatedBanner />
         <BackupBanner />
         <SiteBaseUrlBanner />
         <crate::posts::EditingTimezoneBanner />
