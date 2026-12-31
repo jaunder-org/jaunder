@@ -72,11 +72,11 @@ it the name `jaunder`:
 
 ```nix
 services.jaunder.instances."jaunder.example.com".name = "jaunder";
-services.jaunder.stack.instances."jaunder.example.com" = {
-  enable = true;
-  database = "sqlite"; # whatever `stack.database` was
-};
+services.jaunder.stack.instances."jaunder.example.com".enable = true;
 ```
+
+If the old configuration set `stack.database = "postgresql"`, set the same
+`database` on the instance; the role and database keep the name `jaunder`.
 
 Options you set on Caddy's virtual host for that host name keep working. After
 the rebuild Caddy reaches Jaunder over the socket instead of `127.0.0.1:3000`;

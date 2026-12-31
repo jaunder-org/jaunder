@@ -147,7 +147,8 @@ jaunder.example.com {
 }
 ```
 
-To roll back forwarding attribution, clear the instance's `trustedProxies`,
+To roll back forwarding attribution, clear the instance's `trustedProxies`
+(`lib.mkForce [ ]` on a stack instance, whose `[ "unix" ]` merges otherwise),
 rebuild the host, and restart the service. Jaunder then ignores every forwarding
 header and uses the Transport Peer again. This setting is diagnostic context,
 not authentication or authorization evidence.

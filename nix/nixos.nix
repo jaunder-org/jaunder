@@ -255,7 +255,11 @@ let
       }) (lib.filterAttrs (_: stack: stack.enable) cfg.instances);
       deployed = lib.attrValues stackInstances;
       active = deployed != [ ];
-      servedHosts = builtins.filter dnsHostName (map (entry: entry.host) deployed);
+      # Instances Caddy serves, under their case-folded host name. An invalid
+      # key gets no Caddy configuration; the minimal module's assertion
+      # rejects it.
+      served = map (entry: entry // { host = normalizedDnsHostName entry.host; }) (builtins.filter (entry: dnsHostName entry.host) deployed);
+      servedHosts = map (entry: entry.host) served;
       postgresqlInstances = map (entry: entry.instance.name) (builtins.filter (entry: entry.database == "postgresql") deployed);
       bcryptHash = builtins.match "^\\$2[ab]\\$(0[4-9]|[12][0-9]|3[01])\\$[./0-9A-Za-z]{53}$" cfg.observability.basicAuth.passwordHash != null;
       validUnpaddedBase64 = value:
@@ -304,7 +308,7 @@ let
       caddyAccessLog = host: "access-${host}.log";
       caddyLogFiles = map (name: "${caddyLogDir}/${name}") (
         [ "caddy.log" ]
-        ++ map (host: caddyAccessLog (normalizedDnsHostName host)) servedHosts
+        ++ map caddyAccessLog servedHosts
         ++ lib.optional (dnsHostName cfg.observability.hostName) (caddyAccessLog observabilityHostName)
       );
       observabilityIngress = lib.optionalString (dnsHostName cfg.observability.hostName) ''
@@ -384,12 +388,7 @@ let
         assertions = [
           {
             jaunderStack = true;
-            assertion = builtins.all (entry: dnsHostName entry.host) deployed;
-            message = "services.jaunder.stack.instances keys must be DNS hostnames: at most 253 ASCII characters, dot-separated nonempty labels of at most 63 ASCII letters, digits, or hyphens, each starting and ending with a letter or digit.";
-          }
-          {
-            jaunderStack = true;
-            assertion = lib.allUnique (map normalizedDnsHostName servedHosts);
+            assertion = lib.allUnique servedHosts;
             message = "services.jaunder.stack.instances host names must be distinct after DNS case normalization.";
           }
           {
@@ -415,7 +414,7 @@ let
           }
           {
             jaunderStack = true;
-            assertion = cfg.observability.hostName == null || !(builtins.elem (normalizedDnsHostName cfg.observability.hostName) (map normalizedDnsHostName servedHosts));
+            assertion = cfg.observability.hostName == null || !(builtins.elem (normalizedDnsHostName cfg.observability.hostName) servedHosts);
             message = "services.jaunder.stack.observability.hostName must differ from every services.jaunder.stack.instances host name after DNS case normalization when configured.";
           }
           {
@@ -464,11 +463,8 @@ let
             level ERROR
           '';
           virtualHosts = lib.listToAttrs (map (entry:
-            let
-              host = normalizedDnsHostName entry.host;
-            in
-            lib.nameValuePair host {
-              logFormat = caddyLogFile (caddyAccessLog host);
+            lib.nameValuePair entry.host {
+              logFormat = caddyLogFile (caddyAccessLog entry.host);
               extraConfig = ''
                 reverse_proxy unix/${instanceSocketDir entry.instance.name}/jaunder.sock {
                   # Caddy owns the X-Forwarded-For chain. Do not let callers
@@ -477,7 +473,7 @@ let
                 }
               '';
             }
-          ) (builtins.filter (entry: dnsHostName entry.host) deployed))
+          ) served)
           // lib.optionalAttrs (dnsHostName cfg.observability.hostName) {
             ${observabilityHostName} = {
               logFormat = caddyLogFile (caddyAccessLog observabilityHostName);

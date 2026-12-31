@@ -3,6 +3,9 @@
 - Status: accepted
 - Date: 2026-09-21
 - Issue: [#1609](https://github.com/jaunder-org/jaunder/issues/1609)
+- Amended: 2026-12-31 — the owned stack trusts exactly `unix` (its socket peer,
+  Caddy) instead of `127.0.0.1/32` (#2324,
+  docs/adr/drafts/multi-instance-nixos-deployment.md)
 
 ## Context
 

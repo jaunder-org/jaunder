@@ -1875,51 +1875,12 @@ mkWasmCoverageMeasurementProducer =
   };
   measurementCacheBuster = builtins.getEnv "JAUNDER_WASM_COVERAGE_CACHE_BUSTER";
 
-  # Most stack fixtures serve one application host: `hostName` and `database`
-  # name it, and the rest are stack options.
-  stackOptions = { hostName ? null, database ? "sqlite", ... }@stack:
-    pkgs.lib.recursiveUpdate (removeAttrs stack [ "hostName" "database" ]) (pkgs.lib.optionalAttrs (hostName != null) {
-      instances.${hostName} = { enable = true; inherit database; };
-    });
-  mkStackConfiguration = stack:
+  # Evaluates a container configuration of `modules` with the given raw
+  # `services.jaunder` options.
+  mkJaunderConfiguration = modules: jaunder:
     nixpkgs.lib.nixosSystem {
       inherit system;
-      modules = [
-        self.nixosModules.jaunder-stack
-        ({ ... }: {
-          boot.isContainer = true;
-          system.stateVersion = "26.05";
-          services.jaunder.stack = stackOptions stack;
-        })
-      ];
-    };
-  # The production deployment (tendentious-nix) after its documented change.
-  productionShapeStack = nixpkgs.lib.nixosSystem {
-    inherit system;
-    modules = [
-      self.nixosModules.jaunder-stack
-      ({ ... }: {
-        boot.isContainer = true;
-        system.stateVersion = "26.05";
-        services.jaunder.instances."jaunder.example.test".name = "jaunder";
-        services.jaunder.stack.instances."jaunder.example.test".enable = true;
-        services.jaunder.stack.observability.hostName = null;
-      })
-    ];
-  };
-  emptyStack = mkStackConfiguration { };
-  twoInstanceStack = mkStackConfiguration {
-    instances."alpha.example.test".enable = true;
-    instances."beta.example.test" = { enable = true; database = "postgresql"; };
-  };
-  sqliteInstance = sqliteStack.config.services.jaunder.instances."jaunder.example.test";
-  sqliteUnit = sqliteStack.config.systemd.services.jaunder-jaunder-example-test;
-  # Evaluates a configuration of `module` from raw `services.jaunder` options.
-  mkJaunderConfiguration = module: jaunder:
-    nixpkgs.lib.nixosSystem {
-      inherit system;
-      modules = [
-        module
+      modules = modules ++ [
         ({ ... }: {
           boot.isContainer = true;
           system.stateVersion = "26.05";
@@ -1928,12 +1889,35 @@ mkWasmCoverageMeasurementProducer =
       ];
     };
   evaluationSucceeds = configuration: (builtins.tryEval configuration.config.system.build.toplevel.drvPath).success;
-  mkMinimalConfiguration = mkJaunderConfiguration self.nixosModules.jaunder;
+  mkMinimalConfiguration = mkJaunderConfiguration [ self.nixosModules.jaunder ];
   minimalEvaluationSucceeds = jaunder: evaluationSucceeds (mkMinimalConfiguration jaunder);
-  rawStackEvaluationSucceeds = jaunder: evaluationSucceeds (mkJaunderConfiguration self.nixosModules.jaunder-stack jaunder);
-  stackEvaluationSucceeds = stack:
-    (builtins.tryEval (mkStackConfiguration stack).config.system.build.toplevel.drvPath).success;
+  rawStackEvaluationSucceeds = jaunder: evaluationSucceeds (mkJaunderConfiguration [ self.nixosModules.jaunder-stack ] jaunder);
+  mkStackConfiguration = stack: mkJaunderConfiguration [ self.nixosModules.jaunder-stack ] { inherit stack; };
+  stackEvaluationSucceeds = stack: evaluationSucceeds (mkStackConfiguration stack);
   stackEvaluationFails = stack: !(stackEvaluationSucceeds stack);
+  # The production deployment (tendentious-nix) after its documented change.
+  productionShapeStack = mkJaunderConfiguration [
+    self.nixosModules.jaunder-stack
+    ({ lib, ... }: {
+      services.caddy.virtualHosts."jaunder.example.test".extraConfig = lib.mkAfter ''
+        @nonAtomPub not path /atompub/*
+        encode @nonAtomPub zstd gzip
+      '';
+    })
+  ] {
+    instances."jaunder.example.test".name = "jaunder";
+    stack = {
+      instances."jaunder.example.test".enable = true;
+      observability.hostName = null;
+    };
+  };
+  emptyStack = mkStackConfiguration { };
+  twoInstanceStack = mkStackConfiguration {
+    instances."alpha.example.test".enable = true;
+    instances."beta.example.test" = { enable = true; database = "postgresql"; };
+  };
+  sqliteInstance = sqliteStack.config.services.jaunder.instances."jaunder.example.test";
+  sqliteUnit = sqliteStack.config.systemd.services.jaunder-jaunder-example-test;
   validStackBasicAuth = {
     username = "operator";
     passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ";
@@ -1954,28 +1938,27 @@ mkWasmCoverageMeasurementProducer =
     "${sixtyThreeCharacterDnsLabel}.${sixtyThreeCharacterDnsLabel}.${sixtyThreeCharacterDnsLabel}.${sixtyThreeCharacterDnsLabel}"
   ];
   invalidApplicationHostStack = mkStackConfiguration {
-    hostName = "https://jaunder.example.test";
+    instances."https://jaunder.example.test".enable = true;
   };
   invalidObservabilityHostStack = mkStackConfiguration {
-    hostName = "jaunder.example.test";
+    instances."jaunder.example.test".enable = true;
     observability = {
       hostName = "https://observe.example.test";
       basicAuth = validStackBasicAuth;
     };
   };
   caseNormalizedHostStack = mkStackConfiguration {
-    hostName = "Jaunder.Example.Test";
+    instances."Jaunder.Example.Test".enable = true;
     observability = {
       hostName = "Observe.Example.Test";
       basicAuth = validStackBasicAuth;
     };
   };
   sqliteStack = mkStackConfiguration {
-    hostName = "jaunder.example.test";
+    instances."jaunder.example.test".enable = true;
   };
   postgresStack = mkStackConfiguration {
-    hostName = "jaunder.example.test";
-    database = "postgresql";
+    instances."jaunder.example.test" = { enable = true; database = "postgresql"; };
   };
   postgresFixtureModule =
     { pkgs, ... }:
@@ -2002,15 +1985,15 @@ mkWasmCoverageMeasurementProducer =
       postgresFixtureModule
       ({ ... }: {
         system.stateVersion = "26.05";
-        services.jaunder.stack = stackOptions {
-          hostName = "jaunder.example.test";
+        services.jaunder.stack.instances."jaunder.example.test" = {
+          enable = true;
           database = "postgresql";
         };
       })
     ];
   };
   bcryptStack = mkStackConfiguration {
-    hostName = "jaunder.example.test";
+    instances."jaunder.example.test".enable = true;
     observability = {
       hostName = "observe.example.test";
       basicAuth = {
@@ -2020,7 +2003,7 @@ mkWasmCoverageMeasurementProducer =
     };
   };
   argon2idStack = mkStackConfiguration {
-    hostName = "jaunder.example.test";
+    instances."jaunder.example.test".enable = true;
     observability = {
       hostName = "observe.example.test";
       basicAuth = {
@@ -2030,7 +2013,7 @@ mkWasmCoverageMeasurementProducer =
     };
   };
   runtimeAuthStackOptions = {
-    hostName = "jaunder.example.test";
+    instances."jaunder.example.test".enable = true;
     observability = {
       hostName = "observe.example.test";
       basicAuth.credentialsFile = "/run/secrets/observability-users";
@@ -2040,27 +2023,17 @@ mkWasmCoverageMeasurementProducer =
   literalPercentAuthStack = mkStackConfiguration (pkgs.lib.recursiveUpdate runtimeAuthStackOptions {
     observability.basicAuth.credentialsFile = "/run/secrets/users%n";
   });
-  unsupportedRuntimeAuthStack = nixpkgs.lib.nixosSystem {
-    inherit system;
-    modules = [
-      self.nixosModules.jaunder-stack
-      ({ ... }: {
-        boot.isContainer = true;
-        system.stateVersion = "26.05";
-        systemd.package = pkgs.systemd.overrideAttrs (_: { version = "259"; });
-        services.jaunder.stack = stackOptions runtimeAuthStackOptions;
-      })
-    ];
-  };
+  unsupportedRuntimeAuthStack = mkJaunderConfiguration [
+    self.nixosModules.jaunder-stack
+    { systemd.package = pkgs.systemd.overrideAttrs (_: { version = "259"; }); }
+  ] { stack = runtimeAuthStackOptions; };
   nativeRetentionOverrideStack = nixpkgs.lib.nixosSystem {
     inherit system;
     modules = [
       self.nixosModules.jaunder-stack
       ({ ... }: {
         system.stateVersion = "26.05";
-        services.jaunder.stack = stackOptions {
-          hostName = "jaunder.example.test";
-        };
+        services.jaunder.stack.instances."jaunder.example.test".enable = true;
         services.victoriametrics.retentionPeriod = "14d";
         services.victorialogs.extraOptions = [ "-retentionPeriod=14d" ];
         services.victoriatraces.retentionPeriod = "30d";
@@ -2124,17 +2097,18 @@ mkWasmCoverageMeasurementProducer =
     assert pkgs.lib.hasInfix "import {$CREDENTIALS_DIRECTORY}/jaunder-observability" runtimeAuthStack.config.services.caddy.virtualHosts."observe.example.test".extraConfig;
     assert runtimeAuthStack.config.services.jaunder.stack.observability.basicAuth.username == "";
     assert pkgs.lib.hasInfix "basic_auth bcrypt" (mkStackConfiguration {
-      hostName = "jaunder.example.test";
+      instances."jaunder.example.test".enable = true;
       observability = { hostName = "observe.example.test"; basicAuth = validStackBasicAuth // { credentialsFileAlgorithm = "argon2id"; }; };
     }).config.services.caddy.virtualHosts."observe.example.test".extraConfig;
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth.username = "operator"; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth.passwordHash = validStackBasicAuth.passwordHash; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth.username = "operator"; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth.passwordHash = validStackBasicAuth.passwordHash; }; };
     assert stackEvaluationFails (pkgs.lib.recursiveUpdate runtimeAuthStackOptions { observability.basicAuth = validStackBasicAuth; });
     assert builtins.all (credentialsFile: stackEvaluationFails (pkgs.lib.recursiveUpdate runtimeAuthStackOptions { observability.basicAuth = { inherit credentialsFile; }; })) [ "" "relative" "/run/secrets/*" ./checks.nix ];
     assert sqliteInstance.bind == "unix:/run/jaunder/jaunder-jaunder-example-test/jaunder.sock";
     assert sqliteInstance.prod;
     assert sqliteInstance.db == "sqlite:/var/lib/jaunder-jaunder-example-test/data/jaunder.db";
     assert sqliteInstance.socketGroup == "caddy";
+    assert sqliteStack.config.systemd.tmpfiles.settings."10-jaunder-sockets"."/run/jaunder/jaunder-jaunder-example-test".d.group == "caddy";
     assert sqliteInstance.trustedProxies == [ "unix" ];
     assert sqliteUnit.environment.JAUNDER_TRUSTED_PROXIES == "unix";
     assert sqliteUnit.environment.OTEL_RESOURCE_ATTRIBUTES == "service.instance.id=jaunder-jaunder-example-test";
@@ -2143,7 +2117,7 @@ mkWasmCoverageMeasurementProducer =
     assert !emptyStack.config.services.caddy.enable && !emptyStack.config.services.victorialogs.enable;
     assert emptyStack.config.services.jaunder.instances == { };
     # Removed single-instance options fail with a pointer to the new shape.
-    assert builtins.all (jaunder: !minimalEvaluationSucceeds jaunder) [ { enable = true; } { bind = "127.0.0.1:3000"; } { db = "sqlite:./data/jaunder.db"; } { prod = true; } { trustedProxies = [ ]; } ];
+    assert builtins.all (jaunder: !minimalEvaluationSucceeds jaunder) [ { enable = true; } { package = pkgs.hello; } { bind = "127.0.0.1:3000"; } { db = "sqlite:./data/jaunder.db"; } { prod = true; } { trustedProxies = [ ]; } ];
     assert builtins.all (stack: !rawStackEvaluationSucceeds { inherit stack; }) [ { enable = true; } { hostName = "jaunder.example.test"; } { database = "sqlite"; } ];
     # Minimal module: one unit per enabled instance, named from its host.
     assert minimalModule.config.services.jaunder.instances == { };
@@ -2197,7 +2171,7 @@ mkWasmCoverageMeasurementProducer =
       instances."A.example.test".name = "jaunder-upper";
       stack.instances = { "a.example.test".enable = true; "A.example.test".enable = true; };
     };
-    assert stackEvaluationFails { instances."observe.example.test".enable = true; hostName = "jaunder.example.test"; observability = { hostName = "Observe.Example.Test"; basicAuth = validStackBasicAuth; }; };
+    assert stackEvaluationFails { instances = { "jaunder.example.test".enable = true; "observe.example.test".enable = true; }; observability = { hostName = "Observe.Example.Test"; basicAuth = validStackBasicAuth; }; };
     assert !rawStackEvaluationSucceeds {
       instances."jaunder.example.test".bind = "127.0.0.1:3000";
       stack.instances."jaunder.example.test".enable = true;
@@ -2331,36 +2305,36 @@ mkWasmCoverageMeasurementProducer =
     assert !(builtins.hasAttr "Jaunder.Example.Test" caseNormalizedHostStack.config.services.caddy.virtualHosts);
     assert !(builtins.hasAttr "https://jaunder.example.test" invalidApplicationHostStack.config.services.caddy.virtualHosts);
     assert !(builtins.hasAttr "https://observe.example.test" invalidObservabilityHostStack.config.services.caddy.virtualHosts);
-    assert stackEvaluationSucceeds { hostName = "ordinary.example.test"; };
-    assert stackEvaluationSucceeds { hostName = "jaunder.example.test"; };
-    assert stackEvaluationSucceeds { hostName = "jaunder.example.test"; database = "postgresql"; };
-    assert stackEvaluationSucceeds { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
-    assert stackEvaluationSucceeds { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$2a$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
-    assert stackEvaluationSucceeds { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$YWJjZGVmZ2hpams"; }; }; };
-    assert stackEvaluationFails { hostName = " "; };
-    assert builtins.all (hostName: stackEvaluationFails { inherit hostName; }) invalidDnsHostNames;
+    assert stackEvaluationSucceeds { instances."ordinary.example.test".enable = true; };
+    assert stackEvaluationSucceeds { instances."jaunder.example.test".enable = true; };
+    assert stackEvaluationSucceeds { instances."jaunder.example.test" = { enable = true; database = "postgresql"; }; };
+    assert stackEvaluationSucceeds { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
+    assert stackEvaluationSucceeds { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$2a$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
+    assert stackEvaluationSucceeds { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$YWJjZGVmZ2hpams"; }; }; };
+    assert stackEvaluationFails { instances." ".enable = true; };
+    assert builtins.all (hostName: stackEvaluationFails { instances.${hostName}.enable = true; }) invalidDnsHostNames;
     assert builtins.all (hostName: stackEvaluationFails {
-      hostName = "jaunder.example.test";
+      instances."jaunder.example.test".enable = true;
       observability = { inherit hostName; basicAuth = validStackBasicAuth; };
     }) invalidDnsHostNames;
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability.hostName = " "; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability.hostName = "observe.example.test"; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = " "; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator name"; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator}"; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator\nreverse_proxy"; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "jaunder.example.test"; basicAuth = { username = "operator"; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "JAUNDER.EXAMPLE.TEST"; basicAuth = validStackBasicAuth; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = " "; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "plaintext"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$2b$12$too-short"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$YWJjZGVmZ2hpams"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$YWJj"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHR$YWJjZGVmZ2hpams"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$YWJjZGVmZ2hpamt"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$scrypt$ln=16,r=8,p=1$c2FsdA$aGFzaA"; }; }; };
-    assert stackEvaluationFails { hostName = "jaunder.example.test"; database = "mysql"; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability.hostName = " "; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability.hostName = "observe.example.test"; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = " "; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator name"; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator}"; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator\nreverse_proxy"; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "jaunder.example.test"; basicAuth = { username = "operator"; passwordHash = "$2b$12$abcdefghijklmnopqrstuuV4qg5bR1uRgYBzO8pu0h1rlaL8fQ2gQ"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "JAUNDER.EXAMPLE.TEST"; basicAuth = validStackBasicAuth; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = " "; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "plaintext"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$2b$12$too-short"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$YWJjZGVmZ2hpams"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$YWJj"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHR$YWJjZGVmZ2hpams"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$YWJjZGVmZ2hpamt"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test".enable = true; observability = { hostName = "observe.example.test"; basicAuth = { username = "operator"; passwordHash = "$scrypt$ln=16,r=8,p=1$c2FsdA$aGFzaA"; }; }; };
+    assert stackEvaluationFails { instances."jaunder.example.test" = { enable = true; database = "mysql"; }; };
     assert !(builtins.hasAttr "stack" minimalModule.options.services.jaunder);
     pkgs.runCommand "jaunder-stack-module" { } ''
       touch $out
@@ -3623,7 +3597,7 @@ e2eGateChecks
         assert machine.succeed("stat -c %U:%G:%a /var/lib/" + name).strip() == name + ":" + name + ":700"
         assert machine.succeed("systemctl show --property User --value " + name + ".service").strip() == name
         assert machine.succeed("stat -c %U:%G:%a " + socket(instance)).strip() == name + ":caddy:770"
-        machine.succeed("runuser -u caddy -- curl -sSf -o /dev/null --unix-socket " + socket(instance) + " http://" + instance["host"] + "/feed.atom")
+        machine.succeed("runuser -u caddy -- curl -sSf -o /dev/null --unix-socket " + socket(instance) + " http://" + instance["host"] + "/")
       assert not [row for row in machine.succeed("ss -ltnpH").splitlines() if "jaunder" in row], "an instance has a TCP listener"
       alpha, beta = instances["alpha"], instances["beta"]
       machine.succeed("runuser -u " + alpha["name"] + " -- test -e /var/lib/" + alpha["name"] + "/data/jaunder.db")
@@ -3633,19 +3607,21 @@ e2eGateChecks
         machine.fail("runuser -u " + intruder["name"] + " -- curl -sS -o /dev/null --unix-socket " + socket(target) + " http://localhost/")
       machine.fail("runuser -u " + beta["name"] + " -- test -r /var/lib/" + alpha["name"] + "/data/jaunder.db")
 
-      # Each host serves its own instance's data. Setting a title restarts
-      # only that instance; the other's process is untouched.
+      # Each host serves its own instance's data. Configuring a site (feeds
+      # need its base URL) restarts only that instance; the other's process
+      # is untouched and keeps serving.
       for instance, other in [(alpha, beta), (beta, alpha)]:
         other_pid = main_pid(other)
         machine.succeed("systemctl stop " + instance["name"] + ".service")
-        machine.succeed(
-          "runuser -l " + instance["name"] + " -c "
-          + shlex.quote("jaunder site-config set --db " + shlex.quote(instance["db"]) + " site.title " + shlex.quote(instance["title"]))
-        )
+        for key, value in [("site.base_url", "https://" + instance["host"] + "/"), ("site.title", instance["title"])]:
+          machine.succeed(
+            "runuser -l " + instance["name"] + " -c "
+            + shlex.quote("jaunder site-config set --db " + shlex.quote(instance["db"]) + " " + key + " " + shlex.quote(value))
+          )
         machine.succeed("systemctl start " + instance["name"] + ".service")
         wait_served(instance)
         assert main_pid(other) == other_pid, "restarting " + instance["name"] + " restarted " + other["name"]
-        https(other, "/feed.atom")
+        https(other, "/")
       for instance, other in [(alpha, beta), (beta, alpha)]:
         feed = https(instance, "/feed.atom")
         assert instance["title"] in feed, feed
