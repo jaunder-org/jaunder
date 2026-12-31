@@ -302,6 +302,7 @@ fn error_context(context: ClientErrorContext) -> &'static str {
         ClientErrorContext::PublishConfirm => "client.publish.confirm",
         ClientErrorContext::DeleteConfirm => "client.delete.confirm",
         ClientErrorContext::MediaFormData => "client.media.form_data",
+        ClientErrorContext::ClientOutdatedReload => "client.client_outdated.reload",
     }
 }
 
@@ -536,6 +537,10 @@ mod tests {
             (ClientErrorContext::PublishConfirm, "client.publish.confirm"),
             (ClientErrorContext::DeleteConfirm, "client.delete.confirm"),
             (ClientErrorContext::MediaFormData, "client.media.form_data"),
+            (
+                ClientErrorContext::ClientOutdatedReload,
+                "client.client_outdated.reload",
+            ),
         ];
         for (client, context) in contexts {
             assert_eq!(error_context(client), context);
