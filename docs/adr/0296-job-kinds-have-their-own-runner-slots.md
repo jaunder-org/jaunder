@@ -1,12 +1,12 @@
-# ADR-DRAFT: Each Job kind has its own runner slots
+# ADR-0296: Each Job kind has its own runner slots
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-31
 - Issue: [#2302](https://github.com/jaunder-org/jaunder/issues/2302)
 
 ## Context
 
-[ADR-0286](../0286-durable-job-queue-in-the-application-database.md) gave
+[ADR-0286](0286-durable-job-queue-in-the-application-database.md) gave
 `JobRunner` one concurrency shared by every kind: four Jobs at once, claimed
 once a poll, the longest due first whatever their kind. A backlog of one kind
 that was older than everything else therefore took every slot. Feed Jobs waiting
@@ -72,4 +72,4 @@ Alternatives considered:
   count would need a per-kind setting and its own decision.
 
 Current state:
-[ARCHITECTURE.md, "Background jobs"](../../ARCHITECTURE.md#background-jobs).
+[ARCHITECTURE.md, "Background jobs"](../ARCHITECTURE.md#background-jobs).

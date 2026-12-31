@@ -659,7 +659,7 @@ idle runner never takes SQLite's write lock. A claim holds for a five-minute
 lease and counts the attempt, so a Job that kills the process exhausts its
 budget. Each claimed Job runs in its own task. Each kind has four slots of its
 own
-([each Job kind has its own runner slots](adr/drafts/job-kinds-have-their-own-runner-slots.md)),
+([each Job kind has its own runner slots](adr/0296-job-kinds-have-their-own-runner-slots.md)),
 so a backlog of one kind, such as feed Jobs waiting on the publisher gate, does
 not hold up another. A Job holds its kind's slot for its whole attempt. A poll
 selects only the kinds with a free slot; its one claim sweeps them, then takes
