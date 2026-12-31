@@ -190,7 +190,7 @@ Current state: [Background jobs](../ARCHITECTURE.md#background-jobs).
 As of [#2302](https://github.com/jaunder-org/jaunder/issues/2302), a claim no
 longer took the longest-due Jobs first whatever their kind, and the runner's
 concurrency was no longer shared by every kind
-([each Job kind has its own runner slots](drafts/job-kinds-have-their-own-runner-slots.md)).
+([each Job kind has its own runner slots](0296-job-kinds-have-their-own-runner-slots.md)).
 Each kind had four slots of its own. A poll's one claim took up to each kind's
 free slots, the longest due first within the kind, and left out a kind with no
 free slot. The deadline, lease and poll interval stayed shared, and the
