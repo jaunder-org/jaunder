@@ -328,6 +328,7 @@ convention). See the Status column below for each ADR's current status.
 | [0296](adr/0296-job-kinds-have-their-own-runner-slots.md)                | Each Job kind has its own runner slots                                                                       | accepted   |
 | [0297](adr/0297-multi-instance-nixos-deployment.md)                      | Multiple isolated instances per NixOS host                                                                   | accepted   |
 | [0298](adr/0298-stale-web-client-build-handshake.md)                     | Stale web clients are rejected by a build handshake                                                          | accepted   |
+| [0299](adr/0299-copyright-declaration-publication-year.md)               | A Copyright Declaration carries the Post's publication year                                                  | accepted   |
 
 <!-- adr-table:end -->
 

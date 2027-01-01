@@ -1,15 +1,15 @@
-# ADR-DRAFT: A Copyright Declaration carries the Post's publication year
+# ADR-0299: A Copyright Declaration carries the Post's publication year
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-01
 - Issue: [#2344](https://github.com/jaunder-org/jaunder/issues/2344)
 
 ## Context
 
-[ADR-0206](../0206-user-wide-current-content-rights.md) composes a Post's
-Copyright Declaration from its immutable creation year. Creation is when the row
-was written. An imported or backdated Post is created long after it was
-published, so a Post dated 2017 and imported in 2026 declared `© 2026`.
+[ADR-0206](0206-user-wide-current-content-rights.md) composes a Post's Copyright
+Declaration from its immutable creation year. Creation is when the row was
+written. An imported or backdated Post is created long after it was published,
+so a Post dated 2017 and imported in 2026 declared `© 2026`.
 
 ## Decision
 
