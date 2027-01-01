@@ -235,10 +235,10 @@ their Posts: All Rights Reserved, CC0, or one of the six Creative Commons 4.0
 licenses. It applies retroactively and is not captured or overridden per Post.
 _Avoid_: Post License, custom license text, license snapshot.
 
-**Copyright Declaration**: A public Post's rights attribution, combining its
-immutable creation year, its author's current Display Name (or Username), and
-the author's current Content License. _Avoid_: site copyright (there is no
-site-wide rights holder), publication-year notice.
+**Copyright Declaration**: A public Post's rights attribution, combining its UTC
+publication year, its author's current Display Name (or Username), and the
+author's current Content License. _Avoid_: site copyright (there is no site-wide
+rights holder), creation-year notice.
 
 ### AtomPub (RFC 5023)
 

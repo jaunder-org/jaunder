@@ -198,7 +198,7 @@ fn build_feed_items(base: &BaseUrl, records: &[SyndicationPostRecord]) -> Vec<Fe
                 id: p.post_id,
                 copyright_declaration:
                     common::copyright_declaration::CopyrightDeclaration::for_post(
-                        p.created_at,
+                        published_at,
                         p.author_display_name.as_ref(),
                         &p.author_username,
                         p.content_license,

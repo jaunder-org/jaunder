@@ -994,6 +994,7 @@ async fn regenerated_feeds_use_current_rights_and_preserve_content_projection(
         .title("Rights title")
         .summary("Rights summary".parse().expect("valid summary"))
         .body(parse_post_body("Rights body remains unchanged."))
+        .published_at(fixed_instant(1))
         .seed(Arc::clone(&env.posts()), env.write_scope())
         .await;
 
@@ -1018,12 +1019,12 @@ async fn regenerated_feeds_use_current_rights_and_preserve_content_projection(
             let feed: serde_json::Value = serde_json::from_str(body).expect("baseline JSON");
             assert_eq!(
                 feed["items"][0]["_jaunder"]["copyright"],
-                format!("© 2026 {}", user.username),
+                format!("© 2024 {}", user.username),
                 "JSON falls back to Username"
             );
         } else {
             assert!(
-                body.contains(&format!("{} · All Rights Reserved", user.username)),
+                body.contains(&format!("© 2024 {} · All Rights Reserved", user.username)),
                 "{extension} falls back to Username: {body}"
             );
         }
@@ -1080,7 +1081,7 @@ async fn regenerated_feeds_use_current_rights_and_preserve_content_projection(
         let body = after.representation().body();
         if *extension != "json" {
             assert!(
-                body.contains("Current Author · CC BY-SA 4.0"),
+                body.contains("© 2024 Current Author · CC BY-SA 4.0"),
                 "{extension} resolves current declaration: {body}"
             );
         }
@@ -1127,7 +1128,7 @@ async fn regenerated_feeds_use_current_rights_and_preserve_content_projection(
                 let after: serde_json::Value = serde_json::from_str(body).expect("updated JSON");
                 assert_eq!(
                     after["items"][0]["_jaunder"]["copyright"],
-                    format!("© 2026 Current Author")
+                    format!("© 2024 Current Author")
                 );
                 assert_eq!(after["items"][0]["_jaunder"]["rights"], "CC BY-SA 4.0");
                 assert_eq!(
