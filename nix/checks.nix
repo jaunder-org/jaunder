@@ -36,6 +36,7 @@ let
     devCheckSrc
     cargo-crap
     wasm-bindgen-cli
+    playwrightBrowsers
     wasmTestWebdriverConfig
     csrWasmBundle
     e2ePackage
@@ -701,7 +702,7 @@ e2eRunAndCapture =
     ${pkgs.lib.optionalString (expectedCensusProjectArgs != "") ''
     expected_census_status, expected_census_out = machine.execute(
       "cd /tmp/e2e"
-      + " && PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}"
+      + " && PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}"
       + " PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
       + " JAUNDER_E2E_CENSUS_PREPARE=1"
       + " JAUNDER_E2E_CENSUS_TOPOLOGY=${expectedCensusTopology}"
@@ -731,7 +732,7 @@ e2eRunAndCapture =
       "cd /tmp/e2e"
       + " &&"
       + ${e2ePlaywrightEnv {
-        browsers = pkgs.playwright-driver.browsers;
+        browsers = playwrightBrowsers;
         jaunderExecutable = "${jaunderBin}/bin/jaunder";
         inherit instancesEnv;
       }}
@@ -1535,7 +1536,7 @@ mkPerformanceProducer =
       ${pkgs.lib.optionalString (producerKind == "browser") ''
         machine.succeed("cp -r ${e2ePackage} /tmp/e2e && chmod -R u+w /tmp/e2e")
         browser_path = machine.succeed(
-          "cd /tmp/e2e && PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}"
+          "cd /tmp/e2e && PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}"
           + " PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
           + " ${pkgs.nodejs}/bin/node -e 'const p = require(\"playwright\"); console.log(p.${selectedBrowser}.executablePath())'"
         ).strip()
@@ -1547,7 +1548,7 @@ mkPerformanceProducer =
         )
         browser_status, browser_output = machine.execute(
           "cd /tmp/e2e"
-          + " && PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}"
+          + " && PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}"
           + " PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
           + ${e2eInstancesEnv instances}
           + " JAUNDER_PERF_MANIFEST_PATH=/var/lib/jaunder/performance/dataset-manifest-v1.json"
@@ -1782,7 +1783,7 @@ mkWasmCoverageProducer =
           # single-quoted script, whose quoting the map's own quotes would break.
           ${wasmCoverageServer.instancesEnv}
           + " bash -o pipefail -c 'cd /tmp/e2e"
-          + " && PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}"
+          + " && PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}"
           + " PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
           + " FONTCONFIG_FILE=${visualFontConfig}"
           + " JAUNDER_WASM_COVERAGE_INJECT_FAILURE=${failure}"
@@ -1862,7 +1863,7 @@ mkWasmCoverageMeasurementProducer =
       machine.succeed("cp -r ${e2ePackage} /tmp/e2e && chmod -R u+w /tmp/e2e && mkdir -p /var/lib/jaunder/wasm-coverage")
       status, output = machine.execute(
         "cd /tmp/e2e"
-        + " && PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}"
+        + " && PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}"
         + " PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
         + ${wasmCoverageServer.instancesEnv}
         + " FONTCONFIG_FILE=${visualFontConfig}"

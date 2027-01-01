@@ -45,6 +45,7 @@ let
       visualFontConfig = "/primitive/fonts";
       jaunderBin = "/primitive/jaunder";
       e2ePackage = "/primitive/e2e";
+      playwrightBrowsers = "/primitive/browsers";
     };
     pkgs = {
       inherit lib;
@@ -52,7 +53,6 @@ let
       testers.nixosTest = args: args // { overrideTestDerivation = _: args; };
       writeText = _: _: "/primitive/input";
       nodejs = "/primitive/node";
-      playwright-driver.browsers = "/primitive/browsers";
     };
   };
 in

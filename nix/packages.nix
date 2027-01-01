@@ -1180,6 +1180,41 @@ let
     };
   });
 
+  # Playwright 1.65.2's Firefox r1572 segfaults its content process when the
+  # page and Playwright's utility world both read an element's
+  # ariaLabelledByElements, as axe scans and name-based locators do
+  # (microsoft/playwright#43967, Mozilla bug 2090055). Playwright 1.66's r1575
+  # carries the fix. The 1.65.2 driver looks for its own revision's directory,
+  # so r1575 is linked under that name. Linux only: Darwin installs the
+  # driver's own browsers. The assert stops evaluation once nixpkgs ships
+  # another revision: drop this override then.
+  playwrightBrowsers =
+    let
+      driver = pkgs.playwright-driver;
+      stockRevision = driver.browsersJSON.firefox.revision;
+      download =
+        (import "${pkgs.path}/pkgs/development/web/playwright/browser-downloads.nix" {
+          name = "firefox";
+          revision = "1575";
+        }).${system};
+      firefox = driver.components.firefox.overrideAttrs (_: {
+        src = pkgs.fetchzip {
+          inherit (download) url stripRoot;
+          hash =
+            {
+              x86_64-linux = "sha256-Zaq9kaMrXEi/Or/xuHe+fuXOQVa9vS39XN6GzozClPw=";
+              aarch64-linux = "sha256-8QyFHG4i6pvYk0lsi3yE/R/2mJl1ItDdlAOGbGaX0V0=";
+            }
+            .${system};
+        };
+      });
+    in
+    assert pkgs.lib.assertMsg (stockRevision == "1572")
+      "nixpkgs' Playwright now ships Firefox r${stockRevision}; drop playwrightBrowsers in nix/packages.nix (microsoft/playwright#43967).";
+    pkgs.linkFarm "playwright-browsers" (
+      driver.browsers.entries // { "firefox-${stockRevision}" = firefox; }
+    );
+
   wasmTestWebdriverConfig = pkgs.writeText "wasm-bindgen-test-webdriver.json" (
     builtins.toJSON {
       "goog:chromeOptions" = {
@@ -1630,6 +1665,7 @@ in
       devCheckSrc
       cargo-crap
       wasm-bindgen-cli
+      playwrightBrowsers
       wasmTestWebdriverConfig
       csrWasmBundle
       e2ePackage
