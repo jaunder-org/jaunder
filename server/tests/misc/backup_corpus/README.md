@@ -192,6 +192,8 @@ same canonical-cell rejection as before, and historical-schema entries are
 rejected before mutation. A backup that holds `feed_events` rows is restored
 with the release that wrote it, then upgraded.
 
+## Schema-58 feed cache invalidation
+
 Migration 0058 only empties `feed_cache`, which no backup's table set or path
 inventory depends on. It added no fixture: at schema 58,
 `format-3-schema-57.zip` remains the materializable format-3 example, and the

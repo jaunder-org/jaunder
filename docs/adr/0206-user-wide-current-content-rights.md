@@ -29,6 +29,11 @@ rendered Post content: native Atom fields, namespaced RSS fields, and a
 `_jaunder` JSON Feed item extension. AtomPub Collections remain source-oriented
 editing representations and do not expose the declaration.
 
+_Amended 2027-01-01 by the
+[publication-year decision](drafts/copyright-declaration-publication-year.md)
+(#2344): the declaration carries the Post's publication year, not its creation
+year._
+
 Because Display Name and Content License changes alter concrete public feed
 representations, each mutation atomically enqueues every affected Site, Site
 Tag, User, and User Tag feed event. The existing publisher generation gate
