@@ -1,6 +1,6 @@
 //! Projection-only rights metadata for a public Post.
 //!
-//! The Post's immutable UTC creation year combines with the author's current
+//! The Post's UTC publication year combines with the author's current
 //! Display Name and Content License; it is never a stored Post snapshot.
 
 use crate::{
@@ -37,12 +37,14 @@ impl CopyrightDeclaration {
     /// Resolves the author's current presentation at the public projection boundary.
     #[must_use]
     pub fn for_post(
-        created_at: UtcInstant,
+        published_at: UtcInstant,
         display_name: Option<&DisplayName>,
         username: &Username,
         license: ContentLicense,
     ) -> Self {
-        let year = jiff::tz::Offset::UTC.to_datetime(created_at.value()).year();
+        let year = jiff::tz::Offset::UTC
+            .to_datetime(published_at.value())
+            .year();
         let author = display_name.map_or_else(
             || CopyrightAuthor::Username(username.clone()),
             |name| CopyrightAuthor::DisplayName(name.clone()),
@@ -94,12 +96,12 @@ mod tests {
     use crate::test_support::{parse_display_name, parse_username, parse_utc_instant};
 
     #[test]
-    fn declaration_uses_utc_creation_year_and_current_author_rights() {
-        let created_at = parse_utc_instant("2024-12-31T23:59:59Z");
+    fn declaration_uses_utc_publication_year_and_current_author_rights() {
+        let published_at = parse_utc_instant("2024-12-31T23:59:59Z");
         let username = parse_username("ada");
         let display_name = parse_display_name("Ada <&>");
         let declaration = CopyrightDeclaration::for_post(
-            created_at,
+            published_at,
             Some(&display_name),
             &username,
             ContentLicense::CcBy4_0,
@@ -111,7 +113,7 @@ mod tests {
         assert_eq!(declaration.license(), ContentLicense::CcBy4_0);
 
         let fallback = CopyrightDeclaration::for_post(
-            created_at,
+            published_at,
             None,
             &username,
             ContentLicense::AllRightsReserved,

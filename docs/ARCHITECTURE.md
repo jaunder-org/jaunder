@@ -1014,9 +1014,10 @@ User has one closed Content License: All Rights Reserved by default, CC0, or one
 of the six Creative Commons 4.0 licenses identified by its official SPDX
 identifier and canonical URL. The setting applies retroactively to every Post;
 there is no per-Post override or snapshot. A public Post's Copyright Declaration
-combines its immutable creation year with the author's current Display Name (or
-Username fallback) and current Content License
-([user-wide current Content Rights decision](adr/0206-user-wide-current-content-rights.md)).
+combines its publication year, in the UTC calendar its permalink uses, with the
+author's current Display Name (or Username fallback) and current Content License
+([user-wide current Content Rights decision](adr/0206-user-wide-current-content-rights.md),
+[publication-year decision](adr/drafts/copyright-declaration-publication-year.md)).
 
 `storage/src/posts/models.rs::PostRecord` carries both body forms, both title
 forms, `Slug`, summary, tags, and

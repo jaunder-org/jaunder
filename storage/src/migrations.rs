@@ -717,7 +717,8 @@ mod tests {
                 .await
                 .unwrap();
         });
-        db.migrate_current().await.unwrap();
+        // Migration 0058 empties feed_cache, so stop before it to keep the bad row.
+        db.migrate_to(57).await.unwrap();
         let error = db
             .drain_pending(&|| Ok(()))
             .await
@@ -3439,7 +3440,8 @@ module Main where
             "INSERT INTO feed_cache (feed_url, body, etag, content_type, representation_modified_at, generated_at, semantic_fingerprint)
              VALUES ('/feed.rss', 'stale', 'old-etag', 'application/rss+xml', '2025-02-01T00:00:00Z', '2025-02-01T00:00:00Z', 'old-fingerprint')",
         ).await.unwrap();
-        db.migrate_current().await.unwrap();
+        // Migration 0058 empties feed_cache, so stop before it to observe the targeted delete.
+        db.migrate_to(57).await.unwrap();
         db.drain_pending_code_migrations().await;
         let after = post_instants(db.pool.string_quintuples(
             "SELECT CAST(post_id AS TEXT), COALESCE(title, ''), body, rendered_html, CAST(updated_at AS TEXT)
@@ -3996,19 +3998,22 @@ module Main where
         );
     }
 
-    #[apply(backends)]
+    #[apply(backends_matrix)]
+    #[case::pre_rendered_title(40)]
+    #[case::pre_publication_year(58)]
     #[tokio::test]
-    async fn migration_0040_invalidates_pre_rendered_title_feed_cache_rows(
-        #[case] backend: Backend,
+    async fn representation_change_migrations_invalidate_feed_cache_rows(
+        backend: Backend,
+        #[case] version: i64,
     ) {
         let db = MigrationDatabase::new(backend).await;
-        db.migrate_to(39).await.unwrap();
+        db.migrate_to(version - 1).await.unwrap();
         db.pool
             .execute(
                 "INSERT INTO feed_cache \
                  (feed_url, body, etag, content_type, representation_modified_at, generated_at, semantic_fingerprint) VALUES \
                  ('/feed.rss', '<rss/>', '\"legacy\"', 'application/rss+xml; charset=utf-8', \
-                 CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, \
+                 '2026-09-01T00:00:00.000000000Z', '2026-09-01T00:00:00.000000000Z', \
                  '0000000000000000000000000000000000000000000000000000000000000000')",
             )
             .await
@@ -4018,7 +4023,7 @@ module Main where
             .await
             .unwrap();
 
-        db.migrate_current().await.unwrap();
+        db.migrate_to(version).await.unwrap();
 
         assert_eq!(
             db.pool
@@ -4026,7 +4031,7 @@ module Main where
                 .await
                 .unwrap(),
             0,
-            "pre-Rendered-Title cache bytes cannot be served"
+            "cache bytes of the earlier representation cannot be served"
         );
         assert_eq!(
             db.pool
@@ -4211,7 +4216,8 @@ module Main where
             .await
             .unwrap();
 
-        db.migrate_current().await.unwrap();
+        // Migration 0058 empties feed_cache, so stop before it to observe this one.
+        db.migrate_to(57).await.unwrap();
 
         assert_eq!(
             db.pool

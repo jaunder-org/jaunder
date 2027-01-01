@@ -550,7 +550,7 @@ and lets the viewer choose Newest or Oldest publication order through URL state
   User.
 
 Every Post on these public surfaces and on its permalink carries a Copyright
-Declaration derived from its creation year, its author's current public name,
+Declaration derived from its publication year, its author's current public name,
 and that User's current Content License. Public Syndication Feed items expose
 the same rights metadata without changing Post content.
 

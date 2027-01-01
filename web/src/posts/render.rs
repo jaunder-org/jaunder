@@ -169,7 +169,7 @@ pub(crate) fn permalink_article(post: &RenderedPost) -> Markup {
         username: &post.username,
         display_name: post.display_name.as_ref(),
         content_license: post.content_license,
-        created_at: post.created_at,
+        published_at: post.published_at,
         rendered_title: post.rendered_title.as_ref(),
         banner: None,
         summary: post.summary.as_ref(),
@@ -193,7 +193,7 @@ fn render_posts(posts: &[RenderedPost], tag_ctx: &TagCtx) -> Markup {
                 username: &post.username,
                 display_name: post.display_name.as_ref(),
                 content_license: post.content_license,
-                created_at: post.created_at,
+                published_at: post.published_at,
                 rendered_title: post.rendered_title.as_ref(),
                 banner: None,
                 summary: post.summary.as_ref(),
@@ -214,7 +214,7 @@ pub(crate) struct PostView<'a> {
     pub username: &'a Username,
     pub display_name: Option<&'a DisplayName>,
     pub content_license: Option<common::content_license::ContentLicense>,
-    pub created_at: common::time::UtcInstant,
+    pub published_at: Option<common::time::UtcInstant>,
     pub rendered_title: Option<&'a RenderedPostTitle>,
     pub banner: Option<&'a str>,
     pub summary: Option<&'a PostSummary>,
@@ -282,9 +282,9 @@ pub(crate) fn post_content(view: &PostView) -> Markup {
         div class="j-post-body" data-jaunder-part="post-body" { (Markup::from_rendered_html(view.rendered_html)) }
         footer class="j-post-foot" data-jaunder-part="post-footer" {
             (taglist::render(view.tags, view.tag_ctx))
-            @if let Some(license) = view.content_license {
+            @if let (Some(published_at), Some(license)) = (view.published_at, view.content_license) {
                 (copyright_declaration(&common::copyright_declaration::CopyrightDeclaration::for_post(
-                    view.created_at, view.display_name, view.username, license,
+                    published_at, view.display_name, view.username, license,
                 )))
             }
             span class="j-spacer" {}
@@ -531,7 +531,7 @@ mod tests {
             username: &author,
             display_name: Some(&display_name),
             content_license: None,
-            created_at: parse_utc_instant("2026-01-01T00:00:00Z"),
+            published_at: Some(parse_utc_instant("2026-01-01T00:00:00Z")),
             rendered_title: Some(&title),
             banner: None,
             summary: None,
@@ -909,7 +909,7 @@ mod tests {
 
         let declaration = copyright_declaration(
             &common::copyright_declaration::CopyrightDeclaration::for_post(
-                post.post.created_at,
+                post.post.published_at.unwrap(),
                 post.post.display_name.as_ref(),
                 &post.post.username,
                 post.post.content_license.unwrap(),
@@ -947,6 +947,21 @@ mod tests {
     }
 
     #[test]
+    fn public_post_footer_uses_publication_year_not_creation_year() {
+        let mut post = sample_post();
+        post.post.published_at = Some(parse_utc_instant("2017-05-16T15:41:00Z"));
+        post.post.content_license =
+            Some(common::content_license::ContentLicense::AllRightsReserved);
+        let html = permalink_article(&post.post).into_string();
+
+        assert!(
+            html.contains("© 2017 alice · All Rights Reserved"),
+            "{html}"
+        );
+        assert!(!html.contains("© 2026"), "{html}");
+    }
+
+    #[test]
     fn author_only_draft_omits_the_public_declaration() {
         let mut post = sample_post();
         post.post.published_at = None;
@@ -966,7 +981,7 @@ mod tests {
             username: &post.post.username,
             display_name: post.post.display_name.as_ref(),
             content_license: post.post.content_license,
-            created_at: post.post.created_at,
+            published_at: post.post.published_at,
             rendered_title: post.post.rendered_title.as_ref(),
             banner: None,
             summary: post.post.summary.as_ref(),
@@ -996,7 +1011,7 @@ mod tests {
             username: &author,
             display_name: None,
             content_license: None,
-            created_at: parse_utc_instant("2026-01-01T00:00:00Z"),
+            published_at: Some(parse_utc_instant("2026-01-01T00:00:00Z")),
             rendered_title: None,
             banner: None,
             summary: None,
@@ -1024,7 +1039,7 @@ mod tests {
             username: &author,
             display_name: None,
             content_license: None,
-            created_at: parse_utc_instant("2026-01-01T00:00:00Z"),
+            published_at: Some(parse_utc_instant("2026-01-01T00:00:00Z")),
             rendered_title: Some(&title),
             banner: None,
             summary: None,
@@ -1095,7 +1110,7 @@ mod tests {
             username: &author,
             display_name: None,
             content_license: None,
-            created_at: parse_utc_instant("2026-01-01T00:00:00Z"),
+            published_at: Some(parse_utc_instant("2026-01-01T00:00:00Z")),
             rendered_title: None,
             banner: Some("Draft - visible only to you"),
             summary: Some(&summary),
@@ -1129,7 +1144,7 @@ mod tests {
             username: &author,
             display_name: None,
             content_license: None,
-            created_at: parse_utc_instant("2026-01-01T00:00:00Z"),
+            published_at: Some(parse_utc_instant("2026-01-01T00:00:00Z")),
             rendered_title: Some(&title),
             banner: None,
             summary: None,

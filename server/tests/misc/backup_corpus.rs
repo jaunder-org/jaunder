@@ -1909,7 +1909,8 @@ mod writer_tests {
     }
 
     // Migration 0055 adds the job queue, 0056 only an index, and 0057 drops
-    // feed_events because feed work runs on the job queue.
+    // feed_events because feed work runs on the job queue. Migration 0058 only
+    // empties feed_cache.
     fn schema_57_v3_tables() -> Vec<&'static str> {
         let mut tables = schema_52_v3_tables();
         tables.retain(|table| *table != "feed_events");
@@ -2097,9 +2098,9 @@ mod writer_tests {
         );
         assert_eq!(
             manifest["schema_version"],
-            Value::from(57),
+            Value::from(58),
             "{}",
-            format_compatibility_diagnostic("current writer must match the schema-57 oracle")
+            format_compatibility_diagnostic("current writer must match the schema-58 oracle")
         );
         assert!(
             manifest["schema_checksum"].is_string(),
