@@ -1017,7 +1017,7 @@ there is no per-Post override or snapshot. A public Post's Copyright Declaration
 combines its publication year, in the UTC calendar its permalink uses, with the
 author's current Display Name (or Username fallback) and current Content License
 ([user-wide current Content Rights decision](adr/0206-user-wide-current-content-rights.md),
-[publication-year decision](adr/drafts/copyright-declaration-publication-year.md)).
+[publication-year decision](adr/0299-copyright-declaration-publication-year.md)).
 
 `storage/src/posts/models.rs::PostRecord` carries both body forms, both title
 forms, `Slug`, summary, tags, and

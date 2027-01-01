@@ -30,7 +30,7 @@ rendered Post content: native Atom fields, namespaced RSS fields, and a
 editing representations and do not expose the declaration.
 
 _Amended 2027-01-01 by the
-[publication-year decision](drafts/copyright-declaration-publication-year.md)
+[publication-year decision](0299-copyright-declaration-publication-year.md)
 (#2344): the declaration carries the Post's publication year, not its creation
 year._
 
