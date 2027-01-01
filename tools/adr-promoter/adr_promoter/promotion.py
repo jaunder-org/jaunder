@@ -12,7 +12,7 @@ from . import git
 
 
 def _byte_boundaries(text: str) -> list[int]:
-    """Translate Marko 2.2.4 normalization boundaries, not Markdown syntax."""
+    """Translate Marko normalization boundaries, not Markdown syntax."""
     boundaries = [0]
     offset = 0
     previous = ""

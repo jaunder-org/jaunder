@@ -4,6 +4,13 @@
 - Date: 2026-10-05
 - Issue: [#1684](https://github.com/jaunder-org/jaunder/issues/1684)
 
+2027-01-01 (#2329): Linux's pinned Firefox is temporarily Playwright's r1575
+build rather than nixpkgs' r1572. r1572 crashes on pages that axe scans
+(microsoft/playwright#43967). `playwrightBrowsers` in `nix/packages.nix` carries
+the override, and its assert stops evaluation once nixpkgs ships another
+revision. Darwin's driver-installed Firefox stays on r1572 and can still crash
+there.
+
 ## Context
 
 The pinned nixpkgs supports Apple Silicon Darwin but rejects x86_64-darwin.

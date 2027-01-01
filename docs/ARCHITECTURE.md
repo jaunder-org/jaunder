@@ -6265,23 +6265,15 @@ while supplying its narrowly selected safe-wrapper policies. Each patch and its
 paired `deny.toml` source rationale are removed together once its audited
 upstream release supplies the needed behavior.
 
-**A pinned formatter.** The devShell's `leptosfmt` is not a released version:
-the Nix package layer overrides `pkgs.leptosfmt` to a post-fix upstream rev
-(`nix/packages.nix:270-294`,
-[ADR-0118](adr/0118-leptosfmt-pinned-past-release.md)), because 0.1.33 mangles a
-generic component tag that has to wrap and upstream's fix merged three days
-after that release, with nothing shipped since. The override swaps `src`
-wholesale rather than patching (the fix also moves a submodule pointer, which a
-patch cannot do), restates `fetchSubmodules`, and overrides `cargoDeps` with
-Crane's `static.crates.io` vendor output. A shared adapter serves this override
-and the separately pinned `wasm-bindgen-cli`: it flattens Crane's registry-hash
-directory and adds the `Cargo.lock` that `buildRustPackage` expects. This avoids
-nixpkgs' crates.io-API vendor path, which returns 403 in clean CI. The override
-deliberately keeps nixpkgs' `version` string, since upstream never bumped it and
-`versionCheckHook` reads it. The consequence is that the pinned binary is
-indistinguishable from the stock one by `--version`: only behaviour tells them
-apart, which is one more reason to invoke the devShell's binary rather than
-re-resolving one. Remove the override once a release later than 0.1.33 exists.
+**A pinned `wasm-bindgen-cli`.** The Nix package layer overrides
+`pkgs.wasm-bindgen-cli` to the version the CSR client links against, and
+overrides its `cargoDeps` with Crane's `static.crates.io` vendor output. An
+adapter flattens Crane's registry-hash directory and adds the `Cargo.lock` that
+`buildRustPackage` expects. This avoids nixpkgs' crates.io-API vendor path,
+which returns 403 in clean CI (#995). The devShell's `leptosfmt` is nixpkgs'
+stock release again: 0.1.34 carries the generic-tag fix that the earlier
+override pinned past 0.1.33 for
+([ADR-0118](adr/0118-leptosfmt-pinned-past-release.md), now deprecated).
 
 **Rust edition and exception-free unsafe code.** Every package in the root, and
 `tools/` workspaces uses edition 2024
@@ -6683,7 +6675,7 @@ nix run --accept-flake-config --no-update-lock-file --no-write-lock-file .#adr-p
 
 The single standard `buildPythonApplication` under `tools/adr-promoter/` owns
 controller policy, promotion and README synchronization. It uses locked Python
-3.14.7, Marko 2.2.4 and PyGithub 2.8.1, with pinned Git/Prettier on its wrapped
+3.14.11, Marko 2.2.5 and PyGithub 2.8.1, with pinned Git/Prettier on its wrapped
 entry point's PATH. PyGithub supplies transport, App-token authentication and
 errors (`Auth.Token`, `retry=None`); auto-merge supplies `expected_head_oid`.
 Only consumed queue/check observations absent from SDK methods use GraphQL, with

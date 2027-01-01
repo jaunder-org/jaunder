@@ -4,6 +4,9 @@
 - Date: 2026-11-07
 - Issue: [#1897](https://github.com/jaunder-org/jaunder/issues/1897)
 
+2026-12-31 (#2329): the Marko pin follows nixpkgs to 2.2.5. Its changes are
+parser fixes, and the promoter's tests pass on it.
+
 ## Context
 
 [ADR-0152](0152-adr-numbering-happens-after-merge.md) assigns promotion to a

@@ -772,12 +772,13 @@ let
       pkgs.python3Packages.pygithub
     ];
     makeWrapperArgs = [
-      "--prefix PATH : ${
-        pkgs.lib.makeBinPath [
-          pkgs.git
-          pkgs.prettier
-        ]
-      }"
+      "--prefix"
+      "PATH"
+      ":"
+      (pkgs.lib.makeBinPath [
+        pkgs.git
+        pkgs.prettier
+      ])
     ];
     nativeCheckInputs = [
       pkgs.python3Packages.pytestCheckHook
@@ -1179,6 +1180,41 @@ let
     };
   });
 
+  # Playwright 1.65.2's Firefox r1572 segfaults its content process when the
+  # page and Playwright's utility world both read an element's
+  # ariaLabelledByElements, as axe scans and name-based locators do
+  # (microsoft/playwright#43967, Mozilla bug 2090055). Playwright 1.66's r1575
+  # carries the fix. The 1.65.2 driver looks for its own revision's directory,
+  # so r1575 is linked under that name. Linux only: Darwin installs the
+  # driver's own browsers. The assert stops evaluation once nixpkgs ships
+  # another revision: drop this override then.
+  playwrightBrowsers =
+    let
+      driver = pkgs.playwright-driver;
+      stockRevision = driver.browsersJSON.firefox.revision;
+      download =
+        (import "${pkgs.path}/pkgs/development/web/playwright/browser-downloads.nix" {
+          name = "firefox";
+          revision = "1575";
+        }).${system};
+      firefox = driver.components.firefox.overrideAttrs (_: {
+        src = pkgs.fetchzip {
+          inherit (download) url stripRoot;
+          hash =
+            {
+              x86_64-linux = "sha256-Zaq9kaMrXEi/Or/xuHe+fuXOQVa9vS39XN6GzozClPw=";
+              aarch64-linux = "sha256-8QyFHG4i6pvYk0lsi3yE/R/2mJl1ItDdlAOGbGaX0V0=";
+            }
+            .${system};
+        };
+      });
+    in
+    assert pkgs.lib.assertMsg (stockRevision == "1572")
+      "nixpkgs' Playwright now ships Firefox r${stockRevision}; drop playwrightBrowsers in nix/packages.nix (microsoft/playwright#43967).";
+    pkgs.linkFarm "playwright-browsers" (
+      driver.browsers.entries // { "firefox-${stockRevision}" = firefox; }
+    );
+
   wasmTestWebdriverConfig = pkgs.writeText "wasm-bindgen-test-webdriver.json" (
     builtins.toJSON {
       "goog:chromeOptions" = {
@@ -1190,32 +1226,6 @@ let
       };
     }
   );
-
-  # leptosfmt pinned past its last release (#420): 0.1.33 mangles wrapping
-  # generic component tags; the fix is merged upstream but unreleased.
-  # REMOVE THIS OVERRIDE once a leptosfmt release later than 0.1.33
-  # exists: drop this binding and take `pkgs.leptosfmt` again. The
-  # override mechanics (`src` swap, the `cargoDeps` cascade, Crane's
-  # static.crates.io vendoring adapter, and why `version` stays "0.1.33")
-  # are in docs/adr/0118-leptosfmt-pinned-past-release.md.
-  leptosfmt = pkgs.leptosfmt.overrideAttrs (_old: rec {
-    src = pkgs.fetchFromGitHub {
-      owner = "bram209";
-      repo = "leptosfmt";
-      rev = "8b4194ba33eee417ababdd15498940014fd6d237";
-      # PR #167 bumps a `prettyplease` submodule; replacing `src`
-      # wholesale drops nixpkgs' own `fetchSubmodules`, so it is restated.
-      fetchSubmodules = true;
-      hash = "sha256-F06Ag99rCn3qZywdxyP7ULOgyhbSzWNe+drBDZJWVxo=";
-    };
-    # Overriding `src` alone is not enough: nixpkgs passes `cargoHash`,
-    # which `buildRustPackage` consumes *before* `overrideAttrs` applies,
-    # so the 0.1.33 vendor tree would survive a bare `src` swap.
-    cargoDeps = vendorCargoDepsForBuildRustPackage {
-      name = "leptosfmt";
-      inherit src;
-    };
-  });
 
   # --- leptos-CSR client (#177/#180) --------------------------------------
   # The client-side-render wasm binary — the only client (#180).
@@ -1488,7 +1498,7 @@ let
   e2ePackage = pkgs.buildNpmPackage {
     name = "jaunder-e2e";
     src = ../end2end;
-    npmDepsHash = "sha256-5CoGIp+bFkuxLiwfdCSIBDaREC99bQnh6sMpmyj7IBc=";
+    npmDepsHash = "sha256-eq/M/N8lZw70sdRrY/TXwYOUCcOsgLGE3yuQP3+TvBc=";
     dontNpmBuild = true;
     installPhase = ''
       mkdir -p $out
@@ -1655,8 +1665,8 @@ in
       devCheckSrc
       cargo-crap
       wasm-bindgen-cli
+      playwrightBrowsers
       wasmTestWebdriverConfig
-      leptosfmt
       csrWasmBundle
       e2ePackage
       nodeModulesSetup

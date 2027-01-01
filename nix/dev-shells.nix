@@ -1,7 +1,6 @@
 {
   system,
   pkgs,
-  kache,
   packageInternals,
 }:
 let
@@ -14,8 +13,8 @@ let
     devShim
     devPythonCheck
     emacsForCi
-    leptosfmt
     wasm-bindgen-cli
+    playwrightBrowsers
     e2ePackage
     nodeModulesSetup
     pgRun
@@ -56,7 +55,7 @@ let
       pkgs.nix
       # Independent metadata reads in upload privacy tests, never a runtime editor.
       pkgs.exiftool
-      leptosfmt
+      pkgs.leptosfmt
       # Rust's wasm32-unknown-unknown target invokes the generic `lld` driver on
       # Darwin; `dev e2e-local` owns the CSR wasm build, so the shell it
       # runs in must provide the linker instead of relying on a host install.
@@ -86,7 +85,7 @@ let
       pkgs.unzip
       # `dev` runs host Cargo compilation under `RUSTC_WRAPPER=kache`, whose
       # per-user store serves every worktree.
-      kache
+      pkgs.kache
       # `wasm-opt`, run by the shared locked Vite pipeline after `wasm-bindgen` (#836).
       pkgs.binaryen
       wasm-bindgen-cli
@@ -131,7 +130,7 @@ let
   '';
 
   linuxBrowserEnv = {
-    PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+    PLAYWRIGHT_BROWSERS_PATH = "${playwrightBrowsers}";
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
     FONTCONFIG_FILE = "${visualFontConfig}";
     JAUNDER_THEME_THUMBNAIL_BROWSER = "${pkgs.chromium}/bin/chromium";

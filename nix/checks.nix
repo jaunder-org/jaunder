@@ -36,8 +36,8 @@ let
     devCheckSrc
     cargo-crap
     wasm-bindgen-cli
+    playwrightBrowsers
     wasmTestWebdriverConfig
-    leptosfmt
     csrWasmBundle
     e2ePackage
     nodeModulesSetup
@@ -256,9 +256,9 @@ e2eOtelTestHelpers = identity: instances: ''
 
   def wait_for_otel_receivers():
     # Complete capture belongs on the driver's disk-backed exchange, not the DB root.
-    machine.succeed("test $(findmnt -n -o FSTYPE -T /var/lib/jaunder/capture) = 9p")
+    machine.succeed("test $(findmnt -n -o FSTYPE -T /var/lib/jaunder/capture) = virtiofs")
     machine.succeed("test $(stat -c %d /var/lib/jaunder/capture) != $(stat -c %d /)")
-    machine.succeed("test $(stat -c %U:%G:%a /var/lib/jaunder/capture) = jaunder:jaunder:700")
+    machine.succeed("test $(stat -c %U:%a /var/lib/jaunder/capture) = jaunder:700")
     machine.succeed("runuser -u jaunder -- test -w /var/lib/jaunder/capture")
     machine.wait_for_open_port(4317, timeout=30)
     machine.wait_for_open_port(4318, timeout=30)
@@ -702,7 +702,7 @@ e2eRunAndCapture =
     ${pkgs.lib.optionalString (expectedCensusProjectArgs != "") ''
     expected_census_status, expected_census_out = machine.execute(
       "cd /tmp/e2e"
-      + " && PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}"
+      + " && PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}"
       + " PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
       + " JAUNDER_E2E_CENSUS_PREPARE=1"
       + " JAUNDER_E2E_CENSUS_TOPOLOGY=${expectedCensusTopology}"
@@ -732,7 +732,7 @@ e2eRunAndCapture =
       "cd /tmp/e2e"
       + " &&"
       + ${e2ePlaywrightEnv {
-        browsers = pkgs.playwright-driver.browsers;
+        browsers = playwrightBrowsers;
         jaunderExecutable = "${jaunderBin}/bin/jaunder";
         inherit instancesEnv;
       }}
@@ -1104,12 +1104,15 @@ mkE2eCheck =
         environment.etc."jaunder-otel-processors.yaml".source = ./otel-processors.yaml;
 
         # The launcher creates this per-machine host exchange before QEMU starts.
-        # Mapped metadata lets the guest's application user own private capture
-        # without requiring the unprivileged host driver to chown to a guest UID.
+        # virtiofsd runs unprivileged in the build sandbox, so the guest sees
+        # every file on it owned by the sandbox's build user and group
+        # (1000:100, `users`), cannot chown, and fails to create a file for a
+        # caller in any other group. The application user and its units take
+        # those IDs so they own and can write their private capture.
         virtualisation.sharedDirectories.e2e-capture = {
           source = ''"$TMPDIR"/xchg'';
           target = "/var/lib/jaunder/capture";
-          securityModel = "mapped-file";
+          writable = true;
         };
         # The module supplies the jaunder user and the unit each instance runs;
         # its own single-server unit is masked in favour of the instances.
@@ -1118,9 +1121,14 @@ mkE2eCheck =
           name = "jaunder";
           bind = "127.0.0.1:3000";
         };
+        users.users.jaunder = {
+          uid = 1000;
+          group = lib.mkForce "users";
+        };
+        systemd.services.jaunder.serviceConfig.Group = lib.mkForce "users";
         systemd.services.jaunder.enable = false;
-        systemd.tmpfiles.rules = [ "d /var/lib/jaunder/capture 0700 jaunder jaunder -" ]
-          ++ map (instance: "d ${instance.captureDir} 0700 jaunder jaunder -") instances;
+        systemd.tmpfiles.rules = [ "d /var/lib/jaunder/capture 0700 jaunder - -" ]
+          ++ map (instance: "d ${instance.captureDir} 0700 jaunder - -") instances;
         systemd.services.otel-collector = {
           unitConfig.RequiresMountsFor = [ "/var/lib/jaunder/capture" ];
           description = "Jaunder e2e OTel Collector";
@@ -1528,7 +1536,7 @@ mkPerformanceProducer =
       ${pkgs.lib.optionalString (producerKind == "browser") ''
         machine.succeed("cp -r ${e2ePackage} /tmp/e2e && chmod -R u+w /tmp/e2e")
         browser_path = machine.succeed(
-          "cd /tmp/e2e && PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}"
+          "cd /tmp/e2e && PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}"
           + " PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
           + " ${pkgs.nodejs}/bin/node -e 'const p = require(\"playwright\"); console.log(p.${selectedBrowser}.executablePath())'"
         ).strip()
@@ -1540,7 +1548,7 @@ mkPerformanceProducer =
         )
         browser_status, browser_output = machine.execute(
           "cd /tmp/e2e"
-          + " && PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}"
+          + " && PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}"
           + " PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
           + ${e2eInstancesEnv instances}
           + " JAUNDER_PERF_MANIFEST_PATH=/var/lib/jaunder/performance/dataset-manifest-v1.json"
@@ -1775,7 +1783,7 @@ mkWasmCoverageProducer =
           # single-quoted script, whose quoting the map's own quotes would break.
           ${wasmCoverageServer.instancesEnv}
           + " bash -o pipefail -c 'cd /tmp/e2e"
-          + " && PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}"
+          + " && PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}"
           + " PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
           + " FONTCONFIG_FILE=${visualFontConfig}"
           + " JAUNDER_WASM_COVERAGE_INJECT_FAILURE=${failure}"
@@ -1855,7 +1863,7 @@ mkWasmCoverageMeasurementProducer =
       machine.succeed("cp -r ${e2ePackage} /tmp/e2e && chmod -R u+w /tmp/e2e && mkdir -p /var/lib/jaunder/wasm-coverage")
       status, output = machine.execute(
         "cd /tmp/e2e"
-        + " && PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}"
+        + " && PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}"
         + " PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
         + ${wasmCoverageServer.instancesEnv}
         + " FONTCONFIG_FILE=${visualFontConfig}"
@@ -2025,7 +2033,13 @@ mkWasmCoverageMeasurementProducer =
   });
   unsupportedRuntimeAuthStack = mkJaunderConfiguration [
     self.nixosModules.jaunder-stack
-    { systemd.package = pkgs.systemd.overrideAttrs (_: { version = "259"; }); }
+    {
+      # Only the version the module reads changes, so no new source is needed.
+      systemd.package = pkgs.systemd.overrideAttrs (_: {
+        version = "259";
+        __intentionallyOverridingVersion = true;
+      });
+    }
   ] { stack = runtimeAuthStackOptions; };
   nativeRetentionOverrideStack = nixpkgs.lib.nixosSystem {
     inherit system;
@@ -3962,8 +3976,8 @@ rust-format =
     {
       # These bring their real transitive source/vendor/build closures; the
       # direct source filter alone does not promise cache isolation.
-      # scoped-leptosfmt runs the pin through `dev` as well.
-      nativeBuildInputs = [ devBin self.packages.${system}.repository-policy toolchain leptosfmt ];
+      # scoped-leptosfmt runs the formatter through `dev` as well.
+      nativeBuildInputs = [ devBin self.packages.${system}.repository-policy toolchain pkgs.leptosfmt ];
       JAUNDER_PRODUCT_CARGO_HOME = "${appOfflineCargoHome}";
       JAUNDER_TOOLS_CARGO_HOME = "${toolsOfflineCargoHome}";
     }

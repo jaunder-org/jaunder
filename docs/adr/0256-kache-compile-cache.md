@@ -4,6 +4,10 @@
 - Date: 2026-11-20
 - Issue: [#1972](https://github.com/jaunder-org/jaunder/issues/1972)
 
+2026-12-31 (#2329): the main nixpkgs input now carries kache 2.6.1, so the
+`nixpkgs-kache` input described under Consequences is gone and the dev shells
+take `pkgs.kache`.
+
 ## Context
 
 [ADR-0146](0146-devtool-owns-compiling-static-check-definitions.md) kept host
